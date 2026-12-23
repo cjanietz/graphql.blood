@@ -1,0 +1,342 @@
+namespace graphql
+
+fn sdl_failure(text: str, offset: u64) {
+    for locations in [true, false] {
+        let .Err(e) = parse_with(text, Options { locations, source: "schema" }) else { assert false
+            return }
+        assert e.kind == .Syntax
+        assert e.source == "schema"
+        assert e.position == Position { offset, column: offset + 1 }
+    }
+}
+
+fn sdl_shape(text: str, kind: Kind, index: u64, role: Role, child: Kind) {
+    let .Ok(t) = parse(text) else { assert false
+        return }
+    assert t.root.children.len() == 1
+    let n = t.root.children[0]
+    assert n.kind == kind
+    assert n.role == .Definitions
+    assert t.original(n) == .Some(text.clone())
+    assert n.children[index].role == role
+    assert n.children[index].kind == child
+}
+
+test "schema definition tree" {
+    sdl_shape("schema { query: T }", .SchemaDefinition, 0, .OperationTypes, .OperationTypeDefinition)
+}
+
+test "schema definition rejection" {
+    sdl_failure("schema {}", 8)
+}
+
+test "scalar definition tree" {
+    sdl_shape("scalar S @tag", .ScalarTypeDefinition, 1, .Directives, .Directive)
+}
+
+test "scalar definition rejection" {
+    sdl_failure("scalar", 6)
+}
+
+test "object definition tree" {
+    nested_sdl_tree()
+    sdl_shape("type T { x: Missing }", .ObjectTypeDefinition, 1, .Fields, .FieldDefinition)
+}
+
+test "object definition rejection" {
+    sdl_failure("type T { f:", 11)
+}
+
+test "interface definition tree" {
+    sdl_shape("interface I implements & J", .InterfaceTypeDefinition, 1, .Interfaces, .NamedType)
+}
+
+test "interface definition rejection" {
+    sdl_failure("interface I implements &", 24)
+}
+
+test "union definition tree" {
+    sdl_shape("union U = | T | B", .UnionTypeDefinition, 1, .Types, .NamedType)
+}
+
+test "union definition rejection" {
+    sdl_failure("union U = T |", 13)
+}
+
+test "enum definition tree" {
+    sdl_shape("enum E { A }", .EnumTypeDefinition, 1, .Values, .EnumValueDefinition)
+}
+
+test "enum definition rejection" {
+    sdl_failure("enum E { true }", 9)
+}
+
+test "input definition tree" {
+    sdl_shape("input I { x: Int = 10 }", .InputObjectTypeDefinition, 1, .Fields, .InputValueDefinition)
+}
+
+test "input definition rejection" {
+    sdl_failure("input I { x: }", 13)
+}
+
+test "directive definition tree" {
+    sdl_shape("directive @d @tag repeatable on FIELD | OBJECT", .DirectiveDefinition, 1, .Directives, .Directive)
+}
+
+test "directive definition rejection" {
+    sdl_failure("directive @d on UNKNOWN", 16)
+}
+
+test "schema extension tree" {
+    sdl_shape("extend schema { query: T }", .SchemaExtension, 0, .OperationTypes, .OperationTypeDefinition)
+}
+
+test "schema extension rejection" {
+    sdl_failure("extend schema", 13)
+}
+
+test "scalar extension tree" {
+    sdl_shape("extend scalar S @tag", .ScalarTypeExtension, 1, .Directives, .Directive)
+}
+
+test "scalar extension rejection" {
+    sdl_failure("extend scalar S", 15)
+}
+
+test "object extension tree" {
+    sdl_shape("extend type T { x: Missing }", .ObjectTypeExtension, 1, .Fields, .FieldDefinition)
+}
+
+test "object extension rejection" {
+    sdl_failure("extend type T", 13)
+}
+
+test "interface extension tree" {
+    sdl_shape("extend interface I implements & J", .InterfaceTypeExtension, 1, .Interfaces, .NamedType)
+}
+
+test "interface extension rejection" {
+    sdl_failure("extend interface I", 18)
+}
+
+test "union extension tree" {
+    sdl_shape("extend union U = | T | B", .UnionTypeExtension, 1, .Types, .NamedType)
+}
+
+test "union extension rejection" {
+    sdl_failure("extend union U", 14)
+}
+
+test "enum extension tree" {
+    sdl_shape("extend enum E { A }", .EnumTypeExtension, 1, .Values, .EnumValueDefinition)
+}
+
+test "enum extension rejection" {
+    sdl_failure("extend enum E", 13)
+}
+
+test "input extension tree" {
+    sdl_shape("extend input I { x: Int = 10 }", .InputObjectTypeExtension, 1, .Fields, .InputValueDefinition)
+}
+
+test "input extension rejection" {
+    sdl_failure("extend input I", 14)
+}
+
+test "directive extension tree" {
+    sdl_shape("extend directive @d @tag", .DirectiveExtension, 1, .Directives, .Directive)
+}
+
+test "directive extension rejection" {
+    sdl_failure("extend directive @d", 19)
+}
+
+test "mixed extension order" {
+    let .Ok(t) = parse("extend type T @tag { x: Missing } query Q { x }") else { assert false
+        return }
+    assert t.root.children.len() == 2
+    assert t.root.children[0].kind == .ObjectTypeExtension
+    assert t.root.children[0].children[1].role == .Directives
+    assert t.root.children[0].children[2].role == .Fields
+    assert t.root.children[1].kind == .OperationDefinition
+    sdl_failure("\"doc\" extend type T @tag", 0)
+}
+
+test "constant SDL and directive locations" {
+    sdl_failure("input I { a: Int = { nested: [$$x] } }", 30)
+    sdl_failure("type T @tag(a: [{x: $$v}])", 20)
+    sdl_failure("directive @d on FIELD |", 23)
+    for word in ["true", "false", "null"] { sdl_failure("enum E { ${word} }", 9) }
+    let .Ok(t) = parse("directive @d @tag repeatable on FIELD | OBJECT") else { assert false
+        return }
+    let n = t.root.children[0]
+    assert n.repeatable
+    assert n.children[1].kind == .Directive
+    assert n.children[2].value == "FIELD"
+    assert n.children[3].value == "OBJECT"
+}
+
+fn compare_locations(a: Node, b: Node) {
+    assert a.kind == b.kind && a.role == b.role
+    assert a.value == b.value && a.block == b.block && a.repeatable == b.repeatable
+    assert a.span.is_some() && b.span.is_none()
+    assert a.children.len() == b.children.len()
+    for i in 0..a.children.len() { compare_locations(a.children[i], b.children[i]) }
+}
+
+fn nested_sdl_tree() {
+    let source = "\"User\" type U implements Node { friends(limit: Int = 10): [U!]! }"
+    let .Ok(t) = parse(source) else { assert false
+        return }
+    let .Ok(bare) = parse_with(source, Options { locations: false }) else { assert false
+        return }
+    compare_locations(t.root, bare.root)
+    let n = t.root.children[0]
+    assert n.children.len() == 4
+    assert n.children[0].role == .Description && n.children[0].value == "User"
+    assert n.children[1].role == .Name && n.children[1].value == "U"
+    assert n.children[2].role == .Interfaces && n.children[2].children[0].value == "Node"
+    let field = n.children[3]
+    assert field.role == .Fields && field.children[0].value == "friends"
+    let arg = field.children[1]
+    assert arg.role == .Arguments && arg.children[0].value == "limit"
+    assert arg.children[1].children[0].value == "Int"
+    assert arg.children[2].role == .DefaultValue
+    assert arg.children[2].value == "10"
+    let outer = field.children[2]
+    assert outer.kind == .NonNullType && outer.children[0].kind == .ListType
+    let inner = outer.children[0].children[0]
+    assert inner.kind == .NonNullType && inner.children[0].kind == .NamedType
+    assert inner.children[0].children[0].value == "U"
+    assert t.original(outer) == .Some("[U!]!")
+    assert bare.original(bare.root.children[0]).is_none()
+}
+
+// The README uses a known shape so every index can be checked directly.
+test "read schema example" {
+    let source = "\"User\" type U { id: ID! @key } extend type U { name: String }"
+    let .Ok(t) = parse(source) else { assert false
+        return }
+    let user = t.root.children[0]
+    assert user.children[0].role == .Description
+    assert user.children[0].value == "User"
+    let field = user.children[2]
+    assert field.role == .Fields
+    assert field.children[2].kind == .Directive
+    assert t.original(field) == .Some("id: ID! @key")
+    let extension = t.root.children[1]
+    assert extension.kind == .ObjectTypeExtension
+    assert extension.children[1].children[0].value == "name"
+    let .Ok(bare) = parse_with(source, Options { locations: false }) else { assert false
+        return }
+    compare_locations(t.root, bare.root)
+}
+
+test "schema diagnostic example" {
+    let .Err(e) = parse_with("type T { f:", Options { source: "schema.graphql" }) else { assert false
+        return }
+    assert e.source == "schema.graphql"
+    assert e.position == Position { offset: 11, line: 1, column: 12 }
+}
+
+fn coordinate_error(text: str, kind: ErrorKind, offset: u64) {
+    for locations in [true, false] {
+        let .Err(e) = parse_schema_coordinate_with(text, Options { locations, source: "coord" }) else { assert false
+            return }
+        assert e.kind == kind && e.source == "coord"
+        assert e.position == Position { offset, column: offset + 1 }
+    }
+}
+
+test "type coordinate tree" {
+    let .Ok(t) = parse_schema_coordinate("T") else { assert false
+        return }
+    assert t.root.kind == .TypeCoordinate
+    assert t.root.children.len() == 1
+    assert t.root.children[0].role == .Name && t.root.children[0].value == "T"
+    assert t.original(t.root) == .Some("T")
+}
+
+test "type coordinate rejection" {
+    coordinate_error("T ", .Lexical, 1)
+}
+
+test "member coordinate tree" {
+    let .Ok(t) = parse_schema_coordinate("T.f") else { assert false
+        return }
+    assert t.root.kind == .MemberCoordinate
+    assert t.root.children.len() == 2
+    assert t.root.children[0].role == .Name && t.root.children[0].value == "T"
+    assert t.root.children[1].role == .MemberName && t.root.children[1].value == "f"
+    assert t.original(t.root) == .Some("T.f")
+}
+
+test "member coordinate rejection" {
+    coordinate_error("T..f", .Syntax, 2)
+}
+
+test "argument coordinate tree" {
+    let .Ok(t) = parse_schema_coordinate("T.f(a:)") else { assert false
+        return }
+    assert t.root.kind == .ArgumentCoordinate
+    assert t.root.children.len() == 3
+    assert t.root.children[0].role == .Name && t.root.children[0].value == "T"
+    assert t.root.children[1].role == .FieldName && t.root.children[1].value == "f"
+    assert t.root.children[2].role == .ArgumentName && t.root.children[2].value == "a"
+    assert t.original(t.root) == .Some("T.f(a:)")
+}
+
+test "argument coordinate rejection" {
+    coordinate_error("T.f(a: )", .Lexical, 6)
+}
+
+test "directive coordinate tree" {
+    let .Ok(t) = parse_schema_coordinate("@d") else { assert false
+        return }
+    assert t.root.kind == .DirectiveCoordinate
+    assert t.root.children.len() == 1
+    assert t.root.children[0].role == .Name && t.root.children[0].value == "d"
+    assert t.original(t.root) == .Some("@d")
+}
+
+test "directive coordinate rejection" {
+    coordinate_error("@d#x", .Lexical, 2)
+}
+
+test "directive argument coordinate tree" {
+    let .Ok(t) = parse_schema_coordinate("@d(a:)") else { assert false
+        return }
+    assert t.root.kind == .DirectiveArgumentCoordinate
+    assert t.root.children.len() == 2
+    assert t.root.children[0].role == .Name && t.root.children[0].value == "d"
+    assert t.root.children[1].role == .ArgumentName && t.root.children[1].value == "a"
+    assert t.original(t.root) == .Some("@d(a:)")
+}
+
+test "directive argument coordinate rejection" {
+    coordinate_error("@d(a:)x", .Syntax, 6)
+}
+
+test "named SDL failure after Unicode and CRLF" {
+    for i in 0..2 {
+        sdl_failure("type T { f:", 11)
+        for locations in [true, false] {
+            let .Err(e) = parse_with("#é\r\n\"😀\" type T { f: }", Options { locations, source: "unicode" }) else { assert false
+                return }
+            assert e.source == "unicode" && e.kind == .Syntax
+            assert e.position == Position { offset: 24, line: 2, column: 17 }
+        }
+    }
+}
+
+test "inclusive SDL budgets" {
+    let source = "type T { f: [[U]] } # note"
+    assert parse_with(source, Options { max_bytes: source.len(), max_tokens: 11, max_comments: 1, max_depth: 2 }).is_ok()
+    for opts in [Options { max_bytes: source.len() - 1 }, Options { max_tokens: 10 },
+        Options { max_comments: 0 }, Options { max_depth: 1 }] {
+        let .Err(e) = parse_with(source, opts) else { assert false
+            return }
+        assert e.kind == .Limit
+    }
+}
+
