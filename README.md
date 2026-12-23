@@ -6,6 +6,14 @@ coordinates. It targets the [September 2026 grammar](https://spec.graphql.org/Se
 Parsing checks syntax only. It does not resolve types, validate a schema,
 execute operations or enable experimental fragment arguments.
 
+## Install from GitHub
+
+Clone the library into a directory named `graphql` beside your client package.
+
+```sh
+git clone https://github.com/cjanietz/graphql.blood.git graphql
+```
+
 ## Use a local checkout
 
 Use Blood 0.0.20 and Clang 16 or newer. From the repository root run
@@ -79,3 +87,10 @@ python3 -B tests/upstream/check.py --release
 
 See [runtime verification](docs/conformance.md) and the
 [benchmark baseline](docs/performance.md) for reproduction steps and results.
+
+## License
+
+[MIT](LICENSE) © 2026 Christopher Janietz. Imported GraphQL.js test material
+retains its [upstream MIT notice](tests/upstream/LICENSE).
+
+For sensitive issues, follow the [private reporting instructions](SECURITY.md).

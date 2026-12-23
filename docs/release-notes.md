@@ -1,6 +1,6 @@
 # 0.1.0 draft release notes
 
-This local candidate introduces a dependency-free GraphQL syntax parser
+This candidate introduces a dependency-free GraphQL syntax parser
 for Blood 0.0.20. Start with the [local examples](../README.md) and review
 the [API](api.md) before integrating. Set finite input limits for untrusted
 requests. The maximum supported nesting depth is 64.
@@ -12,6 +12,6 @@ records, 66 exclusions and 111 grammar examples. Source line and branch
 coverage remain unmeasured. The [timings](performance.md) describe one host
 and carry no performance guarantee.
 
-This draft describes an unpublished candidate. Consult the local readiness
-report before distribution. The upstream fixture notice applies to imported
-material only.
+The source is available under the [MIT license](../LICENSE). These notes
+are a draft for a future tagged release. The upstream fixture notice applies
+to imported material only.
