@@ -74,3 +74,23 @@ Run `sh tests/upstream/fuzz.sh 500` for VM-only arbitrary UTF-8 search.
 For a VM failure, copy the template into the same scratch package as the
 script and run the Blood rerun command from its output with the replay token.
 Keep minimized failing inputs as permanent native regressions.
+
+## Local schema evidence
+
+The initial audit with `blood test --list` found these grouped checks.
+The family tests supplement them with independent tree and position assertions.
+
+| Families | Existing native checks | Gap |
+| --- | --- | --- |
+| Schema, scalar, object, interface, union, enum, input and directive definitions | mixed schema and executable, directives on directives and stable locations, malformed delimiters terminate in each grammar | Nested roles, defaults and precise rejection positions |
+| Extensions of the same eight kinds | extension content | Individual addition trees and missing-content positions |
+| Type, member, argument, directive and directive argument coordinates | coordinate examples | Component roles and exact failure positions |
+
+Each family maps to two native names, `graphql.<family> tree` and
+`graphql.<family> rejection`, for example `graphql.union extension rejection`.
+The checker looks for both in fresh test results, separately from the pinned
+inventory. To verify assertion sensitivity, change the expected nested default
+in `nested_sdl_tree` from 10 to 11 and run `blood test -k 'object definition'`.
+Only the tree case should fail. Restore it, then change the expected truncated
+field offset in the rejection case from 11 to 10. Only the rejection should
+fail. Restore both and rerun the checker.

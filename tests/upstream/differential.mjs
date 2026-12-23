@@ -58,6 +58,17 @@ for (let i = 0; i < 20; i++) {
   add("parseValue", val);
   add("parseType", pick(["ID!!", "[ID!]!", "[T", "String"]));
 }
+for (const input of [
+  "extend type T @tag { x: Missing } query Q { x }",
+  "directive @d @tag repeatable on FIELD | OBJECT",
+  "input I { a: Int = { nested: [$x] } }",
+  "extend union U = | T | B",
+  "extend type T",
+  "type T { f:",
+]) add("parse", input);
+for (const input of [
+  "T", "T.f", "T.f(a:)", "@d", "@d(a:)", "T ", "T..f", "T.f(a: )", "@d#x", "@d(a:)x",
+]) add("parseSchemaCoordinate", input);
 try {
   for (const f of readdirSync(".")
     .filter((f) => f !== ".blood" && f.endsWith(".blood"))

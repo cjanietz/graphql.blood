@@ -2,9 +2,15 @@ namespace graphql
 
 test "arbitrary utf8" (seed: u64, mut t: std.Tape) {
     let source = t.utf8(80 + seed % 10)
-    let result = parse(source)
-    if result is .Err(e) {
-        assert e.position.offset <= source.len()
-        assert source.is_char_boundary(e.position.offset)
+    let coordinate = "T.f(${source}"
+    if parse_schema_coordinate(coordinate) is .Err(err) {
+        assert err.position.offset <= coordinate.len()
+        assert coordinate.is_char_boundary(err.position.offset)
+    }
+    for document in [source.clone(), "type T { ${source}"] {
+        if parse(document) is .Err(e) {
+            assert e.position.offset <= document.len()
+            assert document.is_char_boundary(e.position.offset)
+        }
     }
 }

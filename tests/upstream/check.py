@@ -8,6 +8,19 @@ import sys
 ROOT = Path(__file__).resolve().parent
 
 
+SDL_TYPES = ('schema', 'scalar', 'object', 'interface', 'union', 'enum', 'input', 'directive')
+COORDINATES = ('type', 'member', 'argument', 'directive', 'directive argument')
+FAMILIES = {f'{name} {form}' for name in SDL_TYPES for form in ('definition', 'extension')}
+FAMILIES.update(f'{name} coordinate' for name in COORDINATES)
+
+
+def schema_evidence(passed):
+    # Local test names encode the family and assertion type independently of upstream IDs.
+    return [f'{family}: missing or failed {case}'
+            for family in sorted(FAMILIES) for case in ('tree', 'rejection')
+            if f'graphql.{family} {case}' not in passed]
+
+
 def audit(ids, rows, passed):
     errors = []
     seen = set()
@@ -42,10 +55,15 @@ def coverage(total, excluded, productions):
 
 
 def main():
-    report = json.loads(subprocess.check_output(
-        ['blood', 'test', '--json', *sys.argv[1:]], env=dict(os.environ, BLOOD_NO_VERDICT_CACHE='1')))
+    run = subprocess.run(
+        ['blood', 'test', '--json', *sys.argv[1:]], env=dict(os.environ, BLOOD_NO_VERDICT_CACHE='1'),
+        stdout=subprocess.PIPE)
+    report = json.loads(run.stdout)
     passed = evidence(report)
-    if not report['ok'] or report['skipped'] or len(passed) != report['passed']:
+    missing = schema_evidence(passed)
+    if missing:
+        sys.exit('\n'.join(missing))
+    if run.returncode or not report['ok'] or report['skipped'] or len(passed) != report['passed']:
         sys.exit('Incomplete test execution')
     cases = [json.loads(line)['id'] for line in (ROOT/'inventory.jsonl').read_text().splitlines()]
     grammar = (ROOT/'productions.txt').read_text().splitlines()
@@ -56,6 +74,7 @@ def main():
     if errors:
         sys.exit('\n'.join(errors))
     excluded = sum(row['status']=='excluded' for row in rows)
+    print(f'SDL families: {len(FAMILIES)}/21 with tree and rejection evidence')
     print(coverage(len(cases), excluded, len(grammar)))
 
 

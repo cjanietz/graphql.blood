@@ -21,6 +21,15 @@ test "fuzz parser" (seed: u64) {
     let valid = "query Q { f(a: [\"😀\", {x: 1}]) }"
     let cut = valid.floor_char_boundary(seed % valid.len())
     assert parse(valid[..cut].clone()).is_err()
+    let schema = "input I { f: [Int] = [1, 2] }"
+    let prefix = schema[..seed % schema.len()].clone()
+    assert parse(prefix).is_ok() == parse_with(prefix, Options { locations: false }).is_ok()
+    let coordinate = "T.f(a:)"
+    let mutated = coordinate[..seed % coordinate.len()].clone()
+    mutated.push(text)
+    if parse_schema_coordinate(mutated) is .Err(err) {
+        assert mutated.is_char_boundary(err.position.offset)
+    }
     let nested = "null"
     let depth = seed % 72
     for j in 0..depth { nested = "[${nested}]" }

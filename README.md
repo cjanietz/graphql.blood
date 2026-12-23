@@ -46,6 +46,37 @@ to omit tree spans while retaining the source name and diagnostic position.
 
 ## Schemas and coordinates
 
+These tests walk a known schema and locate a truncated field. With locations
+disabled the same children remain available, but original slices are absent.
+
+```blood
+test "read schema example" {
+    let source = "\"User\" type U { id: ID! @key } extend type U { name: String }"
+    let .Ok(t) = parse(source) else { assert false
+        return }
+    let user = t.root.children[0]
+    assert user.children[0].role == .Description
+    assert user.children[0].value == "User"
+    let field = user.children[2]
+    assert field.role == .Fields
+    assert field.children[2].kind == .Directive
+    assert t.original(field) == .Some("id: ID! @key")
+    let extension = t.root.children[1]
+    assert extension.kind == .ObjectTypeExtension
+    assert extension.children[1].children[0].value == "name"
+    let .Ok(bare) = parse_with(source, Options { locations: false }) else { assert false
+        return }
+    compare_locations(t.root, bare.root)
+}
+
+test "schema diagnostic example" {
+    let .Err(e) = parse_with("type T { f:", Options { source: "schema.graphql" }) else { assert false
+        return }
+    assert e.source == "schema.graphql"
+    assert e.position == Position { offset: 11, line: 1, column: 12 }
+}
+```
+
 ```blood
 assert parse("type T { f(a: Int): Int }").is_ok()
 for s in ["T", "T.f", "T.f(a:)", "@d", "@d(a:)"] {
