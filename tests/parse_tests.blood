@@ -1,0 +1,600 @@
+namespace graphql
+
+// Generated from GraphQL.js. See upstream/LICENSE.
+
+// limits by a maximum source length before lexing
+test "ref_025_1" {
+    check_tree(parse_with("{ foo }", Options { max_bytes: 7 }), "Role.Root:Kind.Document@0-7:0:(Role.Definitions:Kind.OperationDefinition@0-7:5:query(Role.SelectionSet:Kind.SelectionSet@0-7:0:(Role.Selections:Kind.Field@2-5:0:(Role.Name:Kind.Name@2-5:3:foo()))))")
+}
+
+// limits by a maximum source length before lexing
+test "ref_025_2" {
+    check_failure(parse_with("{ foo } ", Options { max_bytes: 7, source: "MyQuery.graphql" }), Position { offset: 7, line: 1, column: 8 }, .Limit, "MyQuery.graphql", "limit")
+}
+
+// limits by a maximum source length before lexing
+test "ref_025_3" {
+    check_failure(parse_with("~", Options { max_bytes: 0 }), Position { offset: 0, line: 1, column: 1 }, .Limit, "GraphQL request", "limit")
+}
+
+// parse provides useful errors
+test "ref_027_1" {
+    check_failure(parse("{"), Position { offset: 1, line: 1, column: 2 }, .Syntax, "GraphQL request", "name")
+}
+
+// parse provides useful errors
+test "ref_027_2" {
+    check_failure(parse("\x0a      { ...MissingOn }\x0a      fragment MissingOn Type\x0a    "), Position { offset: 49, line: 3, column: 26 }, .Syntax, "GraphQL request", "on")
+}
+
+// parse provides useful errors
+test "ref_027_3" {
+    check_failure(parse("{ field: {} }"), Position { offset: 9, line: 1, column: 10 }, .Syntax, "GraphQL request", "name")
+}
+
+// parse provides useful errors
+test "ref_027_4" {
+    check_failure(parse("notAnOperation Foo { field }"), Position { offset: 0, line: 1, column: 1 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// parse provides useful errors
+test "ref_027_5" {
+    check_failure(parse("..."), Position { offset: 0, line: 1, column: 1 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// parse provides useful errors
+test "ref_027_6" {
+    check_failure(parse("{ \"\""), Position { offset: 2, line: 1, column: 3 }, .Syntax, "GraphQL request", "name")
+}
+
+// parse provides useful error when using source
+test "ref_028_1" {
+    check_failure(parse_with("query", Options { source: "MyQuery.graphql" }), Position { offset: 5, line: 1, column: 6 }, .Syntax, "MyQuery.graphql", "{")
+}
+
+// limits by a maximum number of lexical tokens
+test "ref_029_1" {
+    check_tree(parse_with("{ foo }", Options { max_tokens: 3 }), "Role.Root:Kind.Document@0-7:0:(Role.Definitions:Kind.OperationDefinition@0-7:5:query(Role.SelectionSet:Kind.SelectionSet@0-7:0:(Role.Selections:Kind.Field@2-5:0:(Role.Name:Kind.Name@2-5:3:foo()))))")
+}
+
+// limits by a maximum number of lexical tokens
+test "ref_029_2" {
+    check_failure(parse_with("{ foo }", Options { max_tokens: 2 }), Position { offset: 6, line: 1, column: 7 }, .Limit, "GraphQL request", "limit")
+}
+
+// limits by a maximum number of lexical tokens
+test "ref_029_3" {
+    check_tree(parse_with("{ foo(bar: \"baz\") }", Options { max_tokens: 8 }), "Role.Root:Kind.Document@0-19:0:(Role.Definitions:Kind.OperationDefinition@0-19:5:query(Role.SelectionSet:Kind.SelectionSet@0-19:0:(Role.Selections:Kind.Field@2-17:0:(Role.Name:Kind.Name@2-5:3:foo()Role.Arguments:Kind.Argument@6-16:0:(Role.Name:Kind.Name@6-9:3:bar()Role.Value:Kind.StringValue@11-16:3:baz())))))")
+}
+
+// limits by a maximum number of lexical tokens
+test "ref_029_4" {
+    check_failure(parse_with("{ foo(bar: \"baz\") }", Options { max_tokens: 7 }), Position { offset: 18, line: 1, column: 19 }, .Limit, "GraphQL request", "limit")
+}
+
+// supports the deprecated maxTokens option
+test "ref_030_1" {
+    check_tree(parse_with("{ foo }", Options { max_tokens: 3 }), "Role.Root:Kind.Document@0-7:0:(Role.Definitions:Kind.OperationDefinition@0-7:5:query(Role.SelectionSet:Kind.SelectionSet@0-7:0:(Role.Selections:Kind.Field@2-5:0:(Role.Name:Kind.Name@2-5:3:foo()))))")
+}
+
+// supports the deprecated maxTokens option
+test "ref_030_2" {
+    check_failure(parse_with("{ foo }", Options { max_tokens: 2 }), Position { offset: 6, line: 1, column: 7 }, .Limit, "GraphQL request", "limit")
+}
+
+// prefers maxLexicalTokens over maxTokens
+test "ref_031_1" {
+    check_tree(parse_with("{ foo }", Options { max_tokens: 3 }), "Role.Root:Kind.Document@0-7:0:(Role.Definitions:Kind.OperationDefinition@0-7:5:query(Role.SelectionSet:Kind.SelectionSet@0-7:0:(Role.Selections:Kind.Field@2-5:0:(Role.Name:Kind.Name@2-5:3:foo()))))")
+}
+
+// prefers maxLexicalTokens over maxTokens
+test "ref_031_2" {
+    check_failure(parse_with("{ foo }", Options { max_tokens: 2 }), Position { offset: 6, line: 1, column: 7 }, .Limit, "GraphQL request", "limit")
+}
+
+// limits by a maximum number of comments
+test "ref_032_1" {
+    check_tree(parse_with("# first\x0a# second\x0a{ foo }", Options { max_comments: 2 }), "Role.Root:Kind.Document@0-24:0:(Role.Definitions:Kind.OperationDefinition@17-24:5:query(Role.SelectionSet:Kind.SelectionSet@17-24:0:(Role.Selections:Kind.Field@19-22:0:(Role.Name:Kind.Name@19-22:3:foo()))))")
+}
+
+// limits by a maximum number of comments
+test "ref_032_2" {
+    check_failure(parse_with("# first\x0a# second\x0a{ foo }", Options { max_comments: 1 }), Position { offset: 8, line: 2, column: 1 }, .Limit, "GraphQL request", "limit")
+}
+
+// limits by a maximum number of comments
+test "ref_032_3" {
+    check_tree(parse_with(" , , { foo }", Options { max_comments: 0 }), "Role.Root:Kind.Document@0-12:0:(Role.Definitions:Kind.OperationDefinition@5-12:5:query(Role.SelectionSet:Kind.SelectionSet@5-12:0:(Role.Selections:Kind.Field@7-10:0:(Role.Name:Kind.Name@7-10:3:foo()))))")
+}
+
+// limits comments before reaching the next lexical token
+test "ref_033_1" {
+    check_tree(parse_with("# comment\x0a# comment\x0a# comment\x0a# comment\x0a# comment\x0a# comment\x0a# comment\x0a# comment\x0a# comment\x0a# comment\x0a{ foo }", Options { max_tokens: 3 }), "Role.Root:Kind.Document@0-107:0:(Role.Definitions:Kind.OperationDefinition@100-107:5:query(Role.SelectionSet:Kind.SelectionSet@100-107:0:(Role.Selections:Kind.Field@102-105:0:(Role.Name:Kind.Name@102-105:3:foo()))))")
+}
+
+// limits comments before reaching the next lexical token
+test "ref_033_2" {
+    check_failure(parse_with("# comment\x0a# comment\x0a# comment\x0a# comment\x0a# comment\x0a# comment\x0a# comment\x0a# comment\x0a# comment\x0a# comment\x0a{ foo }", Options { max_comments: 9 }), Position { offset: 90, line: 10, column: 1 }, .Limit, "GraphQL request", "limit")
+}
+
+// counts comments once across lookahead and includes trailing comments
+test "ref_034_1" {
+    check_tree(parse_with("\"description\" # before\x0atype Query { foo: Int } # after", Options { max_comments: 2 }), "Role.Root:Kind.Document@0-54:0:(Role.Definitions:Kind.ObjectTypeDefinition@0-46:0:(Role.Description:Kind.StringValue@0-13:11:description()Role.Name:Kind.Name@28-33:5:Query()Role.Fields:Kind.FieldDefinition@36-44:0:(Role.Name:Kind.Name@36-39:3:foo()Role.Type:Kind.NamedType@41-44:0:(Role.Name:Kind.Name@41-44:3:Int()))))")
+}
+
+// counts comments once across lookahead and includes trailing comments
+test "ref_034_2" {
+    check_failure(parse_with("\"description\" # before\x0atype Query { foo: Int } # after", Options { max_comments: 1 }), Position { offset: 47, line: 2, column: 25 }, .Limit, "GraphQL request", "limit")
+}
+
+// exposes the tokenCount
+test "ref_037_1" {
+    check_tree(parse("{ foo }"), "Role.Root:Kind.Document@0-7:0:(Role.Definitions:Kind.OperationDefinition@0-7:5:query(Role.SelectionSet:Kind.SelectionSet@0-7:0:(Role.Selections:Kind.Field@2-5:0:(Role.Name:Kind.Name@2-5:3:foo()))))")
+    let .Ok(t) = parse("{ foo }") else { assert false
+        return }
+    assert t.token_count == 3
+}
+
+// exposes the tokenCount
+test "ref_037_2" {
+    check_tree(parse("{ foo(bar: \"baz\") }"), "Role.Root:Kind.Document@0-19:0:(Role.Definitions:Kind.OperationDefinition@0-19:5:query(Role.SelectionSet:Kind.SelectionSet@0-19:0:(Role.Selections:Kind.Field@2-17:0:(Role.Name:Kind.Name@2-5:3:foo()Role.Arguments:Kind.Argument@6-16:0:(Role.Name:Kind.Name@6-9:3:bar()Role.Value:Kind.StringValue@11-16:3:baz())))))")
+    let .Ok(t) = parse("{ foo(bar: \"baz\") }") else { assert false
+        return }
+    assert t.token_count == 8
+}
+
+// exposes the tokenCount
+test "ref_037_3" {
+    check_tree(parse("# first\x0a# second\x0a{ foo }"), "Role.Root:Kind.Document@0-24:0:(Role.Definitions:Kind.OperationDefinition@17-24:5:query(Role.SelectionSet:Kind.SelectionSet@17-24:0:(Role.Selections:Kind.Field@19-22:0:(Role.Name:Kind.Name@19-22:3:foo()))))")
+    let .Ok(t) = parse("# first\x0a# second\x0a{ foo }") else { assert false
+        return }
+    assert t.token_count == 3
+}
+
+// parses variable inline values
+test "ref_038_1" {
+    check_tree(parse("{ field(complex: { a: { b: [ $$var ] } }) }"), "Role.Root:Kind.Document@0-42:0:(Role.Definitions:Kind.OperationDefinition@0-42:5:query(Role.SelectionSet:Kind.SelectionSet@0-42:0:(Role.Selections:Kind.Field@2-40:0:(Role.Name:Kind.Name@2-7:5:field()Role.Arguments:Kind.Argument@8-39:0:(Role.Name:Kind.Name@8-15:7:complex()Role.Value:Kind.ObjectValue@17-39:0:(Role.Fields:Kind.ObjectField@19-37:0:(Role.Name:Kind.Name@19-20:1:a()Role.Value:Kind.ObjectValue@22-37:0:(Role.Fields:Kind.ObjectField@24-35:0:(Role.Name:Kind.Name@24-25:1:b()Role.Value:Kind.ListValue@27-35:0:(Role.Values:Kind.Variable@29-33:0:(Role.Name:Kind.Name@30-33:3:var())))))))))))")
+}
+
+// parses constant default values
+test "ref_039_1" {
+    check_failure(parse("query Foo($$x: Complex = { a: { b: [ $$var ] } }) { field }"), Position { offset: 36, line: 1, column: 37 }, .Syntax, "GraphQL request", "constant value")
+}
+
+// parses variable definition directives
+test "ref_040_1" {
+    check_tree(parse("query Foo($$x: Boolean = false @bar) { field }"), "Role.Root:Kind.Document@0-45:0:(Role.Definitions:Kind.OperationDefinition@0-45:5:query(Role.Name:Kind.Name@6-9:3:Foo()Role.VariableDefinitions:Kind.VariableDefinition@10-34:0:(Role.Variable:Kind.Variable@10-12:0:(Role.Name:Kind.Name@11-12:1:x())Role.Type:Kind.NamedType@14-21:0:(Role.Name:Kind.Name@14-21:7:Boolean())Role.DefaultValue:Kind.BooleanValue@24-29:5:false()Role.Directives:Kind.Directive@30-34:0:(Role.Name:Kind.Name@31-34:3:bar()))Role.SelectionSet:Kind.SelectionSet@36-45:0:(Role.Selections:Kind.Field@38-43:0:(Role.Name:Kind.Name@38-43:5:field()))))")
+}
+
+// does not accept fragments named "on"
+test "ref_041_1" {
+    check_failure(parse("fragment on on on { on }"), Position { offset: 9, line: 1, column: 10 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// does not accept fragments spread of "on"
+test "ref_042_1" {
+    check_failure(parse("{ ...on }"), Position { offset: 8, line: 1, column: 9 }, .Syntax, "GraphQL request", "name")
+}
+
+// does not allow "true", "false", or "null" as enum value
+test "ref_043_1" {
+    check_failure(parse("enum Test { VALID, true }"), Position { offset: 19, line: 1, column: 20 }, .Syntax, "GraphQL request", "enum name")
+}
+
+// does not allow "true", "false", or "null" as enum value
+test "ref_043_2" {
+    check_failure(parse("enum Test { VALID, false }"), Position { offset: 19, line: 1, column: 20 }, .Syntax, "GraphQL request", "enum name")
+}
+
+// does not allow "true", "false", or "null" as enum value
+test "ref_043_3" {
+    check_failure(parse("enum Test { VALID, null }"), Position { offset: 19, line: 1, column: 20 }, .Syntax, "GraphQL request", "enum name")
+}
+
+// parses multi-byte characters
+test "ref_044_1" {
+    check_tree(parse("\x0a      # This comment has a ਊ multi-byte character.\x0a      { field(arg: \"Has a ਊ multi-byte character.\") }\x0a    "), "Role.Root:Kind.Document@0-114:0:(Role.Definitions:Kind.OperationDefinition@60-109:5:query(Role.SelectionSet:Kind.SelectionSet@60-109:0:(Role.Selections:Kind.Field@62-107:0:(Role.Name:Kind.Name@62-67:5:field()Role.Arguments:Kind.Argument@68-106:0:(Role.Name:Kind.Name@68-71:3:arg()Role.Value:Kind.StringValue@73-106:31:Has a ਊ multi-byte character.())))))")
+}
+
+// parses kitchen sink
+test "ref_045_1" {
+    check_tree(parse("\x0a\"Query description\"\x0aquery queryName(\x0a  \"Very complex variable\"\x0a  $$foo: ComplexType,\x0a  $$site: Site = MOBILE\x0a) @onQuery {\x0a  whoever123is: node(id: [123, 456]) {\x0a    id\x0a    ... on User @onInlineFragment {\x0a      field2 {\x0a        id\x0a        alias: field1(first: 10, after: $$foo) @include(if: $$foo) {\x0a          id\x0a          ...frag @onFragmentSpread\x0a        }\x0a      }\x0a    }\x0a    ... @skip(unless: $$foo) {\x0a      id\x0a    }\x0a    ... {\x0a      id\x0a    }\x0a  }\x0a}\x0a\x0amutation likeStory @onMutation {\x0a  like(story: 123) @onField {\x0a    story {\x0a      id @onField\x0a    }\x0a  }\x0a}\x0a\x0asubscription StoryLikeSubscription(\x0a  $$input: StoryLikeSubscribeInput @onVariableDefinition\x0a)\x0a  @onSubscription {\x0a  storyLikeSubscribe(input: $$input) {\x0a    story {\x0a      likers {\x0a        count\x0a      }\x0a      likeSentence {\x0a        text\x0a      }\x0a    }\x0a  }\x0a}\x0a\x0a\"\"\"\x0a  Fragment description\x0a\"\"\"\x0afragment frag on Friend @onFragmentDefinition {\x0a  foo(\x0a    size: $$size\x0a    bar: $$b\x0a    obj: {\x0a      key: \"value\"\x0a      block: \"\"\"\x0a      block string uses \\\"\"\"\x0a      \"\"\"\x0a    }\x0a  )\x0a}\x0a\x0a{\x0a  unnamed(truthy: true, falsy: false, nullish: null)\x0a  query\x0a}\x0a\x0aquery {\x0a  __typename\x0a}\x0a"), "Role.Root:Kind.Document@0-1110:0:(Role.Definitions:Kind.OperationDefinition@1-444:5:query(Role.Description:Kind.StringValue@1-20:17:Query description()Role.Name:Kind.Name@27-36:9:queryName()Role.VariableDefinitions:Kind.VariableDefinition@40-83:0:(Role.Description:Kind.StringValue@40-63:21:Very complex variable()Role.Variable:Kind.Variable@66-70:0:(Role.Name:Kind.Name@67-70:3:foo())Role.Type:Kind.NamedType@72-83:0:(Role.Name:Kind.Name@72-83:11:ComplexType()))Role.VariableDefinitions:Kind.VariableDefinition@87-107:0:(Role.Variable:Kind.Variable@87-92:0:(Role.Name:Kind.Name@88-92:4:site())Role.Type:Kind.NamedType@94-98:0:(Role.Name:Kind.Name@94-98:4:Site())Role.DefaultValue:Kind.EnumValue@101-107:6:MOBILE())Role.Directives:Kind.Directive@110-118:0:(Role.Name:Kind.Name@111-118:7:onQuery())Role.SelectionSet:Kind.SelectionSet@119-444:0:(Role.Selections:Kind.Field@123-442:0:(Role.Alias:Kind.Name@123-135:12:whoever123is()Role.Name:Kind.Name@137-141:4:node()Role.Arguments:Kind.Argument@142-156:0:(Role.Name:Kind.Name@142-144:2:id()Role.Value:Kind.ListValue@146-156:0:(Role.Values:Kind.IntValue@147-150:3:123()Role.Values:Kind.IntValue@152-155:3:456()))Role.SelectionSet:Kind.SelectionSet@158-442:0:(Role.Selections:Kind.Field@164-166:0:(Role.Name:Kind.Name@164-166:2:id())Role.Selections:Kind.InlineFragment@171-368:0:(Role.TypeCondition:Kind.NamedType@178-182:0:(Role.Name:Kind.Name@178-182:4:User())Role.Directives:Kind.Directive@183-200:0:(Role.Name:Kind.Name@184-200:16:onInlineFragment())Role.SelectionSet:Kind.SelectionSet@201-368:0:(Role.Selections:Kind.Field@209-362:0:(Role.Name:Kind.Name@209-215:6:field2()Role.SelectionSet:Kind.SelectionSet@216-362:0:(Role.Selections:Kind.Field@226-228:0:(Role.Name:Kind.Name@226-228:2:id())Role.Selections:Kind.Field@237-354:0:(Role.Alias:Kind.Name@237-242:5:alias()Role.Name:Kind.Name@244-250:6:field1()Role.Arguments:Kind.Argument@251-260:0:(Role.Name:Kind.Name@251-256:5:first()Role.Value:Kind.IntValue@258-260:2:10())Role.Arguments:Kind.Argument@262-273:0:(Role.Name:Kind.Name@262-267:5:after()Role.Value:Kind.Variable@269-273:0:(Role.Name:Kind.Name@270-273:3:foo()))Role.Directives:Kind.Directive@275-293:0:(Role.Name:Kind.Name@276-283:7:include()Role.Arguments:Kind.Argument@284-292:0:(Role.Name:Kind.Name@284-286:2:if()Role.Value:Kind.Variable@288-292:0:(Role.Name:Kind.Name@289-292:3:foo())))Role.SelectionSet:Kind.SelectionSet@294-354:0:(Role.Selections:Kind.Field@306-308:0:(Role.Name:Kind.Name@306-308:2:id())Role.Selections:Kind.FragmentSpread@319-344:0:(Role.Name:Kind.Name@322-326:4:frag()Role.Directives:Kind.Directive@327-344:0:(Role.Name:Kind.Name@328-344:16:onFragmentSpread()))))))))Role.Selections:Kind.InlineFragment@373-413:0:(Role.Directives:Kind.Directive@377-396:0:(Role.Name:Kind.Name@378-382:4:skip()Role.Arguments:Kind.Argument@383-395:0:(Role.Name:Kind.Name@383-389:6:unless()Role.Value:Kind.Variable@391-395:0:(Role.Name:Kind.Name@392-395:3:foo())))Role.SelectionSet:Kind.SelectionSet@397-413:0:(Role.Selections:Kind.Field@405-407:0:(Role.Name:Kind.Name@405-407:2:id())))Role.Selections:Kind.InlineFragment@418-438:0:(Role.SelectionSet:Kind.SelectionSet@422-438:0:(Role.Selections:Kind.Field@430-432:0:(Role.Name:Kind.Name@430-432:2:id())))))))Role.Definitions:Kind.OperationDefinition@446-550:8:mutation(Role.Name:Kind.Name@455-464:9:likeStory()Role.Directives:Kind.Directive@465-476:0:(Role.Name:Kind.Name@466-476:10:onMutation())Role.SelectionSet:Kind.SelectionSet@477-550:0:(Role.Selections:Kind.Field@481-548:0:(Role.Name:Kind.Name@481-485:4:like()Role.Arguments:Kind.Argument@486-496:0:(Role.Name:Kind.Name@486-491:5:story()Role.Value:Kind.IntValue@493-496:3:123())Role.Directives:Kind.Directive@498-506:0:(Role.Name:Kind.Name@499-506:7:onField())Role.SelectionSet:Kind.SelectionSet@507-548:0:(Role.Selections:Kind.Field@513-544:0:(Role.Name:Kind.Name@513-518:5:story()Role.SelectionSet:Kind.SelectionSet@519-544:0:(Role.Selections:Kind.Field@527-538:0:(Role.Name:Kind.Name@527-529:2:id()Role.Directives:Kind.Directive@530-538:0:(Role.Name:Kind.Name@531-538:7:onField()))))))))Role.Definitions:Kind.OperationDefinition@552-806:12:subscription(Role.Name:Kind.Name@565-586:21:StoryLikeSubscription()Role.VariableDefinitions:Kind.VariableDefinition@590-643:0:(Role.Variable:Kind.Variable@590-596:0:(Role.Name:Kind.Name@591-596:5:input())Role.Type:Kind.NamedType@598-621:0:(Role.Name:Kind.Name@598-621:23:StoryLikeSubscribeInput())Role.Directives:Kind.Directive@622-643:0:(Role.Name:Kind.Name@623-643:20:onVariableDefinition()))Role.Directives:Kind.Directive@648-663:0:(Role.Name:Kind.Name@649-663:14:onSubscription())Role.SelectionSet:Kind.SelectionSet@664-806:0:(Role.Selections:Kind.Field@668-804:0:(Role.Name:Kind.Name@668-686:18:storyLikeSubscribe()Role.Arguments:Kind.Argument@687-700:0:(Role.Name:Kind.Name@687-692:5:input()Role.Value:Kind.Variable@694-700:0:(Role.Name:Kind.Name@695-700:5:input()))Role.SelectionSet:Kind.SelectionSet@702-804:0:(Role.Selections:Kind.Field@708-800:0:(Role.Name:Kind.Name@708-713:5:story()Role.SelectionSet:Kind.SelectionSet@714-800:0:(Role.Selections:Kind.Field@722-752:0:(Role.Name:Kind.Name@722-728:6:likers()Role.SelectionSet:Kind.SelectionSet@729-752:0:(Role.Selections:Kind.Field@739-744:0:(Role.Name:Kind.Name@739-744:5:count())))Role.Selections:Kind.Field@759-794:0:(Role.Name:Kind.Name@759-771:12:likeSentence()Role.SelectionSet:Kind.SelectionSet@772-794:0:(Role.Selections:Kind.Field@782-786:0:(Role.Name:Kind.Name@782-786:4:text())))))))))Role.Definitions:Kind.FragmentDefinition@808-1019:0:(Role.Description:Kind.StringValue#@808-838:20:Fragment description()Role.Name:Kind.Name@848-852:4:frag()Role.TypeCondition:Kind.NamedType@856-862:0:(Role.Name:Kind.Name@856-862:6:Friend())Role.Directives:Kind.Directive@863-884:0:(Role.Name:Kind.Name@864-884:20:onFragmentDefinition())Role.SelectionSet:Kind.SelectionSet@885-1019:0:(Role.Selections:Kind.Field@889-1017:0:(Role.Name:Kind.Name@889-892:3:foo()Role.Arguments:Kind.Argument@898-909:0:(Role.Name:Kind.Name@898-902:4:size()Role.Value:Kind.Variable@904-909:0:(Role.Name:Kind.Name@905-909:4:size()))Role.Arguments:Kind.Argument@914-921:0:(Role.Name:Kind.Name@914-917:3:bar()Role.Value:Kind.Variable@919-921:0:(Role.Name:Kind.Name@920-921:1:b()))Role.Arguments:Kind.Argument@926-1013:0:(Role.Name:Kind.Name@926-929:3:obj()Role.Value:Kind.ObjectValue@931-1013:0:(Role.Fields:Kind.ObjectField@939-951:0:(Role.Name:Kind.Name@939-942:3:key()Role.Value:Kind.StringValue@944-951:5:value())Role.Fields:Kind.ObjectField@958-1007:0:(Role.Name:Kind.Name@958-963:5:block()Role.Value:Kind.StringValue#@965-1007:21:block string uses \"\"\"()))))))Role.Definitions:Kind.OperationDefinition@1021-1085:5:query(Role.SelectionSet:Kind.SelectionSet@1021-1085:0:(Role.Selections:Kind.Field@1025-1075:0:(Role.Name:Kind.Name@1025-1032:7:unnamed()Role.Arguments:Kind.Argument@1033-1045:0:(Role.Name:Kind.Name@1033-1039:6:truthy()Role.Value:Kind.BooleanValue@1041-1045:4:true())Role.Arguments:Kind.Argument@1047-1059:0:(Role.Name:Kind.Name@1047-1052:5:falsy()Role.Value:Kind.BooleanValue@1054-1059:5:false())Role.Arguments:Kind.Argument@1061-1074:0:(Role.Name:Kind.Name@1061-1068:7:nullish()Role.Value:Kind.NullValue@1070-1074:0:()))Role.Selections:Kind.Field@1078-1083:0:(Role.Name:Kind.Name@1078-1083:5:query())))Role.Definitions:Kind.OperationDefinition@1087-1109:5:query(Role.SelectionSet:Kind.SelectionSet@1093-1109:0:(Role.Selections:Kind.Field@1097-1107:0:(Role.Name:Kind.Name@1097-1107:10:__typename()))))")
+}
+
+// allows non-keywords anywhere a Name is allowed
+test "ref_046_1" {
+    check_tree(parse("\x0a        query on {\x0a          ... a\x0a          ... on on { field }\x0a        }\x0a        fragment a on Type {\x0a          on(on: $$on)\x0a            @on(on: on)\x0a        }\x0a      "), "Role.Root:Kind.Document@0-167:0:(Role.Definitions:Kind.OperationDefinition@9-75:5:query(Role.Name:Kind.Name@15-17:2:on()Role.SelectionSet:Kind.SelectionSet@18-75:0:(Role.Selections:Kind.FragmentSpread@30-35:0:(Role.Name:Kind.Name@34-35:1:a())Role.Selections:Kind.InlineFragment@46-65:0:(Role.TypeCondition:Kind.NamedType@53-55:0:(Role.Name:Kind.Name@53-55:2:on())Role.SelectionSet:Kind.SelectionSet@56-65:0:(Role.Selections:Kind.Field@58-63:0:(Role.Name:Kind.Name@58-63:5:field())))))Role.Definitions:Kind.FragmentDefinition@84-160:0:(Role.Name:Kind.Name@93-94:1:a()Role.TypeCondition:Kind.NamedType@98-102:0:(Role.Name:Kind.Name@98-102:4:Type())Role.SelectionSet:Kind.SelectionSet@103-160:0:(Role.Selections:Kind.Field@115-150:0:(Role.Name:Kind.Name@115-117:2:on()Role.Arguments:Kind.Argument@118-125:0:(Role.Name:Kind.Name@118-120:2:on()Role.Value:Kind.Variable@122-125:0:(Role.Name:Kind.Name@123-125:2:on()))Role.Directives:Kind.Directive@139-150:0:(Role.Name:Kind.Name@140-142:2:on()Role.Arguments:Kind.Argument@143-149:0:(Role.Name:Kind.Name@143-145:2:on()Role.Value:Kind.EnumValue@147-149:2:on()))))))")
+}
+
+// allows non-keywords anywhere a Name is allowed
+test "ref_046_2" {
+    check_tree(parse("\x0a        query fragment {\x0a          ... fragment\x0a          ... on fragment { field }\x0a        }\x0a        fragment fragment on Type {\x0a          fragment(fragment: $$fragment)\x0a            @fragment(fragment: fragment)\x0a        }\x0a      "), "Role.Root:Kind.Document@0-229:0:(Role.Definitions:Kind.OperationDefinition@9-94:5:query(Role.Name:Kind.Name@15-23:8:fragment()Role.SelectionSet:Kind.SelectionSet@24-94:0:(Role.Selections:Kind.FragmentSpread@36-48:0:(Role.Name:Kind.Name@40-48:8:fragment())Role.Selections:Kind.InlineFragment@59-84:0:(Role.TypeCondition:Kind.NamedType@66-74:0:(Role.Name:Kind.Name@66-74:8:fragment())Role.SelectionSet:Kind.SelectionSet@75-84:0:(Role.Selections:Kind.Field@77-82:0:(Role.Name:Kind.Name@77-82:5:field())))))Role.Definitions:Kind.FragmentDefinition@103-222:0:(Role.Name:Kind.Name@112-120:8:fragment()Role.TypeCondition:Kind.NamedType@124-128:0:(Role.Name:Kind.Name@124-128:4:Type())Role.SelectionSet:Kind.SelectionSet@129-222:0:(Role.Selections:Kind.Field@141-212:0:(Role.Name:Kind.Name@141-149:8:fragment()Role.Arguments:Kind.Argument@150-169:0:(Role.Name:Kind.Name@150-158:8:fragment()Role.Value:Kind.Variable@160-169:0:(Role.Name:Kind.Name@161-169:8:fragment()))Role.Directives:Kind.Directive@183-212:0:(Role.Name:Kind.Name@184-192:8:fragment()Role.Arguments:Kind.Argument@193-211:0:(Role.Name:Kind.Name@193-201:8:fragment()Role.Value:Kind.EnumValue@203-211:8:fragment()))))))")
+}
+
+// allows non-keywords anywhere a Name is allowed
+test "ref_046_3" {
+    check_tree(parse("\x0a        query query {\x0a          ... query\x0a          ... on query { field }\x0a        }\x0a        fragment query on Type {\x0a          query(query: $$query)\x0a            @query(query: query)\x0a        }\x0a      "), "Role.Root:Kind.Document@0-199:0:(Role.Definitions:Kind.OperationDefinition@9-85:5:query(Role.Name:Kind.Name@15-20:5:query()Role.SelectionSet:Kind.SelectionSet@21-85:0:(Role.Selections:Kind.FragmentSpread@33-42:0:(Role.Name:Kind.Name@37-42:5:query())Role.Selections:Kind.InlineFragment@53-75:0:(Role.TypeCondition:Kind.NamedType@60-65:0:(Role.Name:Kind.Name@60-65:5:query())Role.SelectionSet:Kind.SelectionSet@66-75:0:(Role.Selections:Kind.Field@68-73:0:(Role.Name:Kind.Name@68-73:5:field())))))Role.Definitions:Kind.FragmentDefinition@94-192:0:(Role.Name:Kind.Name@103-108:5:query()Role.TypeCondition:Kind.NamedType@112-116:0:(Role.Name:Kind.Name@112-116:4:Type())Role.SelectionSet:Kind.SelectionSet@117-192:0:(Role.Selections:Kind.Field@129-182:0:(Role.Name:Kind.Name@129-134:5:query()Role.Arguments:Kind.Argument@135-148:0:(Role.Name:Kind.Name@135-140:5:query()Role.Value:Kind.Variable@142-148:0:(Role.Name:Kind.Name@143-148:5:query()))Role.Directives:Kind.Directive@162-182:0:(Role.Name:Kind.Name@163-168:5:query()Role.Arguments:Kind.Argument@169-181:0:(Role.Name:Kind.Name@169-174:5:query()Role.Value:Kind.EnumValue@176-181:5:query()))))))")
+}
+
+// allows non-keywords anywhere a Name is allowed
+test "ref_046_4" {
+    check_tree(parse("\x0a        query mutation {\x0a          ... mutation\x0a          ... on mutation { field }\x0a        }\x0a        fragment mutation on Type {\x0a          mutation(mutation: $$mutation)\x0a            @mutation(mutation: mutation)\x0a        }\x0a      "), "Role.Root:Kind.Document@0-229:0:(Role.Definitions:Kind.OperationDefinition@9-94:5:query(Role.Name:Kind.Name@15-23:8:mutation()Role.SelectionSet:Kind.SelectionSet@24-94:0:(Role.Selections:Kind.FragmentSpread@36-48:0:(Role.Name:Kind.Name@40-48:8:mutation())Role.Selections:Kind.InlineFragment@59-84:0:(Role.TypeCondition:Kind.NamedType@66-74:0:(Role.Name:Kind.Name@66-74:8:mutation())Role.SelectionSet:Kind.SelectionSet@75-84:0:(Role.Selections:Kind.Field@77-82:0:(Role.Name:Kind.Name@77-82:5:field())))))Role.Definitions:Kind.FragmentDefinition@103-222:0:(Role.Name:Kind.Name@112-120:8:mutation()Role.TypeCondition:Kind.NamedType@124-128:0:(Role.Name:Kind.Name@124-128:4:Type())Role.SelectionSet:Kind.SelectionSet@129-222:0:(Role.Selections:Kind.Field@141-212:0:(Role.Name:Kind.Name@141-149:8:mutation()Role.Arguments:Kind.Argument@150-169:0:(Role.Name:Kind.Name@150-158:8:mutation()Role.Value:Kind.Variable@160-169:0:(Role.Name:Kind.Name@161-169:8:mutation()))Role.Directives:Kind.Directive@183-212:0:(Role.Name:Kind.Name@184-192:8:mutation()Role.Arguments:Kind.Argument@193-211:0:(Role.Name:Kind.Name@193-201:8:mutation()Role.Value:Kind.EnumValue@203-211:8:mutation()))))))")
+}
+
+// allows non-keywords anywhere a Name is allowed
+test "ref_046_5" {
+    check_tree(parse("\x0a        query subscription {\x0a          ... subscription\x0a          ... on subscription { field }\x0a        }\x0a        fragment subscription on Type {\x0a          subscription(subscription: $$subscription)\x0a            @subscription(subscription: subscription)\x0a        }\x0a      "), "Role.Root:Kind.Document@0-269:0:(Role.Definitions:Kind.OperationDefinition@9-106:5:query(Role.Name:Kind.Name@15-27:12:subscription()Role.SelectionSet:Kind.SelectionSet@28-106:0:(Role.Selections:Kind.FragmentSpread@40-56:0:(Role.Name:Kind.Name@44-56:12:subscription())Role.Selections:Kind.InlineFragment@67-96:0:(Role.TypeCondition:Kind.NamedType@74-86:0:(Role.Name:Kind.Name@74-86:12:subscription())Role.SelectionSet:Kind.SelectionSet@87-96:0:(Role.Selections:Kind.Field@89-94:0:(Role.Name:Kind.Name@89-94:5:field())))))Role.Definitions:Kind.FragmentDefinition@115-262:0:(Role.Name:Kind.Name@124-136:12:subscription()Role.TypeCondition:Kind.NamedType@140-144:0:(Role.Name:Kind.Name@140-144:4:Type())Role.SelectionSet:Kind.SelectionSet@145-262:0:(Role.Selections:Kind.Field@157-252:0:(Role.Name:Kind.Name@157-169:12:subscription()Role.Arguments:Kind.Argument@170-197:0:(Role.Name:Kind.Name@170-182:12:subscription()Role.Value:Kind.Variable@184-197:0:(Role.Name:Kind.Name@185-197:12:subscription()))Role.Directives:Kind.Directive@211-252:0:(Role.Name:Kind.Name@212-224:12:subscription()Role.Arguments:Kind.Argument@225-251:0:(Role.Name:Kind.Name@225-237:12:subscription()Role.Value:Kind.EnumValue@239-251:12:subscription()))))))")
+}
+
+// allows non-keywords anywhere a Name is allowed
+test "ref_046_6" {
+    check_tree(parse("\x0a        query true {\x0a          ... true\x0a          ... on true { field }\x0a        }\x0a        fragment true on Type {\x0a          true(true: $$true)\x0a            @true(true: true)\x0a        }\x0a      "), "Role.Root:Kind.Document@0-189:0:(Role.Definitions:Kind.OperationDefinition@9-82:5:query(Role.Name:Kind.Name@15-19:4:true()Role.SelectionSet:Kind.SelectionSet@20-82:0:(Role.Selections:Kind.FragmentSpread@32-40:0:(Role.Name:Kind.Name@36-40:4:true())Role.Selections:Kind.InlineFragment@51-72:0:(Role.TypeCondition:Kind.NamedType@58-62:0:(Role.Name:Kind.Name@58-62:4:true())Role.SelectionSet:Kind.SelectionSet@63-72:0:(Role.Selections:Kind.Field@65-70:0:(Role.Name:Kind.Name@65-70:5:field())))))Role.Definitions:Kind.FragmentDefinition@91-182:0:(Role.Name:Kind.Name@100-104:4:true()Role.TypeCondition:Kind.NamedType@108-112:0:(Role.Name:Kind.Name@108-112:4:Type())Role.SelectionSet:Kind.SelectionSet@113-182:0:(Role.Selections:Kind.Field@125-172:0:(Role.Name:Kind.Name@125-129:4:true()Role.Arguments:Kind.Argument@130-141:0:(Role.Name:Kind.Name@130-134:4:true()Role.Value:Kind.Variable@136-141:0:(Role.Name:Kind.Name@137-141:4:true()))Role.Directives:Kind.Directive@155-172:0:(Role.Name:Kind.Name@156-160:4:true()Role.Arguments:Kind.Argument@161-171:0:(Role.Name:Kind.Name@161-165:4:true()Role.Value:Kind.BooleanValue@167-171:4:true()))))))")
+}
+
+// allows non-keywords anywhere a Name is allowed
+test "ref_046_7" {
+    check_tree(parse("\x0a        query false {\x0a          ... false\x0a          ... on false { field }\x0a        }\x0a        fragment false on Type {\x0a          false(false: $$false)\x0a            @false(false: false)\x0a        }\x0a      "), "Role.Root:Kind.Document@0-199:0:(Role.Definitions:Kind.OperationDefinition@9-85:5:query(Role.Name:Kind.Name@15-20:5:false()Role.SelectionSet:Kind.SelectionSet@21-85:0:(Role.Selections:Kind.FragmentSpread@33-42:0:(Role.Name:Kind.Name@37-42:5:false())Role.Selections:Kind.InlineFragment@53-75:0:(Role.TypeCondition:Kind.NamedType@60-65:0:(Role.Name:Kind.Name@60-65:5:false())Role.SelectionSet:Kind.SelectionSet@66-75:0:(Role.Selections:Kind.Field@68-73:0:(Role.Name:Kind.Name@68-73:5:field())))))Role.Definitions:Kind.FragmentDefinition@94-192:0:(Role.Name:Kind.Name@103-108:5:false()Role.TypeCondition:Kind.NamedType@112-116:0:(Role.Name:Kind.Name@112-116:4:Type())Role.SelectionSet:Kind.SelectionSet@117-192:0:(Role.Selections:Kind.Field@129-182:0:(Role.Name:Kind.Name@129-134:5:false()Role.Arguments:Kind.Argument@135-148:0:(Role.Name:Kind.Name@135-140:5:false()Role.Value:Kind.Variable@142-148:0:(Role.Name:Kind.Name@143-148:5:false()))Role.Directives:Kind.Directive@162-182:0:(Role.Name:Kind.Name@163-168:5:false()Role.Arguments:Kind.Argument@169-181:0:(Role.Name:Kind.Name@169-174:5:false()Role.Value:Kind.BooleanValue@176-181:5:false()))))))")
+}
+
+// parses anonymous mutation operations
+test "ref_047_1" {
+    check_tree(parse("\x0a      mutation {\x0a        mutationField\x0a      }\x0a    "), "Role.Root:Kind.Document@0-52:0:(Role.Definitions:Kind.OperationDefinition@7-47:8:mutation(Role.SelectionSet:Kind.SelectionSet@16-47:0:(Role.Selections:Kind.Field@26-39:0:(Role.Name:Kind.Name@26-39:13:mutationField()))))")
+}
+
+// parses anonymous subscription operations
+test "ref_048_1" {
+    check_tree(parse("\x0a      subscription {\x0a        subscriptionField\x0a      }\x0a    "), "Role.Root:Kind.Document@0-60:0:(Role.Definitions:Kind.OperationDefinition@7-55:12:subscription(Role.SelectionSet:Kind.SelectionSet@20-55:0:(Role.Selections:Kind.Field@30-47:0:(Role.Name:Kind.Name@30-47:17:subscriptionField()))))")
+}
+
+// parses named mutation operations
+test "ref_049_1" {
+    check_tree(parse("\x0a      mutation Foo {\x0a        mutationField\x0a      }\x0a    "), "Role.Root:Kind.Document@0-56:0:(Role.Definitions:Kind.OperationDefinition@7-51:8:mutation(Role.Name:Kind.Name@16-19:3:Foo()Role.SelectionSet:Kind.SelectionSet@20-51:0:(Role.Selections:Kind.Field@30-43:0:(Role.Name:Kind.Name@30-43:13:mutationField()))))")
+}
+
+// parses named subscription operations
+test "ref_050_1" {
+    check_tree(parse("\x0a      subscription Foo {\x0a        subscriptionField\x0a      }\x0a    "), "Role.Root:Kind.Document@0-64:0:(Role.Definitions:Kind.OperationDefinition@7-59:12:subscription(Role.Name:Kind.Name@20-23:3:Foo()Role.SelectionSet:Kind.SelectionSet@24-59:0:(Role.Selections:Kind.Field@34-51:0:(Role.Name:Kind.Name@34-51:17:subscriptionField()))))")
+}
+
+// creates ast
+test "ref_051_1" {
+    check_tree(parse("{\x0a  node(id: 4) {\x0a    id,\x0a    name\x0a  }\x0a}"), "Role.Root:Kind.Document@0-40:0:(Role.Definitions:Kind.OperationDefinition@0-40:5:query(Role.SelectionSet:Kind.SelectionSet@0-40:0:(Role.Selections:Kind.Field@4-38:0:(Role.Name:Kind.Name@4-8:4:node()Role.Arguments:Kind.Argument@9-14:0:(Role.Name:Kind.Name@9-11:2:id()Role.Value:Kind.IntValue@13-14:1:4())Role.SelectionSet:Kind.SelectionSet@16-38:0:(Role.Selections:Kind.Field@22-24:0:(Role.Name:Kind.Name@22-24:2:id())Role.Selections:Kind.Field@30-34:0:(Role.Name:Kind.Name@30-34:4:name()))))))")
+}
+
+// creates ast from nameless query without variables
+test "ref_052_1" {
+    check_tree(parse("query {\x0a  node {\x0a    id\x0a  }\x0a}"), "Role.Root:Kind.Document@0-29:0:(Role.Definitions:Kind.OperationDefinition@0-29:5:query(Role.SelectionSet:Kind.SelectionSet@6-29:0:(Role.Selections:Kind.Field@10-27:0:(Role.Name:Kind.Name@10-14:4:node()Role.SelectionSet:Kind.SelectionSet@15-27:0:(Role.Selections:Kind.Field@21-23:0:(Role.Name:Kind.Name@21-23:2:id()))))))")
+}
+
+// creates ast from nameless query with description
+test "ref_053_1" {
+    check_tree(parse("\"Description\"\x0aquery {\x0a  node {\x0a    id\x0a  }\x0a}"), "Role.Root:Kind.Document@0-43:0:(Role.Definitions:Kind.OperationDefinition@0-43:5:query(Role.Description:Kind.StringValue@0-13:11:Description()Role.SelectionSet:Kind.SelectionSet@20-43:0:(Role.Selections:Kind.Field@24-41:0:(Role.Name:Kind.Name@24-28:4:node()Role.SelectionSet:Kind.SelectionSet@29-41:0:(Role.Selections:Kind.Field@35-37:0:(Role.Name:Kind.Name@35-37:2:id()))))))")
+}
+
+// allows parsing without source location information
+test "ref_054_1" {
+    check_tree(parse_with("{ id }", Options { locations: false }), "Role.Root:Kind.Document:0:(Role.Definitions:Kind.OperationDefinition:5:query(Role.SelectionSet:Kind.SelectionSet:0:(Role.Selections:Kind.Field:0:(Role.Name:Kind.Name:2:id()))))")
+}
+
+// disallows parsing fragment defined variables without experimental flag
+test "ref_056_1" {
+    check_failure(parse("fragment a($$v: Boolean = false) on t { f(v: $$v) }"), Position { offset: 10, line: 1, column: 11 }, .Syntax, "GraphQL request", "on")
+}
+
+// disallows parsing fragment spread arguments without experimental flag
+test "ref_058_1" {
+    check_failure(parse("fragment a on t { ...b(v: $$v) }"), Position { offset: 22, line: 1, column: 23 }, .Syntax, "GraphQL request", "name")
+}
+
+// allows parsing empty selection sets
+test "ref_059_1" {
+    check_tree(parse_with("{ node { } }", Options { locations: false }), "Role.Root:Kind.Document:0:(Role.Definitions:Kind.OperationDefinition:5:query(Role.SelectionSet:Kind.SelectionSet:0:(Role.Selections:Kind.Field:0:(Role.Name:Kind.Name:4:node()Role.SelectionSet:Kind.SelectionSet:0:()))))")
+}
+
+// allows parsing an empty operation selection set
+test "ref_060_1" {
+    check_tree(parse_with("{ }", Options { locations: false }), "Role.Root:Kind.Document:0:(Role.Definitions:Kind.OperationDefinition:5:query(Role.SelectionSet:Kind.SelectionSet:0:()))")
+}
+
+// allows parsing an empty fragment selection set
+test "ref_061_1" {
+    check_tree(parse_with("fragment a on t { }", Options { locations: false }), "Role.Root:Kind.Document:0:(Role.Definitions:Kind.FragmentDefinition:0:(Role.Name:Kind.Name:1:a()Role.TypeCondition:Kind.NamedType:0:(Role.Name:Kind.Name:1:t())Role.SelectionSet:Kind.SelectionSet:0:()))")
+}
+
+// contains location that can be Object.toStringified, JSON.stringified, or jsutils.inspected
+test "ref_063_1" {
+    check_tree(parse("{ id }"), "Role.Root:Kind.Document@0-6:0:(Role.Definitions:Kind.OperationDefinition@0-6:5:query(Role.SelectionSet:Kind.SelectionSet@0-6:0:(Role.Selections:Kind.Field@2-4:0:(Role.Name:Kind.Name@2-4:2:id()))))")
+}
+
+// contains references to source
+test "ref_064_1" {
+    check_tree(parse_with("{ id }", Options { source: "GraphQL request" }), "Role.Root:Kind.Document@0-6:0:(Role.Definitions:Kind.OperationDefinition@0-6:5:query(Role.SelectionSet:Kind.SelectionSet@0-6:0:(Role.Selections:Kind.Field@2-4:0:(Role.Name:Kind.Name@2-4:2:id()))))")
+    let .Ok(t) = parse_with("{ id }", Options { source: "GraphQL request" }) else { assert false
+        return }
+    assert t.source == "{ id }"
+}
+
+// contains references to start and end tokens
+test "ref_065_1" {
+    check_tree(parse("{ id }"), "Role.Root:Kind.Document@0-6:0:(Role.Definitions:Kind.OperationDefinition@0-6:5:query(Role.SelectionSet:Kind.SelectionSet@0-6:0:(Role.Selections:Kind.Field@2-4:0:(Role.Name:Kind.Name@2-4:2:id()))))")
+}
+
+// parses operation with description and variable descriptions
+test "ref_092_1" {
+    check_tree(parse("\"Operation description\"\x0aquery myQuery(\x0a  \"Variable a description\"\x0a  $$a: Int,\x0a  \"\"\"Variable b\x0amultiline description\"\"\"\x0a  $$b: String\x0a) {\x0a  field(a: $$a, b: $$b)\x0a}"), "Role.Root:Kind.Document@0-158:0:(Role.Definitions:Kind.OperationDefinition@0-158:5:query(Role.Description:Kind.StringValue@0-23:21:Operation description()Role.Name:Kind.Name@30-37:7:myQuery()Role.VariableDefinitions:Kind.VariableDefinition@41-75:0:(Role.Description:Kind.StringValue@41-65:22:Variable a description()Role.Variable:Kind.Variable@68-70:0:(Role.Name:Kind.Name@69-70:1:a())Role.Type:Kind.NamedType@72-75:0:(Role.Name:Kind.Name@72-75:3:Int()))Role.VariableDefinitions:Kind.VariableDefinition@79-130:0:(Role.Description:Kind.StringValue#@79-117:32:Variable b\x0amultiline description()Role.Variable:Kind.Variable@120-122:0:(Role.Name:Kind.Name@121-122:1:b())Role.Type:Kind.NamedType@124-130:0:(Role.Name:Kind.Name@124-130:6:String()))Role.SelectionSet:Kind.SelectionSet@133-158:0:(Role.Selections:Kind.Field@137-156:0:(Role.Name:Kind.Name@137-142:5:field()Role.Arguments:Kind.Argument@143-148:0:(Role.Name:Kind.Name@143-144:1:a()Role.Value:Kind.Variable@146-148:0:(Role.Name:Kind.Name@147-148:1:a()))Role.Arguments:Kind.Argument@150-155:0:(Role.Name:Kind.Name@150-151:1:b()Role.Value:Kind.Variable@153-155:0:(Role.Name:Kind.Name@154-155:1:b()))))))")
+}
+
+// descriptions on a short-hand query produce a sensible error
+test "ref_093_1" {
+    check_failure(parse("\"\"\"Invalid\"\"\"\x0a        { __typename }"), Position { offset: 0, line: 1, column: 1 }, .Syntax, "GraphQL request", "Description")
+}
+
+// parses variable definition with description, default value, and directives
+test "ref_094_1" {
+    check_tree(parse("query (\x0a  \"desc\"\x0a  $$foo: Int = 42 @dir\x0a) {\x0a  field(foo: $$foo)\x0a}"), "Role.Root:Kind.Document@0-63:0:(Role.Definitions:Kind.OperationDefinition@0-63:5:query(Role.VariableDefinitions:Kind.VariableDefinition@10-38:0:(Role.Description:Kind.StringValue@10-16:4:desc()Role.Variable:Kind.Variable@19-23:0:(Role.Name:Kind.Name@20-23:3:foo())Role.Type:Kind.NamedType@25-28:0:(Role.Name:Kind.Name@25-28:3:Int())Role.DefaultValue:Kind.IntValue@31-33:2:42()Role.Directives:Kind.Directive@34-38:0:(Role.Name:Kind.Name@35-38:3:dir()))Role.SelectionSet:Kind.SelectionSet@41-63:0:(Role.Selections:Kind.Field@45-61:0:(Role.Name:Kind.Name@45-50:5:field()Role.Arguments:Kind.Argument@51-60:0:(Role.Name:Kind.Name@51-54:3:foo()Role.Value:Kind.Variable@56-60:0:(Role.Name:Kind.Name@57-60:3:foo()))))))")
+}
+
+// Simple type
+test "ref_096_1" {
+    check_tree(parse("type Hello {\x0a  world: String\x0a}"), "Role.Root:Kind.Document@0-30:0:(Role.Definitions:Kind.ObjectTypeDefinition@0-30:0:(Role.Name:Kind.Name@5-10:5:Hello()Role.Fields:Kind.FieldDefinition@15-28:0:(Role.Name:Kind.Name@15-20:5:world()Role.Type:Kind.NamedType@22-28:0:(Role.Name:Kind.Name@22-28:6:String()))))")
+}
+
+// parses type with description string
+test "ref_097_1" {
+    check_tree(parse("\"Description\"\x0atype Hello {\x0a  world: String\x0a}"), "Role.Root:Kind.Document@0-44:0:(Role.Definitions:Kind.ObjectTypeDefinition@0-44:0:(Role.Description:Kind.StringValue@0-13:11:Description()Role.Name:Kind.Name@19-24:5:Hello()Role.Fields:Kind.FieldDefinition@29-42:0:(Role.Name:Kind.Name@29-34:5:world()Role.Type:Kind.NamedType@36-42:0:(Role.Name:Kind.Name@36-42:6:String()))))")
+}
+
+// parses type with description multi-line string
+test "ref_098_1" {
+    check_tree(parse("\"\"\"\x0aDescription\x0a\"\"\"\x0a# Even with comments between them\x0atype Hello {\x0a  world: String\x0a}"), "Role.Root:Kind.Document@0-84:0:(Role.Definitions:Kind.ObjectTypeDefinition@0-84:0:(Role.Description:Kind.StringValue#@0-19:11:Description()Role.Name:Kind.Name@59-64:5:Hello()Role.Fields:Kind.FieldDefinition@69-82:0:(Role.Name:Kind.Name@69-74:5:world()Role.Type:Kind.NamedType@76-82:0:(Role.Name:Kind.Name@76-82:6:String()))))")
+}
+
+// parses schema with description string
+test "ref_099_1" {
+    check_tree(parse("\"Description\"\x0aschema {\x0a  query: Foo\x0a}"), "Role.Root:Kind.Document@0-37:0:(Role.Definitions:Kind.SchemaDefinition@0-37:0:(Role.Description:Kind.StringValue@0-13:11:Description()Role.OperationTypes:Kind.OperationTypeDefinition@25-35:5:query(Role.Type:Kind.NamedType@32-35:0:(Role.Name:Kind.Name@32-35:3:Foo()))))")
+}
+
+// Description followed by something other than type system definition throws
+test "ref_100_1" {
+    check_failure(parse("\"Description\" 1"), Position { offset: 14, line: 1, column: 15 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// Simple extension
+test "ref_101_1" {
+    check_tree(parse("extend type Hello {\x0a  world: String\x0a}"), "Role.Root:Kind.Document@0-37:0:(Role.Definitions:Kind.ObjectTypeExtension@0-37:0:(Role.Name:Kind.Name@12-17:5:Hello()Role.Fields:Kind.FieldDefinition@22-35:0:(Role.Name:Kind.Name@22-27:5:world()Role.Type:Kind.NamedType@29-35:0:(Role.Name:Kind.Name@29-35:6:String()))))")
+}
+
+// Object extension without fields
+test "ref_102_1" {
+    check_tree(parse("extend type Hello implements Greeting"), "Role.Root:Kind.Document@0-37:0:(Role.Definitions:Kind.ObjectTypeExtension@0-37:0:(Role.Name:Kind.Name@12-17:5:Hello()Role.Interfaces:Kind.NamedType@29-37:0:(Role.Name:Kind.Name@29-37:8:Greeting())))")
+}
+
+// Interface extension without fields
+test "ref_103_1" {
+    check_tree(parse("extend interface Hello implements Greeting"), "Role.Root:Kind.Document@0-42:0:(Role.Definitions:Kind.InterfaceTypeExtension@0-42:0:(Role.Name:Kind.Name@17-22:5:Hello()Role.Interfaces:Kind.NamedType@34-42:0:(Role.Name:Kind.Name@34-42:8:Greeting())))")
+}
+
+// Object extension without fields followed by extension
+test "ref_104_1" {
+    check_tree(parse("\x0a      extend type Hello implements Greeting\x0a\x0a      extend type Hello implements SecondGreeting\x0a    "), "Role.Root:Kind.Document@0-100:0:(Role.Definitions:Kind.ObjectTypeExtension@7-44:0:(Role.Name:Kind.Name@19-24:5:Hello()Role.Interfaces:Kind.NamedType@36-44:0:(Role.Name:Kind.Name@36-44:8:Greeting()))Role.Definitions:Kind.ObjectTypeExtension@52-95:0:(Role.Name:Kind.Name@64-69:5:Hello()Role.Interfaces:Kind.NamedType@81-95:0:(Role.Name:Kind.Name@81-95:14:SecondGreeting())))")
+}
+
+// Extension without anything throws
+test "ref_105_1" {
+    check_failure(parse("extend scalar Hello"), Position { offset: 19, line: 1, column: 20 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// Extension without anything throws
+test "ref_105_2" {
+    check_failure(parse("extend type Hello"), Position { offset: 17, line: 1, column: 18 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// Extension without anything throws
+test "ref_105_3" {
+    check_failure(parse("extend interface Hello"), Position { offset: 22, line: 1, column: 23 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// Extension without anything throws
+test "ref_105_4" {
+    check_failure(parse("extend union Hello"), Position { offset: 18, line: 1, column: 19 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// Extension without anything throws
+test "ref_105_5" {
+    check_failure(parse("extend enum Hello"), Position { offset: 17, line: 1, column: 18 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// Extension without anything throws
+test "ref_105_6" {
+    check_failure(parse("extend input Hello"), Position { offset: 18, line: 1, column: 19 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// Interface extension without fields followed by extension
+test "ref_106_1" {
+    check_tree(parse("\x0a      extend interface Hello implements Greeting\x0a\x0a      extend interface Hello implements SecondGreeting\x0a    "), "Role.Root:Kind.Document@0-110:0:(Role.Definitions:Kind.InterfaceTypeExtension@7-49:0:(Role.Name:Kind.Name@24-29:5:Hello()Role.Interfaces:Kind.NamedType@41-49:0:(Role.Name:Kind.Name@41-49:8:Greeting()))Role.Definitions:Kind.InterfaceTypeExtension@57-105:0:(Role.Name:Kind.Name@74-79:5:Hello()Role.Interfaces:Kind.NamedType@91-105:0:(Role.Name:Kind.Name@91-105:14:SecondGreeting())))")
+}
+
+// Object extension do not include descriptions
+test "ref_107_1" {
+    check_failure(parse("\x0a      \"Description\"\x0a      extend type Hello {\x0a        world: String\x0a      }\x0a    "), Position { offset: 7, line: 2, column: 7 }, .Syntax, "GraphQL request", "Description")
+}
+
+// Object extension do not include descriptions
+test "ref_107_2" {
+    check_failure(parse("\x0a      extend \"Description\" type Hello {\x0a        world: String\x0a      }\x0a    "), Position { offset: 14, line: 2, column: 14 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// Interface extension do not include descriptions
+test "ref_108_1" {
+    check_failure(parse("\x0a      \"Description\"\x0a      extend interface Hello {\x0a        world: String\x0a      }\x0a    "), Position { offset: 7, line: 2, column: 7 }, .Syntax, "GraphQL request", "Description")
+}
+
+// Interface extension do not include descriptions
+test "ref_108_2" {
+    check_failure(parse("\x0a      extend \"Description\" interface Hello {\x0a        world: String\x0a      }\x0a    "), Position { offset: 14, line: 2, column: 14 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// Schema extension
+test "ref_109_1" {
+    check_tree(parse("\x0a      extend schema {\x0a        mutation: Mutation\x0a      }"), "Role.Root:Kind.Document@0-57:0:(Role.Definitions:Kind.SchemaExtension@7-57:0:(Role.OperationTypes:Kind.OperationTypeDefinition@31-49:8:mutation(Role.Type:Kind.NamedType@41-49:0:(Role.Name:Kind.Name@41-49:8:Mutation()))))")
+}
+
+// Schema extension with only directives
+test "ref_110_1" {
+    check_tree(parse("extend schema @directive"), "Role.Root:Kind.Document@0-24:0:(Role.Definitions:Kind.SchemaExtension@0-24:0:(Role.Directives:Kind.Directive@14-24:0:(Role.Name:Kind.Name@15-24:9:directive())))")
+}
+
+// Schema extension without anything throws
+test "ref_111_1" {
+    check_failure(parse("extend schema"), Position { offset: 13, line: 1, column: 14 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// Schema extension with invalid operation type throws
+test "ref_112_1" {
+    check_failure(parse("extend schema { unknown: SomeType }"), Position { offset: 16, line: 1, column: 17 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// Simple non-null type
+test "ref_113_1" {
+    check_tree(parse("type Hello {\x0a  world: String!\x0a}"), "Role.Root:Kind.Document@0-31:0:(Role.Definitions:Kind.ObjectTypeDefinition@0-31:0:(Role.Name:Kind.Name@5-10:5:Hello()Role.Fields:Kind.FieldDefinition@15-29:0:(Role.Name:Kind.Name@15-20:5:world()Role.Type:Kind.NonNullType@22-29:0:(Role.Type:Kind.NamedType@22-28:0:(Role.Name:Kind.Name@22-28:6:String())))))")
+}
+
+// Simple interface inheriting interface
+test "ref_114_1" {
+    check_tree(parse("interface Hello implements World { field: String }"), "Role.Root:Kind.Document@0-50:0:(Role.Definitions:Kind.InterfaceTypeDefinition@0-50:0:(Role.Name:Kind.Name@10-15:5:Hello()Role.Interfaces:Kind.NamedType@27-32:0:(Role.Name:Kind.Name@27-32:5:World())Role.Fields:Kind.FieldDefinition@35-48:0:(Role.Name:Kind.Name@35-40:5:field()Role.Type:Kind.NamedType@42-48:0:(Role.Name:Kind.Name@42-48:6:String()))))")
+}
+
+// Simple type inheriting interface
+test "ref_115_1" {
+    check_tree(parse("type Hello implements World { field: String }"), "Role.Root:Kind.Document@0-45:0:(Role.Definitions:Kind.ObjectTypeDefinition@0-45:0:(Role.Name:Kind.Name@5-10:5:Hello()Role.Interfaces:Kind.NamedType@22-27:0:(Role.Name:Kind.Name@22-27:5:World())Role.Fields:Kind.FieldDefinition@30-43:0:(Role.Name:Kind.Name@30-35:5:field()Role.Type:Kind.NamedType@37-43:0:(Role.Name:Kind.Name@37-43:6:String()))))")
+}
+
+// Simple type inheriting multiple interfaces
+test "ref_116_1" {
+    check_tree(parse("type Hello implements Wo & rld { field: String }"), "Role.Root:Kind.Document@0-48:0:(Role.Definitions:Kind.ObjectTypeDefinition@0-48:0:(Role.Name:Kind.Name@5-10:5:Hello()Role.Interfaces:Kind.NamedType@22-24:0:(Role.Name:Kind.Name@22-24:2:Wo())Role.Interfaces:Kind.NamedType@27-30:0:(Role.Name:Kind.Name@27-30:3:rld())Role.Fields:Kind.FieldDefinition@33-46:0:(Role.Name:Kind.Name@33-38:5:field()Role.Type:Kind.NamedType@40-46:0:(Role.Name:Kind.Name@40-46:6:String()))))")
+}
+
+// Simple interface inheriting multiple interfaces
+test "ref_117_1" {
+    check_tree(parse("interface Hello implements Wo & rld { field: String }"), "Role.Root:Kind.Document@0-53:0:(Role.Definitions:Kind.InterfaceTypeDefinition@0-53:0:(Role.Name:Kind.Name@10-15:5:Hello()Role.Interfaces:Kind.NamedType@27-29:0:(Role.Name:Kind.Name@27-29:2:Wo())Role.Interfaces:Kind.NamedType@32-35:0:(Role.Name:Kind.Name@32-35:3:rld())Role.Fields:Kind.FieldDefinition@38-51:0:(Role.Name:Kind.Name@38-43:5:field()Role.Type:Kind.NamedType@45-51:0:(Role.Name:Kind.Name@45-51:6:String()))))")
+}
+
+// Simple type inheriting multiple interfaces with leading ampersand
+test "ref_118_1" {
+    check_tree(parse("type Hello implements & Wo & rld { field: String }"), "Role.Root:Kind.Document@0-50:0:(Role.Definitions:Kind.ObjectTypeDefinition@0-50:0:(Role.Name:Kind.Name@5-10:5:Hello()Role.Interfaces:Kind.NamedType@24-26:0:(Role.Name:Kind.Name@24-26:2:Wo())Role.Interfaces:Kind.NamedType@29-32:0:(Role.Name:Kind.Name@29-32:3:rld())Role.Fields:Kind.FieldDefinition@35-48:0:(Role.Name:Kind.Name@35-40:5:field()Role.Type:Kind.NamedType@42-48:0:(Role.Name:Kind.Name@42-48:6:String()))))")
+}
+
+// Simple interface inheriting multiple interfaces with leading ampersand
+test "ref_119_1" {
+    check_tree(parse("interface Hello implements & Wo & rld { field: String }"), "Role.Root:Kind.Document@0-55:0:(Role.Definitions:Kind.InterfaceTypeDefinition@0-55:0:(Role.Name:Kind.Name@10-15:5:Hello()Role.Interfaces:Kind.NamedType@29-31:0:(Role.Name:Kind.Name@29-31:2:Wo())Role.Interfaces:Kind.NamedType@34-37:0:(Role.Name:Kind.Name@34-37:3:rld())Role.Fields:Kind.FieldDefinition@40-53:0:(Role.Name:Kind.Name@40-45:5:field()Role.Type:Kind.NamedType@47-53:0:(Role.Name:Kind.Name@47-53:6:String()))))")
+}
+
+// Single value enum
+test "ref_120_1" {
+    check_tree(parse("enum Hello { WORLD }"), "Role.Root:Kind.Document@0-20:0:(Role.Definitions:Kind.EnumTypeDefinition@0-20:0:(Role.Name:Kind.Name@5-10:5:Hello()Role.Values:Kind.EnumValueDefinition@13-18:0:(Role.Name:Kind.Name@13-18:5:WORLD())))")
+}
+
+// Double value enum
+test "ref_121_1" {
+    check_tree(parse("enum Hello { WO, RLD }"), "Role.Root:Kind.Document@0-22:0:(Role.Definitions:Kind.EnumTypeDefinition@0-22:0:(Role.Name:Kind.Name@5-10:5:Hello()Role.Values:Kind.EnumValueDefinition@13-15:0:(Role.Name:Kind.Name@13-15:2:WO())Role.Values:Kind.EnumValueDefinition@17-20:0:(Role.Name:Kind.Name@17-20:3:RLD())))")
+}
+
+// Simple interface
+test "ref_122_1" {
+    check_tree(parse("interface Hello {\x0a  world: String\x0a}"), "Role.Root:Kind.Document@0-35:0:(Role.Definitions:Kind.InterfaceTypeDefinition@0-35:0:(Role.Name:Kind.Name@10-15:5:Hello()Role.Fields:Kind.FieldDefinition@20-33:0:(Role.Name:Kind.Name@20-25:5:world()Role.Type:Kind.NamedType@27-33:0:(Role.Name:Kind.Name@27-33:6:String()))))")
+}
+
+// Simple field with arg
+test "ref_123_1" {
+    check_tree(parse("type Hello {\x0a  world(flag: Boolean): String\x0a}"), "Role.Root:Kind.Document@0-45:0:(Role.Definitions:Kind.ObjectTypeDefinition@0-45:0:(Role.Name:Kind.Name@5-10:5:Hello()Role.Fields:Kind.FieldDefinition@15-43:0:(Role.Name:Kind.Name@15-20:5:world()Role.Arguments:Kind.InputValueDefinition@21-34:0:(Role.Name:Kind.Name@21-25:4:flag()Role.Type:Kind.NamedType@27-34:0:(Role.Name:Kind.Name@27-34:7:Boolean()))Role.Type:Kind.NamedType@37-43:0:(Role.Name:Kind.Name@37-43:6:String()))))")
+}
+
+// Simple field with arg with default value
+test "ref_124_1" {
+    check_tree(parse("type Hello {\x0a  world(flag: Boolean = true): String\x0a}"), "Role.Root:Kind.Document@0-52:0:(Role.Definitions:Kind.ObjectTypeDefinition@0-52:0:(Role.Name:Kind.Name@5-10:5:Hello()Role.Fields:Kind.FieldDefinition@15-50:0:(Role.Name:Kind.Name@15-20:5:world()Role.Arguments:Kind.InputValueDefinition@21-41:0:(Role.Name:Kind.Name@21-25:4:flag()Role.Type:Kind.NamedType@27-34:0:(Role.Name:Kind.Name@27-34:7:Boolean())Role.DefaultValue:Kind.BooleanValue@37-41:4:true())Role.Type:Kind.NamedType@44-50:0:(Role.Name:Kind.Name@44-50:6:String()))))")
+}
+
+// Simple field with list arg
+test "ref_125_1" {
+    check_tree(parse("type Hello {\x0a  world(things: [String]): String\x0a}"), "Role.Root:Kind.Document@0-48:0:(Role.Definitions:Kind.ObjectTypeDefinition@0-48:0:(Role.Name:Kind.Name@5-10:5:Hello()Role.Fields:Kind.FieldDefinition@15-46:0:(Role.Name:Kind.Name@15-20:5:world()Role.Arguments:Kind.InputValueDefinition@21-37:0:(Role.Name:Kind.Name@21-27:6:things()Role.Type:Kind.ListType@29-37:0:(Role.Type:Kind.NamedType@30-36:0:(Role.Name:Kind.Name@30-36:6:String())))Role.Type:Kind.NamedType@40-46:0:(Role.Name:Kind.Name@40-46:6:String()))))")
+}
+
+// Simple field with two args
+test "ref_126_1" {
+    check_tree(parse("type Hello {\x0a  world(argOne: Boolean, argTwo: Int): String\x0a}"), "Role.Root:Kind.Document@0-60:0:(Role.Definitions:Kind.ObjectTypeDefinition@0-60:0:(Role.Name:Kind.Name@5-10:5:Hello()Role.Fields:Kind.FieldDefinition@15-58:0:(Role.Name:Kind.Name@15-20:5:world()Role.Arguments:Kind.InputValueDefinition@21-36:0:(Role.Name:Kind.Name@21-27:6:argOne()Role.Type:Kind.NamedType@29-36:0:(Role.Name:Kind.Name@29-36:7:Boolean()))Role.Arguments:Kind.InputValueDefinition@38-49:0:(Role.Name:Kind.Name@38-44:6:argTwo()Role.Type:Kind.NamedType@46-49:0:(Role.Name:Kind.Name@46-49:3:Int()))Role.Type:Kind.NamedType@52-58:0:(Role.Name:Kind.Name@52-58:6:String()))))")
+}
+
+// Simple union
+test "ref_127_1" {
+    check_tree(parse("union Hello = World"), "Role.Root:Kind.Document@0-19:0:(Role.Definitions:Kind.UnionTypeDefinition@0-19:0:(Role.Name:Kind.Name@6-11:5:Hello()Role.Types:Kind.NamedType@14-19:0:(Role.Name:Kind.Name@14-19:5:World())))")
+}
+
+// Union with two types
+test "ref_128_1" {
+    check_tree(parse("union Hello = Wo | Rld"), "Role.Root:Kind.Document@0-22:0:(Role.Definitions:Kind.UnionTypeDefinition@0-22:0:(Role.Name:Kind.Name@6-11:5:Hello()Role.Types:Kind.NamedType@14-16:0:(Role.Name:Kind.Name@14-16:2:Wo())Role.Types:Kind.NamedType@19-22:0:(Role.Name:Kind.Name@19-22:3:Rld())))")
+}
+
+// Union with two types and leading pipe
+test "ref_129_1" {
+    check_tree(parse("union Hello = | Wo | Rld"), "Role.Root:Kind.Document@0-24:0:(Role.Definitions:Kind.UnionTypeDefinition@0-24:0:(Role.Name:Kind.Name@6-11:5:Hello()Role.Types:Kind.NamedType@16-18:0:(Role.Name:Kind.Name@16-18:2:Wo())Role.Types:Kind.NamedType@21-24:0:(Role.Name:Kind.Name@21-24:3:Rld())))")
+}
+
+// Union fails with no types
+test "ref_130_1" {
+    check_failure(parse("union Hello = |"), Position { offset: 15, line: 1, column: 16 }, .Syntax, "GraphQL request", "name")
+}
+
+// Union fails with leading double pipe
+test "ref_131_1" {
+    check_failure(parse("union Hello = || Wo | Rld"), Position { offset: 15, line: 1, column: 16 }, .Syntax, "GraphQL request", "name")
+}
+
+// Union fails with double pipe
+test "ref_132_1" {
+    check_failure(parse("union Hello = Wo || Rld"), Position { offset: 18, line: 1, column: 19 }, .Syntax, "GraphQL request", "name")
+}
+
+// Union fails with trailing pipe
+test "ref_133_1" {
+    check_failure(parse("union Hello = | Wo | Rld |"), Position { offset: 26, line: 1, column: 27 }, .Syntax, "GraphQL request", "name")
+}
+
+// Scalar
+test "ref_134_1" {
+    check_tree(parse("scalar Hello"), "Role.Root:Kind.Document@0-12:0:(Role.Definitions:Kind.ScalarTypeDefinition@0-12:0:(Role.Name:Kind.Name@7-12:5:Hello()))")
+}
+
+// Simple input object
+test "ref_135_1" {
+    check_tree(parse("\x0ainput Hello {\x0a  world: String\x0a}"), "Role.Root:Kind.Document@0-32:0:(Role.Definitions:Kind.InputObjectTypeDefinition@1-32:0:(Role.Name:Kind.Name@7-12:5:Hello()Role.Fields:Kind.InputValueDefinition@17-30:0:(Role.Name:Kind.Name@17-22:5:world()Role.Type:Kind.NamedType@24-30:0:(Role.Name:Kind.Name@24-30:6:String()))))")
+}
+
+// Simple input object with args should fail
+test "ref_136_1" {
+    check_failure(parse("\x0a      input Hello {\x0a        world(foo: Int): String\x0a      }\x0a    "), Position { offset: 34, line: 3, column: 14 }, .Syntax, "GraphQL request", ":")
+}
+
+// Directive definition
+test "ref_137_1" {
+    check_tree(parse("directive @foo on OBJECT | INTERFACE"), "Role.Root:Kind.Document@0-36:0:(Role.Definitions:Kind.DirectiveDefinition@0-36:0:(Role.Name:Kind.Name@11-14:3:foo()Role.Locations:Kind.Name@18-24:6:OBJECT()Role.Locations:Kind.Name@27-36:9:INTERFACE()))")
+}
+
+// Repeatable directive definition
+test "ref_138_1" {
+    check_tree(parse("directive @foo repeatable on OBJECT | INTERFACE"), "Role.Root:Kind.Document@0-47:0:(Role.Definitions:Kind.DirectiveDefinition*@0-47:0:(Role.Name:Kind.Name@11-14:3:foo()Role.Locations:Kind.Name@29-35:6:OBJECT()Role.Locations:Kind.Name@38-47:9:INTERFACE()))")
+}
+
+// Directive with incorrect locations
+test "ref_139_1" {
+    check_failure(parse("directive @foo on FIELD | INCORRECT_LOCATION"), Position { offset: 26, line: 1, column: 27 }, .Syntax, "GraphQL request", "Expected")
+}
+
+// Directive extension
+test "ref_140_1" {
+    check_tree(parse("extend directive @foo @bar"), "Role.Root:Kind.Document@0-26:0:(Role.Definitions:Kind.DirectiveExtension@0-26:0:(Role.Name:Kind.Name@18-21:3:foo()Role.Directives:Kind.Directive@22-26:0:(Role.Name:Kind.Name@23-26:3:bar())))")
+}
+
+// parses kitchen sink schema
+test "ref_141_1" {
+    check_tree(parse("\x0a\"\"\"This is a description of the schema as a whole.\"\"\"\x0aschema {\x0a  query: QueryType\x0a  mutation: MutationType\x0a}\x0a\x0a\"\"\"\x0aThis is a description\x0aof the `Foo` type.\x0a\"\"\"\x0atype Foo implements Bar & Baz & Two {\x0a  \"Description of the `one` field.\"\x0a  one: Type\x0a  \"\"\"\x0a  This is a description of the `two` field.\x0a  \"\"\"\x0a  two(\x0a    \"\"\"\x0a    This is a description of the `argument` argument.\x0a    \"\"\"\x0a    argument: InputType!\x0a  ): Type\x0a  \"\"\"This is a description of the `three` field.\"\"\"\x0a  three(argument: InputType, other: String): Int\x0a  four(argument: String = \"string\"): String\x0a  five(argument: [String] = [\"string\", \"string\"]): String\x0a  six(argument: InputType = {key: \"value\"}): Type\x0a  seven(argument: Int = null): Type\x0a  eight(argument: OneOfInputType): Type\x0a}\x0a\x0atype AnnotatedObject @onObject(arg: \"value\") {\x0a  annotatedField(arg: Type = \"default\" @onArgumentDefinition): Type @onField\x0a}\x0a\x0atype UndefinedType\x0a\x0aextend type Foo {\x0a  seven(argument: [String]): Type\x0a}\x0a\x0aextend type Foo @onType\x0a\x0ainterface Bar {\x0a  one: Type\x0a  four(argument: String = \"string\"): String\x0a}\x0a\x0ainterface AnnotatedInterface @onInterface {\x0a  annotatedField(arg: Type @onArgumentDefinition): Type @onField\x0a}\x0a\x0ainterface UndefinedInterface\x0a\x0aextend interface Bar implements Two {\x0a  two(argument: InputType!): Type\x0a}\x0a\x0aextend interface Bar @onInterface\x0a\x0ainterface Baz implements Bar & Two {\x0a  one: Type\x0a  two(argument: InputType!): Type\x0a  four(argument: String = \"string\"): String\x0a}\x0a\x0aunion Feed =\x0a  | Story\x0a  | Article\x0a  | Advert\x0a\x0aunion AnnotatedUnion @onUnion = A | B\x0a\x0aunion AnnotatedUnionTwo @onUnion = | A | B\x0a\x0aunion UndefinedUnion\x0a\x0aextend union Feed = Photo | Video\x0a\x0aextend union Feed @onUnion\x0a\x0ascalar CustomScalar\x0a\x0ascalar AnnotatedScalar @onScalar\x0a\x0aextend scalar CustomScalar @onScalar\x0a\x0aenum Site {\x0a  \"\"\"\x0a  This is a description of the `DESKTOP` value\x0a  \"\"\"\x0a  DESKTOP\x0a\x0a  \"\"\"This is a description of the `MOBILE` value\"\"\"\x0a  MOBILE\x0a\x0a  \"This is a description of the `WEB` value\"\x0a  WEB\x0a}\x0a\x0aenum AnnotatedEnum @onEnum {\x0a  ANNOTATED_VALUE @onEnumValue\x0a  OTHER_VALUE\x0a}\x0a\x0aenum UndefinedEnum\x0a\x0aextend enum Site {\x0a  VR\x0a}\x0a\x0aextend enum Site @onEnum\x0a\x0ainput InputType {\x0a  key: String!\x0a  answer: Int = 42\x0a}\x0a\x0ainput OneOfInputType @oneOf {\x0a  string: String\x0a  int: Int\x0a}\x0a\x0ainput AnnotatedInput @onInputObject {\x0a  annotatedField: Type @onInputFieldDefinition\x0a}\x0a\x0ainput UndefinedInput\x0a\x0aextend input InputType {\x0a  other: Float = 1.23e4 @onInputFieldDefinition\x0a}\x0a\x0aextend input InputType @onInputObject\x0a\x0adirective @onDirectiveDefinition on DIRECTIVE_DEFINITION\x0a\x0a\"\"\"\x0aThis is a description of the `@skip` directive\x0a\"\"\"\x0adirective @skip(\x0a  \"\"\"This is a description of the `if` argument\"\"\"\x0a  if: Boolean! @onArgumentDefinition\x0a) @onDirectiveDefinition on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT\x0a\x0adirective @include(if: Boolean!)\x0a  on FIELD\x0a   | FRAGMENT_SPREAD\x0a   | INLINE_FRAGMENT\x0a\x0adirective @include2(if: Boolean!) on\x0a  | FIELD\x0a  | FRAGMENT_SPREAD\x0a  | INLINE_FRAGMENT\x0a\x0adirective @myRepeatableDir(name: String!) repeatable on\x0a  | OBJECT\x0a  | INTERFACE\x0a\x0aextend directive @skip @onDirectiveDefinition\x0a\x0aextend schema @onSchema\x0a\x0aextend schema @onSchema {\x0a  subscription: SubscriptionType\x0a}\x0a"), "Role.Root:Kind.Document@0-3106:0:(Role.Definitions:Kind.SchemaDefinition@1-109:0:(Role.Description:Kind.StringValue#@1-54:47:This is a description of the schema as a whole.()Role.OperationTypes:Kind.OperationTypeDefinition@66-82:5:query(Role.Type:Kind.NamedType@73-82:0:(Role.Name:Kind.Name@73-82:9:QueryType()))Role.OperationTypes:Kind.OperationTypeDefinition@85-107:8:mutation(Role.Type:Kind.NamedType@95-107:0:(Role.Name:Kind.Name@95-107:12:MutationType())))Role.Definitions:Kind.ObjectTypeDefinition@111-744:0:(Role.Description:Kind.StringValue#@111-159:40:This is a description\x0aof the `Foo` type.()Role.Name:Kind.Name@165-168:3:Foo()Role.Interfaces:Kind.NamedType@180-183:0:(Role.Name:Kind.Name@180-183:3:Bar())Role.Interfaces:Kind.NamedType@186-189:0:(Role.Name:Kind.Name@186-189:3:Baz())Role.Interfaces:Kind.NamedType@192-195:0:(Role.Name:Kind.Name@192-195:3:Two())Role.Fields:Kind.FieldDefinition@200-245:0:(Role.Description:Kind.StringValue@200-233:31:Description of the `one` field.()Role.Name:Kind.Name@236-239:3:one()Role.Type:Kind.NamedType@241-245:0:(Role.Name:Kind.Name@241-245:4:Type()))Role.Fields:Kind.FieldDefinition@248-413:0:(Role.Description:Kind.StringValue#@248-301:41:This is a description of the `two` field.()Role.Name:Kind.Name@304-307:3:two()Role.Arguments:Kind.InputValueDefinition@313-403:0:(Role.Description:Kind.StringValue#@313-378:49:This is a description of the `argument` argument.()Role.Name:Kind.Name@383-391:8:argument()Role.Type:Kind.NonNullType@393-403:0:(Role.Type:Kind.NamedType@393-402:0:(Role.Name:Kind.Name@393-402:9:InputType())))Role.Type:Kind.NamedType@409-413:0:(Role.Name:Kind.Name@409-413:4:Type()))Role.Fields:Kind.FieldDefinition@416-514:0:(Role.Description:Kind.StringValue#@416-465:43:This is a description of the `three` field.()Role.Name:Kind.Name@468-473:5:three()Role.Arguments:Kind.InputValueDefinition@474-493:0:(Role.Name:Kind.Name@474-482:8:argument()Role.Type:Kind.NamedType@484-493:0:(Role.Name:Kind.Name@484-493:9:InputType()))Role.Arguments:Kind.InputValueDefinition@495-508:0:(Role.Name:Kind.Name@495-500:5:other()Role.Type:Kind.NamedType@502-508:0:(Role.Name:Kind.Name@502-508:6:String()))Role.Type:Kind.NamedType@511-514:0:(Role.Name:Kind.Name@511-514:3:Int()))Role.Fields:Kind.FieldDefinition@517-558:0:(Role.Name:Kind.Name@517-521:4:four()Role.Arguments:Kind.InputValueDefinition@522-549:0:(Role.Name:Kind.Name@522-530:8:argument()Role.Type:Kind.NamedType@532-538:0:(Role.Name:Kind.Name@532-538:6:String())Role.DefaultValue:Kind.StringValue@541-549:6:string())Role.Type:Kind.NamedType@552-558:0:(Role.Name:Kind.Name@552-558:6:String()))Role.Fields:Kind.FieldDefinition@561-616:0:(Role.Name:Kind.Name@561-565:4:five()Role.Arguments:Kind.InputValueDefinition@566-607:0:(Role.Name:Kind.Name@566-574:8:argument()Role.Type:Kind.ListType@576-584:0:(Role.Type:Kind.NamedType@577-583:0:(Role.Name:Kind.Name@577-583:6:String()))Role.DefaultValue:Kind.ListValue@587-607:0:(Role.Values:Kind.StringValue@588-596:6:string()Role.Values:Kind.StringValue@598-606:6:string()))Role.Type:Kind.NamedType@610-616:0:(Role.Name:Kind.Name@610-616:6:String()))Role.Fields:Kind.FieldDefinition@619-666:0:(Role.Name:Kind.Name@619-622:3:six()Role.Arguments:Kind.InputValueDefinition@623-659:0:(Role.Name:Kind.Name@623-631:8:argument()Role.Type:Kind.NamedType@633-642:0:(Role.Name:Kind.Name@633-642:9:InputType())Role.DefaultValue:Kind.ObjectValue@645-659:0:(Role.Fields:Kind.ObjectField@646-658:0:(Role.Name:Kind.Name@646-649:3:key()Role.Value:Kind.StringValue@651-658:5:value())))Role.Type:Kind.NamedType@662-666:0:(Role.Name:Kind.Name@662-666:4:Type()))Role.Fields:Kind.FieldDefinition@669-702:0:(Role.Name:Kind.Name@669-674:5:seven()Role.Arguments:Kind.InputValueDefinition@675-695:0:(Role.Name:Kind.Name@675-683:8:argument()Role.Type:Kind.NamedType@685-688:0:(Role.Name:Kind.Name@685-688:3:Int())Role.DefaultValue:Kind.NullValue@691-695:0:())Role.Type:Kind.NamedType@698-702:0:(Role.Name:Kind.Name@698-702:4:Type()))Role.Fields:Kind.FieldDefinition@705-742:0:(Role.Name:Kind.Name@705-710:5:eight()Role.Arguments:Kind.InputValueDefinition@711-735:0:(Role.Name:Kind.Name@711-719:8:argument()Role.Type:Kind.NamedType@721-735:0:(Role.Name:Kind.Name@721-735:14:OneOfInputType()))Role.Type:Kind.NamedType@738-742:0:(Role.Name:Kind.Name@738-742:4:Type())))Role.Definitions:Kind.ObjectTypeDefinition@746-871:0:(Role.Name:Kind.Name@751-766:15:AnnotatedObject()Role.Directives:Kind.Directive@767-790:0:(Role.Name:Kind.Name@768-776:8:onObject()Role.Arguments:Kind.Argument@777-789:0:(Role.Name:Kind.Name@777-780:3:arg()Role.Value:Kind.StringValue@782-789:5:value()))Role.Fields:Kind.FieldDefinition@795-869:0:(Role.Name:Kind.Name@795-809:14:annotatedField()Role.Arguments:Kind.InputValueDefinition@810-853:0:(Role.Name:Kind.Name@810-813:3:arg()Role.Type:Kind.NamedType@815-819:0:(Role.Name:Kind.Name@815-819:4:Type())Role.DefaultValue:Kind.StringValue@822-831:7:default()Role.Directives:Kind.Directive@832-853:0:(Role.Name:Kind.Name@833-853:20:onArgumentDefinition()))Role.Type:Kind.NamedType@856-860:0:(Role.Name:Kind.Name@856-860:4:Type())Role.Directives:Kind.Directive@861-869:0:(Role.Name:Kind.Name@862-869:7:onField())))Role.Definitions:Kind.ObjectTypeDefinition@873-891:0:(Role.Name:Kind.Name@878-891:13:UndefinedType())Role.Definitions:Kind.ObjectTypeExtension@893-946:0:(Role.Name:Kind.Name@905-908:3:Foo()Role.Fields:Kind.FieldDefinition@913-944:0:(Role.Name:Kind.Name@913-918:5:seven()Role.Arguments:Kind.InputValueDefinition@919-937:0:(Role.Name:Kind.Name@919-927:8:argument()Role.Type:Kind.ListType@929-937:0:(Role.Type:Kind.NamedType@930-936:0:(Role.Name:Kind.Name@930-936:6:String())))Role.Type:Kind.NamedType@940-944:0:(Role.Name:Kind.Name@940-944:4:Type())))Role.Definitions:Kind.ObjectTypeExtension@948-971:0:(Role.Name:Kind.Name@960-963:3:Foo()Role.Directives:Kind.Directive@964-971:0:(Role.Name:Kind.Name@965-971:6:onType()))Role.Definitions:Kind.InterfaceTypeDefinition@973-1046:0:(Role.Name:Kind.Name@983-986:3:Bar()Role.Fields:Kind.FieldDefinition@991-1000:0:(Role.Name:Kind.Name@991-994:3:one()Role.Type:Kind.NamedType@996-1000:0:(Role.Name:Kind.Name@996-1000:4:Type()))Role.Fields:Kind.FieldDefinition@1003-1044:0:(Role.Name:Kind.Name@1003-1007:4:four()Role.Arguments:Kind.InputValueDefinition@1008-1035:0:(Role.Name:Kind.Name@1008-1016:8:argument()Role.Type:Kind.NamedType@1018-1024:0:(Role.Name:Kind.Name@1018-1024:6:String())Role.DefaultValue:Kind.StringValue@1027-1035:6:string())Role.Type:Kind.NamedType@1038-1044:0:(Role.Name:Kind.Name@1038-1044:6:String())))Role.Definitions:Kind.InterfaceTypeDefinition@1048-1158:0:(Role.Name:Kind.Name@1058-1076:18:AnnotatedInterface()Role.Directives:Kind.Directive@1077-1089:0:(Role.Name:Kind.Name@1078-1089:11:onInterface())Role.Fields:Kind.FieldDefinition@1094-1156:0:(Role.Name:Kind.Name@1094-1108:14:annotatedField()Role.Arguments:Kind.InputValueDefinition@1109-1140:0:(Role.Name:Kind.Name@1109-1112:3:arg()Role.Type:Kind.NamedType@1114-1118:0:(Role.Name:Kind.Name@1114-1118:4:Type())Role.Directives:Kind.Directive@1119-1140:0:(Role.Name:Kind.Name@1120-1140:20:onArgumentDefinition()))Role.Type:Kind.NamedType@1143-1147:0:(Role.Name:Kind.Name@1143-1147:4:Type())Role.Directives:Kind.Directive@1148-1156:0:(Role.Name:Kind.Name@1149-1156:7:onField())))Role.Definitions:Kind.InterfaceTypeDefinition@1160-1188:0:(Role.Name:Kind.Name@1170-1188:18:UndefinedInterface())Role.Definitions:Kind.InterfaceTypeExtension@1190-1263:0:(Role.Name:Kind.Name@1207-1210:3:Bar()Role.Interfaces:Kind.NamedType@1222-1225:0:(Role.Name:Kind.Name@1222-1225:3:Two())Role.Fields:Kind.FieldDefinition@1230-1261:0:(Role.Name:Kind.Name@1230-1233:3:two()Role.Arguments:Kind.InputValueDefinition@1234-1254:0:(Role.Name:Kind.Name@1234-1242:8:argument()Role.Type:Kind.NonNullType@1244-1254:0:(Role.Type:Kind.NamedType@1244-1253:0:(Role.Name:Kind.Name@1244-1253:9:InputType())))Role.Type:Kind.NamedType@1257-1261:0:(Role.Name:Kind.Name@1257-1261:4:Type())))Role.Definitions:Kind.InterfaceTypeExtension@1265-1298:0:(Role.Name:Kind.Name@1282-1285:3:Bar()Role.Directives:Kind.Directive@1286-1298:0:(Role.Name:Kind.Name@1287-1298:11:onInterface()))Role.Definitions:Kind.InterfaceTypeDefinition@1300-1428:0:(Role.Name:Kind.Name@1310-1313:3:Baz()Role.Interfaces:Kind.NamedType@1325-1328:0:(Role.Name:Kind.Name@1325-1328:3:Bar())Role.Interfaces:Kind.NamedType@1331-1334:0:(Role.Name:Kind.Name@1331-1334:3:Two())Role.Fields:Kind.FieldDefinition@1339-1348:0:(Role.Name:Kind.Name@1339-1342:3:one()Role.Type:Kind.NamedType@1344-1348:0:(Role.Name:Kind.Name@1344-1348:4:Type()))Role.Fields:Kind.FieldDefinition@1351-1382:0:(Role.Name:Kind.Name@1351-1354:3:two()Role.Arguments:Kind.InputValueDefinition@1355-1375:0:(Role.Name:Kind.Name@1355-1363:8:argument()Role.Type:Kind.NonNullType@1365-1375:0:(Role.Type:Kind.NamedType@1365-1374:0:(Role.Name:Kind.Name@1365-1374:9:InputType())))Role.Type:Kind.NamedType@1378-1382:0:(Role.Name:Kind.Name@1378-1382:4:Type()))Role.Fields:Kind.FieldDefinition@1385-1426:0:(Role.Name:Kind.Name@1385-1389:4:four()Role.Arguments:Kind.InputValueDefinition@1390-1417:0:(Role.Name:Kind.Name@1390-1398:8:argument()Role.Type:Kind.NamedType@1400-1406:0:(Role.Name:Kind.Name@1400-1406:6:String())Role.DefaultValue:Kind.StringValue@1409-1417:6:string())Role.Type:Kind.NamedType@1420-1426:0:(Role.Name:Kind.Name@1420-1426:6:String())))Role.Definitions:Kind.UnionTypeDefinition@1430-1475:0:(Role.Name:Kind.Name@1436-1440:4:Feed()Role.Types:Kind.NamedType@1447-1452:0:(Role.Name:Kind.Name@1447-1452:5:Story())Role.Types:Kind.NamedType@1457-1464:0:(Role.Name:Kind.Name@1457-1464:7:Article())Role.Types:Kind.NamedType@1469-1475:0:(Role.Name:Kind.Name@1469-1475:6:Advert()))Role.Definitions:Kind.UnionTypeDefinition@1477-1514:0:(Role.Name:Kind.Name@1483-1497:14:AnnotatedUnion()Role.Directives:Kind.Directive@1498-1506:0:(Role.Name:Kind.Name@1499-1506:7:onUnion())Role.Types:Kind.NamedType@1509-1510:0:(Role.Name:Kind.Name@1509-1510:1:A())Role.Types:Kind.NamedType@1513-1514:0:(Role.Name:Kind.Name@1513-1514:1:B()))Role.Definitions:Kind.UnionTypeDefinition@1516-1558:0:(Role.Name:Kind.Name@1522-1539:17:AnnotatedUnionTwo()Role.Directives:Kind.Directive@1540-1548:0:(Role.Name:Kind.Name@1541-1548:7:onUnion())Role.Types:Kind.NamedType@1553-1554:0:(Role.Name:Kind.Name@1553-1554:1:A())Role.Types:Kind.NamedType@1557-1558:0:(Role.Name:Kind.Name@1557-1558:1:B()))Role.Definitions:Kind.UnionTypeDefinition@1560-1580:0:(Role.Name:Kind.Name@1566-1580:14:UndefinedUnion())Role.Definitions:Kind.UnionTypeExtension@1582-1615:0:(Role.Name:Kind.Name@1595-1599:4:Feed()Role.Types:Kind.NamedType@1602-1607:0:(Role.Name:Kind.Name@1602-1607:5:Photo())Role.Types:Kind.NamedType@1610-1615:0:(Role.Name:Kind.Name@1610-1615:5:Video()))Role.Definitions:Kind.UnionTypeExtension@1617-1643:0:(Role.Name:Kind.Name@1630-1634:4:Feed()Role.Directives:Kind.Directive@1635-1643:0:(Role.Name:Kind.Name@1636-1643:7:onUnion()))Role.Definitions:Kind.ScalarTypeDefinition@1645-1664:0:(Role.Name:Kind.Name@1652-1664:12:CustomScalar())Role.Definitions:Kind.ScalarTypeDefinition@1666-1698:0:(Role.Name:Kind.Name@1673-1688:15:AnnotatedScalar()Role.Directives:Kind.Directive@1689-1698:0:(Role.Name:Kind.Name@1690-1698:8:onScalar()))Role.Definitions:Kind.ScalarTypeExtension@1700-1736:0:(Role.Name:Kind.Name@1714-1726:12:CustomScalar()Role.Directives:Kind.Directive@1727-1736:0:(Role.Name:Kind.Name@1728-1736:8:onScalar()))Role.Definitions:Kind.EnumTypeDefinition@1738-1934:0:(Role.Name:Kind.Name@1743-1747:4:Site()Role.Values:Kind.EnumValueDefinition@1752-1818:0:(Role.Description:Kind.StringValue#@1752-1808:44:This is a description of the `DESKTOP` value()Role.Name:Kind.Name@1811-1818:7:DESKTOP())Role.Values:Kind.EnumValueDefinition@1822-1880:0:(Role.Description:Kind.StringValue#@1822-1871:43:This is a description of the `MOBILE` value()Role.Name:Kind.Name@1874-1880:6:MOBILE())Role.Values:Kind.EnumValueDefinition@1884-1932:0:(Role.Description:Kind.StringValue@1884-1926:40:This is a description of the `WEB` value()Role.Name:Kind.Name@1929-1932:3:WEB()))Role.Definitions:Kind.EnumTypeDefinition@1936-2011:0:(Role.Name:Kind.Name@1941-1954:13:AnnotatedEnum()Role.Directives:Kind.Directive@1955-1962:0:(Role.Name:Kind.Name@1956-1962:6:onEnum())Role.Values:Kind.EnumValueDefinition@1967-1995:0:(Role.Name:Kind.Name@1967-1982:15:ANNOTATED_VALUE()Role.Directives:Kind.Directive@1983-1995:0:(Role.Name:Kind.Name@1984-1995:11:onEnumValue()))Role.Values:Kind.EnumValueDefinition@1998-2009:0:(Role.Name:Kind.Name@1998-2009:11:OTHER_VALUE()))Role.Definitions:Kind.EnumTypeDefinition@2013-2031:0:(Role.Name:Kind.Name@2018-2031:13:UndefinedEnum())Role.Definitions:Kind.EnumTypeExtension@2033-2058:0:(Role.Name:Kind.Name@2045-2049:4:Site()Role.Values:Kind.EnumValueDefinition@2054-2056:0:(Role.Name:Kind.Name@2054-2056:2:VR()))Role.Definitions:Kind.EnumTypeExtension@2060-2084:0:(Role.Name:Kind.Name@2072-2076:4:Site()Role.Directives:Kind.Directive@2077-2084:0:(Role.Name:Kind.Name@2078-2084:6:onEnum()))Role.Definitions:Kind.InputObjectTypeDefinition@2086-2139:0:(Role.Name:Kind.Name@2092-2101:9:InputType()Role.Fields:Kind.InputValueDefinition@2106-2118:0:(Role.Name:Kind.Name@2106-2109:3:key()Role.Type:Kind.NonNullType@2111-2118:0:(Role.Type:Kind.NamedType@2111-2117:0:(Role.Name:Kind.Name@2111-2117:6:String())))Role.Fields:Kind.InputValueDefinition@2121-2137:0:(Role.Name:Kind.Name@2121-2127:6:answer()Role.Type:Kind.NamedType@2129-2132:0:(Role.Name:Kind.Name@2129-2132:3:Int())Role.DefaultValue:Kind.IntValue@2135-2137:2:42()))Role.Definitions:Kind.InputObjectTypeDefinition@2141-2200:0:(Role.Name:Kind.Name@2147-2161:14:OneOfInputType()Role.Directives:Kind.Directive@2162-2168:0:(Role.Name:Kind.Name@2163-2168:5:oneOf())Role.Fields:Kind.InputValueDefinition@2173-2187:0:(Role.Name:Kind.Name@2173-2179:6:string()Role.Type:Kind.NamedType@2181-2187:0:(Role.Name:Kind.Name@2181-2187:6:String()))Role.Fields:Kind.InputValueDefinition@2190-2198:0:(Role.Name:Kind.Name@2190-2193:3:int()Role.Type:Kind.NamedType@2195-2198:0:(Role.Name:Kind.Name@2195-2198:3:Int())))Role.Definitions:Kind.InputObjectTypeDefinition@2202-2288:0:(Role.Name:Kind.Name@2208-2222:14:AnnotatedInput()Role.Directives:Kind.Directive@2223-2237:0:(Role.Name:Kind.Name@2224-2237:13:onInputObject())Role.Fields:Kind.InputValueDefinition@2242-2286:0:(Role.Name:Kind.Name@2242-2256:14:annotatedField()Role.Type:Kind.NamedType@2258-2262:0:(Role.Name:Kind.Name@2258-2262:4:Type())Role.Directives:Kind.Directive@2263-2286:0:(Role.Name:Kind.Name@2264-2286:22:onInputFieldDefinition())))Role.Definitions:Kind.InputObjectTypeDefinition@2290-2310:0:(Role.Name:Kind.Name@2296-2310:14:UndefinedInput())Role.Definitions:Kind.InputObjectTypeExtension@2312-2386:0:(Role.Name:Kind.Name@2325-2334:9:InputType()Role.Fields:Kind.InputValueDefinition@2339-2384:0:(Role.Name:Kind.Name@2339-2344:5:other()Role.Type:Kind.NamedType@2346-2351:0:(Role.Name:Kind.Name@2346-2351:5:Float())Role.DefaultValue:Kind.FloatValue@2354-2360:6:1.23e4()Role.Directives:Kind.Directive@2361-2384:0:(Role.Name:Kind.Name@2362-2384:22:onInputFieldDefinition())))Role.Definitions:Kind.InputObjectTypeExtension@2388-2425:0:(Role.Name:Kind.Name@2401-2410:9:InputType()Role.Directives:Kind.Directive@2411-2425:0:(Role.Name:Kind.Name@2412-2425:13:onInputObject()))Role.Definitions:Kind.DirectiveDefinition@2427-2483:0:(Role.Name:Kind.Name@2438-2459:21:onDirectiveDefinition()Role.Locations:Kind.Name@2463-2483:20:DIRECTIVE_DEFINITION())Role.Definitions:Kind.DirectiveDefinition@2485-2714:0:(Role.Description:Kind.StringValue#@2485-2539:46:This is a description of the `@skip` directive()Role.Name:Kind.Name@2551-2555:4:skip()Role.Arguments:Kind.InputValueDefinition@2559-2644:0:(Role.Description:Kind.StringValue#@2559-2607:42:This is a description of the `if` argument()Role.Name:Kind.Name@2610-2612:2:if()Role.Type:Kind.NonNullType@2614-2622:0:(Role.Type:Kind.NamedType@2614-2621:0:(Role.Name:Kind.Name@2614-2621:7:Boolean()))Role.Directives:Kind.Directive@2623-2644:0:(Role.Name:Kind.Name@2624-2644:20:onArgumentDefinition()))Role.Directives:Kind.Directive@2647-2669:0:(Role.Name:Kind.Name@2648-2669:21:onDirectiveDefinition())Role.Locations:Kind.Name@2673-2678:5:FIELD()Role.Locations:Kind.Name@2681-2696:15:FRAGMENT_SPREAD()Role.Locations:Kind.Name@2699-2714:15:INLINE_FRAGMENT())Role.Definitions:Kind.DirectiveDefinition@2716-2801:0:(Role.Name:Kind.Name@2727-2734:7:include()Role.Arguments:Kind.InputValueDefinition@2735-2747:0:(Role.Name:Kind.Name@2735-2737:2:if()Role.Type:Kind.NonNullType@2739-2747:0:(Role.Type:Kind.NamedType@2739-2746:0:(Role.Name:Kind.Name@2739-2746:7:Boolean())))Role.Locations:Kind.Name@2754-2759:5:FIELD()Role.Locations:Kind.Name@2765-2780:15:FRAGMENT_SPREAD()Role.Locations:Kind.Name@2786-2801:15:INLINE_FRAGMENT())Role.Definitions:Kind.DirectiveDefinition@2803-2889:0:(Role.Name:Kind.Name@2814-2822:8:include2()Role.Arguments:Kind.InputValueDefinition@2823-2835:0:(Role.Name:Kind.Name@2823-2825:2:if()Role.Type:Kind.NonNullType@2827-2835:0:(Role.Type:Kind.NamedType@2827-2834:0:(Role.Name:Kind.Name@2827-2834:7:Boolean())))Role.Locations:Kind.Name@2844-2849:5:FIELD()Role.Locations:Kind.Name@2854-2869:15:FRAGMENT_SPREAD()Role.Locations:Kind.Name@2874-2889:15:INLINE_FRAGMENT())Role.Definitions:Kind.DirectiveDefinition*@2891-2971:0:(Role.Name:Kind.Name@2902-2917:15:myRepeatableDir()Role.Arguments:Kind.InputValueDefinition@2918-2931:0:(Role.Name:Kind.Name@2918-2922:4:name()Role.Type:Kind.NonNullType@2924-2931:0:(Role.Type:Kind.NamedType@2924-2930:0:(Role.Name:Kind.Name@2924-2930:6:String())))Role.Locations:Kind.Name@2951-2957:6:OBJECT()Role.Locations:Kind.Name@2962-2971:9:INTERFACE())Role.Definitions:Kind.DirectiveExtension@2973-3018:0:(Role.Name:Kind.Name@2991-2995:4:skip()Role.Directives:Kind.Directive@2996-3018:0:(Role.Name:Kind.Name@2997-3018:21:onDirectiveDefinition()))Role.Definitions:Kind.SchemaExtension@3020-3043:0:(Role.Directives:Kind.Directive@3034-3043:0:(Role.Name:Kind.Name@3035-3043:8:onSchema()))Role.Definitions:Kind.SchemaExtension@3045-3105:0:(Role.Directives:Kind.Directive@3059-3068:0:(Role.Name:Kind.Name@3060-3068:8:onSchema())Role.OperationTypes:Kind.OperationTypeDefinition@3073-3103:12:subscription(Role.Type:Kind.NamedType@3087-3103:0:(Role.Name:Kind.Name@3087-3103:16:SubscriptionType()))))")
+}

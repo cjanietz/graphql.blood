@@ -1,0 +1,18 @@
+namespace graphql
+
+// Generated from GraphQL.js. See upstream/LICENSE.
+
+// parses values
+test "ref_072_1" {
+    check_tree(parse_const_value("[123 \"abc\"]"), "Role.Root:Kind.ListValue@0-11:0:(Role.Values:Kind.IntValue@1-4:3:123()Role.Values:Kind.StringValue@5-10:3:abc())")
+}
+
+// does not allow variables
+test "ref_073_1" {
+    check_failure(parse_const_value("{ field: $$var }"), Position { offset: 9, line: 1, column: 10 }, .Syntax, "GraphQL request", "constant value")
+}
+
+// correct message for unexpected token
+test "ref_074_1" {
+    check_failure(parse_const_value("$$"), Position { offset: 0, line: 1, column: 1 }, .Syntax, "GraphQL request", "Expected")
+}

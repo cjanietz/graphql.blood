@@ -1,0 +1,68 @@
+namespace graphql
+
+// Generated from GraphQL.js. See upstream/LICENSE.
+
+// parses Name
+test "ref_080_1" {
+    check_tree(parse_schema_coordinate("MyType"), "Role.Root:Kind.TypeCoordinate@0-6:0:(Role.Name:Kind.Name@0-6:6:MyType())")
+}
+
+// parses Name . Name
+test "ref_081_1" {
+    check_tree(parse_schema_coordinate("MyType.field"), "Role.Root:Kind.MemberCoordinate@0-12:0:(Role.Name:Kind.Name@0-6:6:MyType()Role.MemberName:Kind.Name@7-12:5:field())")
+}
+
+// rejects Name . Name . Name
+test "ref_082_1" {
+    check_failure(parse_schema_coordinate("MyType.field.deep"), Position { offset: 12, line: 1, column: 13 }, .Syntax, "GraphQL request", "end of input")
+}
+
+// parses Name . Name ( Name : )
+test "ref_083_1" {
+    check_tree(parse_schema_coordinate("MyType.field(arg:)"), "Role.Root:Kind.ArgumentCoordinate@0-18:0:(Role.Name:Kind.Name@0-6:6:MyType()Role.FieldName:Kind.Name@7-12:5:field()Role.ArgumentName:Kind.Name@13-16:3:arg())")
+}
+
+// rejects Name . Name ( Name : Name )
+test "ref_084_1" {
+    check_failure(parse_schema_coordinate("MyType.field(arg: value)"), Position { offset: 17, line: 1, column: 18 }, .Lexical, "GraphQL request", "character")
+}
+
+// parses @ Name
+test "ref_085_1" {
+    check_tree(parse_schema_coordinate("@myDirective"), "Role.Root:Kind.DirectiveCoordinate@0-12:0:(Role.Name:Kind.Name@1-12:11:myDirective())")
+}
+
+// parses @ Name ( Name : )
+test "ref_086_1" {
+    check_tree(parse_schema_coordinate("@myDirective(arg:)"), "Role.Root:Kind.DirectiveArgumentCoordinate@0-18:0:(Role.Name:Kind.Name@1-12:11:myDirective()Role.ArgumentName:Kind.Name@13-16:3:arg())")
+}
+
+// parses __Type
+test "ref_087_1" {
+    check_tree(parse_schema_coordinate("__Type"), "Role.Root:Kind.TypeCoordinate@0-6:0:(Role.Name:Kind.Name@0-6:6:__Type())")
+}
+
+// parses Type.__metafield
+test "ref_088_1" {
+    check_tree(parse_schema_coordinate("Type.__metafield"), "Role.Root:Kind.MemberCoordinate@0-16:0:(Role.Name:Kind.Name@0-4:4:Type()Role.MemberName:Kind.Name@5-16:11:__metafield())")
+}
+
+// parses Type.__metafield(arg:)
+test "ref_089_1" {
+    check_tree(parse_schema_coordinate("Type.__metafield(arg:)"), "Role.Root:Kind.ArgumentCoordinate@0-22:0:(Role.Name:Kind.Name@0-4:4:Type()Role.FieldName:Kind.Name@5-16:11:__metafield()Role.ArgumentName:Kind.Name@17-20:3:arg())")
+}
+
+// rejects @ Name . Name
+test "ref_090_1" {
+    check_failure(parse_schema_coordinate("@myDirective.field"), Position { offset: 12, line: 1, column: 13 }, .Syntax, "GraphQL request", "end of input")
+}
+
+// accepts a Source object
+test "ref_091_1" {
+    check_tree(parse_schema_coordinate("MyType"), "Role.Root:Kind.TypeCoordinate@0-6:0:(Role.Name:Kind.Name@0-6:6:MyType())")
+}
+
+// accepts a Source object
+test "ref_091_2" {
+    check_tree(parse_schema_coordinate_with("MyType", Options { source: "GraphQL request" }), "Role.Root:Kind.TypeCoordinate@0-6:0:(Role.Name:Kind.Name@0-6:6:MyType())")
+}

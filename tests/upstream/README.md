@@ -1,0 +1,76 @@
+# Reference cases
+
+GraphQL.js v17.1.0, copyright GraphQL Contributors. See LICENSE for the
+terms covering translated tests and fixture material. The September 2026
+GraphQL specification governs stable syntax.
+
+From the project root, refresh in an isolated directory with Node 22.24 or compatible.
+
+```sh
+rev=$(cat tests/upstream/REVISION)
+mkdir -p .blood/reference
+curl -fsSL "https://codeload.github.com/graphql/graphql-js/tar.gz/$rev" | tar xz -C .blood/reference --strip-components=1
+(cd .blood/reference && shasum -a 256 -c ../../tests/upstream/SHA256SUMS)
+npm install --prefix .blood --ignore-scripts chai@6.2.2
+node tests/upstream/collect.mjs .blood/reference > .blood/cases.json
+```
+
+The collector executes the original assertions synchronously and records
+each call to a language entry point, including repeated calls, loop iterations,
+constructor inputs and batched location arrays. A type-only test has one
+structural entry. Multiple checks on one returned value stay together.
+The unmodified Node runner passes all 189 declarations. The resulting 458
+records include runtime-specific cases for explicit review.
+
+| Suite | Declarations | Inputs |
+|---|---:|---:|
+| lexer | 24 | 195 |
+| parser | 71 | 101 |
+| schema-parser | 46 | 53 |
+| blockString | 25 | 59 |
+| kind | 2 | 2 |
+| location | 15 | 39 |
+| source | 2 | 5 |
+| schemaCoordinateLexer | 4 | 4 |
+
+For a new release, verify the tag commit, review changed call sites and helper
+imports, regenerate hashes and compare inventories by file, title, operation
+and input before adopting any new IDs. Review changed expectations separately.
+
+The production checklist uses the 111 distinct production names in Appendix C
+of the September 2026 specification, grouping Const variants by name. Map all
+alternatives to passing tests in manifest.json. Run python3 -B tests/upstream/check.py
+to run native tests without the verdict cache and audit the mappings.
+
+Place native cases in tests/*_tests.blood under namespace graphql. Embed
+GraphQL as escaped Blood string literals (including escaped dollar signs).
+Give each reference test its case ID and map the full name printed by
+blood test --list. No test-time file grants are required.
+
+## Source coverage probe
+
+Blood 0.0.20 rejects `blood test --coverage`. In a scratch package define
+`fn sign(x: bool) -> u64 { if x { 1 } else { 2 } }`. Test sign(true) alone,
+then add sign(false) and repeat with a fresh database.
+
+```sh
+LLVM_PROFILE_FILE="$PWD/test-%p.profraw" BLOOD_NO_VERDICT_CACHE=1 blood test --db "$PWD/probedb"
+find . -name '*.profraw'
+```
+
+One and then two tests passed. Neither produced LLVM profiles. The test
+driver offers no source mapping switch. Production line and branch coverage
+are both unmeasured. Build PGO counts do not establish Blood source coverage.
+
+Run `node tests/upstream/generate.mjs .blood/reference` to refresh native cases
+after reviewing the inventory. Run `node tests/upstream/differential.mjs .blood/reference 1701`
+to compare 160 seeded inputs in a disposable package. Use the same seed to
+replay differences recorded in build/differential.json. Append --inject to
+exercise the failure path with one deliberately incorrect reference tree.
+
+Use `blood test -k 'fuzz parser' --seeds 0:512` for deterministic mutations,
+and replay a single case with `blood test -k 'fuzz parser' --seed 71`.
+Run `sh tests/upstream/fuzz.sh 500` for VM-only arbitrary UTF-8 search.
+For a VM failure, copy the template into the same scratch package as the
+script and run the Blood rerun command from its output with the replay token.
+Keep minimized failing inputs as permanent native regressions.

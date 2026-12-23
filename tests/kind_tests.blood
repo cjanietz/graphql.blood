@@ -1,0 +1,17 @@
+namespace graphql
+
+// Generated from GraphQL.js. See upstream/LICENSE.
+
+// is a term level namespace with term level enum members
+test "ref_167_1" {
+    let name: Kind = .Name
+    assert name != Kind.Argument
+    assert std.text.show(name) == "Kind.Name"
+}
+
+// is a type level namespace with type level enum members
+test "ref_168_1" {
+    let name: Kind = .Name
+    assert name != Kind.Argument
+    assert std.text.show(name) == "Kind.Name"
+}

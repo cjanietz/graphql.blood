@@ -1,0 +1,83 @@
+namespace graphql
+
+// Generated from GraphQL.js. See upstream/LICENSE.
+
+// handles empty string
+test "ref_142_1" {
+    assert dedent("") == ""
+}
+
+// does not dedent first line
+test "ref_143_1" {
+    assert dedent("  a") == "  a"
+}
+
+// does not dedent first line
+test "ref_143_2" {
+    assert dedent(" a\x0a  b") == " a\x0ab"
+}
+
+// removes minimal indentation length
+test "ref_144_1" {
+    assert dedent("\x0a a\x0a  b") == "a\x0a b"
+}
+
+// removes minimal indentation length
+test "ref_144_2" {
+    assert dedent("\x0a  a\x0a b") == " a\x0ab"
+}
+
+// removes minimal indentation length
+test "ref_144_3" {
+    assert dedent("\x0a  a\x0a b\x0ac") == "  a\x0a b\x0ac"
+}
+
+// dedent both tab and space as single character
+test "ref_145_1" {
+    assert dedent("\x0a\x09a\x0a          b") == "a\x0a         b"
+}
+
+// dedent both tab and space as single character
+test "ref_145_2" {
+    assert dedent("\x0a\x09 a\x0a          b") == "a\x0a        b"
+}
+
+// dedent both tab and space as single character
+test "ref_145_3" {
+    assert dedent("\x0a \x09 a\x0a          b") == "a\x0a       b"
+}
+
+// dedent do not take empty lines into account
+test "ref_146_1" {
+    assert dedent("a\x0a\x0a b") == "a\x0a\x0ab"
+}
+
+// dedent do not take empty lines into account
+test "ref_146_2" {
+    assert dedent("a\x0a \x0a  b") == "a\x0a\x0ab"
+}
+
+// removes uniform indentation from a string
+test "ref_147_1" {
+    assert dedent("\x0a    Hello,\x0a      World!\x0a\x0a    Yours,\x0a      GraphQL.") == "Hello,\x0a  World!\x0a\x0aYours,\x0a  GraphQL."
+}
+
+// removes empty leading and trailing lines
+test "ref_148_1" {
+    assert dedent("\x0a\x0a    Hello,\x0a      World!\x0a\x0a    Yours,\x0a      GraphQL.\x0a\x0a") == "Hello,\x0a  World!\x0a\x0aYours,\x0a  GraphQL."
+}
+
+// removes blank leading and trailing lines
+test "ref_149_1" {
+    assert dedent("  \x0a        \x0a    Hello,\x0a      World!\x0a\x0a    Yours,\x0a      GraphQL.\x0a        \x0a  ") == "Hello,\x0a  World!\x0a\x0aYours,\x0a  GraphQL."
+}
+
+// retains indentation from first line
+test "ref_150_1" {
+    assert dedent("    Hello,\x0a      World!\x0a\x0a    Yours,\x0a      GraphQL.") == "    Hello,\x0a  World!\x0a\x0aYours,\x0a  GraphQL."
+}
+
+// does not alter trailing spaces
+test "ref_151_1" {
+    assert dedent("               \x0a    Hello,     \x0a      World!   \x0a               \x0a    Yours,     \x0a      GraphQL. \x0a               ") == "Hello,     \x0a  World!   \x0a           \x0aYours,     \x0a  GraphQL. "
+}

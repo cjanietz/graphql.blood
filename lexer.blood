@@ -1,0 +1,132 @@
+namespace graphql
+
+pub struct Options {
+    source: str = "GraphQL request",
+    locations: bool = true,
+    max_bytes: u64 = 18446744073709551615,
+    max_tokens: u64 = 18446744073709551615,
+    max_comments: u64 = 18446744073709551615,
+    max_depth: u64 = 64
+}
+
+struct Cursor {
+    text: str,
+    options: Options,
+    coordinate: bool = false,
+    start: u64 = 0,
+    previous: u64 = 0,
+    at: u64 = 0,
+    tokens: u64 = 0,
+    comments: u64 = 0,
+    kind: str = "",
+    value: str = "",
+    problem: Option<Diagnostic> = .None,
+    depth: u64 = 0
+}
+
+fn Cursor.report(mut p: Cursor, kind: ErrorKind, at: u64, message: str) {
+    if p.problem.is_none() {
+        p.problem = .Some(Diagnostic { kind, source: p.options.source.clone(), position: position(p.text, at), message: message.clone() })
+    }
+}
+
+fn Cursor.peek(p: Cursor) -> u8 {
+    if p.at < p.text.len() { p.text.byte(p.at) } else { 0 }
+}
+
+fn Cursor.has(p: Cursor, prefix: str) -> bool {
+    p.text[p.at..].starts_with(prefix)
+}
+
+fn letter(c: u8) -> bool {
+    c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+fn Cursor.digits(mut p: Cursor) {
+    if !digit(p.peek()) { p.report(.Lexical, p.at, "Expected digit") }
+    while digit(p.peek()) { p.at += 1 }
+}
+
+fn Cursor.number(mut p: Cursor) {
+    p.kind = "Int"
+    if p.peek() == 45 { p.at += 1 }
+    if p.peek() == 48 {
+        p.at += 1
+        if digit(p.peek()) { p.report(.Lexical, p.at, "Unexpected digit after zero") }
+    } else { p.digits() }
+    if p.peek() == 46 {
+        p.kind = "Float"
+        p.at += 1
+        p.digits()
+    }
+    if p.peek() == 69 || p.peek() == 101 {
+        p.kind = "Float"
+        p.at += 1
+        if p.peek() == 43 || p.peek() == 45 { p.at += 1 }
+        p.digits()
+    }
+    if letter(p.peek()) || p.peek() == 46 { p.report(.Lexical, p.at, "Invalid number suffix") }
+}
+
+fn Cursor.skip(mut p: Cursor) {
+    while p.at < p.text.len() {
+        let c = p.peek()
+        if c == 9 || c == 10 || c == 13 || c == 32 || c == 44 { p.at += 1 }
+        else if c == 35 {
+            if p.comments >= p.options.max_comments {
+                p.report(.Limit, p.at, "Comment limit")
+                return
+            }
+            p.comments += 1
+            while p.at < p.text.len() && p.peek() != 10 && p.peek() != 13 { p.at += 1 }
+        } else if c == 239 && p.has("﻿") { p.at += 3 }
+        else { break }
+    }
+}
+
+fn Cursor.advance(mut p: Cursor) {
+    p.previous = p.at
+    p.kind = "<EOF>"
+    p.value = ""
+    if p.problem.is_some() { return }
+    if p.text.len() > p.options.max_bytes {
+        p.report(.Limit, p.text.floor_char_boundary(p.options.max_bytes), "Source byte limit")
+        return
+    }
+    if !p.coordinate { p.skip() }
+    p.start = p.at
+    if p.problem.is_some() || p.at == p.text.len() { return }
+    if p.tokens >= p.options.max_tokens {
+        p.report(.Limit, p.at, "Token limit")
+        return
+    }
+    p.tokens += 1
+    let c = p.peek()
+    if letter(c) {
+        p.kind = "Name"
+        while letter(p.peek()) || digit(p.peek()) { p.at += 1 }
+    } else if !p.coordinate && (digit(c) || c == 45) {
+        p.number()
+    } else if !p.coordinate && c == 34 {
+        p.quoted()
+        return
+    } else if !p.coordinate && c == 46 && p.has("...") {
+        p.at += 3
+        p.kind = "..."
+    } else {
+        let allowed = if p.coordinate { "().:@" } else { "!$$&():=@[]{|}" }
+        if c >= 128 || !allowed.contains(p.text[p.at..p.at + 1]) {
+            p.report(.Lexical, p.at, "Unexpected character")
+            return
+        }
+        p.at += 1
+        p.kind = p.text[p.start..p.at].clone()
+    }
+    p.value = p.text[p.start..p.at].clone()
+}
+
+fn punctuation(kind: str) -> bool {
+    kind == "..." || (kind.len() == 1 && "!$$&():=@[]{|}".contains(kind))
+}

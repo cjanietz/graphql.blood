@@ -1,0 +1,139 @@
+namespace graphql
+
+fn Cursor.input_field(mut p: Cursor) -> Node {
+    let start = p.start
+    let n = Node { kind: .InputValueDefinition }
+    p.description(mut n)
+    n.add(.Name, p.name())
+    p.require_token(":")
+    n.add(.Type, p.read_type())
+    p.default_value(mut n)
+    p.directives(mut n, true)
+    p.finish(start, move n)
+}
+
+fn Cursor.argument_defs(mut p: Cursor, mut n: Node) {
+    if !p.take("(") { return }
+    while p.problem.is_none() {
+        n.add(.Arguments, p.input_field())
+        if p.take(")") { break }
+    }
+}
+
+fn Cursor.field_def(mut p: Cursor, enumeration: bool) -> Node {
+    let start = p.start
+    let n = Node { kind: if enumeration { .EnumValueDefinition } else { .FieldDefinition } }
+    p.description(mut n)
+    if enumeration && (p.word("true") || p.word("false") || p.word("null")) {
+        p.unexpected("enum name")
+    }
+    n.add(.Name, p.name())
+    if !enumeration {
+        p.argument_defs(mut n)
+        p.require_token(":")
+        n.add(.Type, p.read_type())
+    }
+    p.directives(mut n, true)
+    p.finish(start, move n)
+}
+
+fn Cursor.root_type(mut p: Cursor) -> Node {
+    let start = p.start
+    if !p.operation() { p.unexpected("operation type") }
+    let n = Node { kind: .OperationTypeDefinition, value: p.value.clone() }
+    p.advance()
+    p.require_token(":")
+    n.add(.Type, p.named_type())
+    p.finish(start, move n)
+}
+
+fn Cursor.named_list(mut p: Cursor, mut n: Node, role: Role, separator: str) {
+    if p.kind == separator { p.advance() }
+    while p.problem.is_none() {
+        n.add(role, p.named_type())
+        if !p.take(separator) { break }
+    }
+}
+
+fn valid_location(s: str) -> bool {
+    for name in ["QUERY","MUTATION","SUBSCRIPTION","FIELD","FRAGMENT_DEFINITION",
+        "FRAGMENT_SPREAD","INLINE_FRAGMENT","VARIABLE_DEFINITION","SCHEMA","SCALAR",
+        "OBJECT","FIELD_DEFINITION","ARGUMENT_DEFINITION","INTERFACE","UNION","ENUM",
+        "ENUM_VALUE","INPUT_OBJECT","INPUT_FIELD_DEFINITION","DIRECTIVE_DEFINITION"] {
+        if s == name { return true }
+    }
+    false
+}
+
+fn Cursor.directive_def(mut p: Cursor, mut n: Node, extension: bool) {
+    p.require_token("@")
+    n.add(.Name, p.name())
+    if extension {
+        if p.kind != "@" { p.unexpected("directive") }
+        p.directives(mut n, true)
+        return
+    }
+    p.argument_defs(mut n)
+    p.directives(mut n, true)
+    if p.word("repeatable") {
+        n.repeatable = true
+        p.advance()
+    }
+    if !p.word("on") { p.unexpected("on") }
+    p.advance()
+    if p.kind == "|" { p.advance() }
+    while p.problem.is_none() {
+        if !valid_location(p.value) { p.unexpected("directive location") }
+        n.add(.Locations, p.name())
+        if !p.take("|") { break }
+    }
+}
+
+fn Cursor.schema(mut p: Cursor, start: u64, move n: Node) -> Node {
+    let ext = p.word("extend")
+    if ext {
+        if !n.children.is_empty() { p.report(.Syntax, start, "Description before extension") }
+        p.advance()
+    }
+    let key = p.value.clone()
+    if p.kind != "Name" { if p.kind == "{" && !ext {
+            p.report(.Syntax, start, "Description before shorthand query")
+        } else { p.unexpected("definition") }
+        return n }
+    if key == "schema" { n.kind = if ext { .SchemaExtension } else { .SchemaDefinition } }
+    else if key == "type" { n.kind = if ext { .ObjectTypeExtension } else { .ObjectTypeDefinition } }
+    else if key == "interface" { n.kind = if ext { .InterfaceTypeExtension } else { .InterfaceTypeDefinition } }
+    else if key == "input" { n.kind = if ext { .InputObjectTypeExtension } else { .InputObjectTypeDefinition } }
+    else if key == "enum" { n.kind = if ext { .EnumTypeExtension } else { .EnumTypeDefinition } }
+    else if key == "union" { n.kind = if ext { .UnionTypeExtension } else { .UnionTypeDefinition } }
+    else if key == "scalar" { n.kind = if ext { .ScalarTypeExtension } else { .ScalarTypeDefinition } }
+    else if key == "directive" { n.kind = if ext { .DirectiveExtension } else { .DirectiveDefinition } }
+    else { p.unexpected("definition")
+        return n }
+    p.advance()
+    if key == "directive" {
+        p.directive_def(mut n, ext)
+        return p.finish(start, move n)
+    }
+    if key != "schema" { n.add(.Name, p.name()) }
+    let before = n.children.len()
+    if (key == "type" || key == "interface") && p.word("implements") {
+        p.advance()
+        p.named_list(mut n, .Interfaces, "&")
+    }
+    p.directives(mut n, true)
+    if key == "union" {
+        if p.take("=") { p.named_list(mut n, .Types, "|") }
+    } else if key != "scalar" && (p.kind == "{" || (key == "schema" && !ext)) {
+        p.require_token("{")
+        while p.problem.is_none() {
+            if key == "schema" { n.add(.OperationTypes, p.root_type()) }
+            else if key == "input" { n.add(.Fields, p.input_field()) }
+            else if key == "enum" { n.add(.Values, p.field_def(true)) }
+            else { n.add(.Fields, p.field_def(false)) }
+            if p.take("}") { break }
+        }
+    }
+    if ext && n.children.len() == before { p.unexpected("extension content") }
+    p.finish(start, move n)
+}

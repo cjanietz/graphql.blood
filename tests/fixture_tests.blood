@@ -1,0 +1,91 @@
+namespace graphql
+
+test "embedded graphql input" {
+    let source = "{ viewer { name } }"
+    assert source.byte(0) == 123
+}
+
+test "byte offsets and scalar columns" {
+    assert position("\"😀\" name", 7) == Position { offset: 7, column: 5 }
+    assert position("a\rb\nc\r\nd", 7) == Position { offset: 7, line: 4 }
+}
+
+test "inclusive lexer limits" {
+    let p = Cursor { text: "#a\nx#b", options: Options { max_bytes: 6, max_tokens: 1, max_comments: 2 } }
+    p.advance()
+    assert p.kind == "Name"
+    assert p.kind == "Name"
+    assert p.tokens == 1
+    p.advance()
+    assert p.comments == 2
+    assert p.problem.is_none()
+    let a = Cursor { text: "#a\nx#b", options: Options { max_comments: 1 } }
+    a.advance()
+    a.advance()
+    check_error(a, 4)
+    let b = Cursor { text: "a b", options: Options { max_tokens: 1 } }
+    b.advance()
+    b.advance()
+    check_error(b, 2)
+    let c = Cursor { text: "😀", options: Options { max_bytes: 3 } }
+    c.advance()
+    check_error(c, 0)
+}
+
+test "depth and first failure" {
+    let p = Cursor { text: "{", options: Options {} }
+    p.advance()
+    for i in 0..64 { assert p.enter() }
+    assert !p.enter()
+    p.unexpected("expression")
+    let .Some(e) = p.problem else { assert false
+        return }
+    assert e.kind == .Limit
+    let q = Cursor { text: "{", options: Options {} }
+    q.advance()
+    q.require_token("{")
+    q.require_token("}")
+    check_error(q, 1)
+}
+
+fn descend(mut p: Cursor) -> Node {
+    let n = Node { kind: .ListValue }
+    if p.enter() {
+        n.add(.Values, descend(mut p))
+        p.depth -= 1
+    }
+    n
+}
+
+test "depth teardown" {
+    let p = Cursor { text: "", options: Options {} }
+    let tree = descend(mut p)
+    assert tree.children.len() == 1
+    assert p.problem.is_some()
+}
+
+test "named diagnostics and span policy" {
+    for flag in [true, false] {
+        let options = Options { source: "viewer.graphql", locations: flag }
+        let .Err(e) = parse_with("{ a", options) else { assert false
+            return }
+        assert e.source == "viewer.graphql"
+        assert e.position == Position { offset: 3, column: 4 }
+        assert e.kind == .Syntax
+        assert parse_with("{ ~ }", options).is_err()
+        let .Ok(t) = parse_with("{ a }", options) else { assert false
+            return }
+        assert t.root.span.is_some() == flag
+        assert t.root.children[0].children[0].children[0].span.is_some() == flag
+    }
+    assert parse("{ viewer { name } }").is_ok()
+    assert parse("{ viewer").is_err()
+}
+
+test "real depth boundaries" {
+    let source = "{}"
+    for i in 0..63 { source = "{ a ${source} }" }
+    assert parse(source).is_ok()
+    assert parse("{ a ${source} }").is_err()
+    assert parse_with("{}", Options { max_depth: 0 }).is_err()
+}

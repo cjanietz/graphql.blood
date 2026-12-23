@@ -1,0 +1,118 @@
+// Generate independent reference expectations in a disposable Blood package.
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve, join } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+const seed = Number(process.argv[3] ?? 1701);
+const dir = mkdtempSync(join(tmpdir(), "graphql-diff-"));
+const ref = resolve(process.argv[2]);
+const revision = readFileSync("tests/upstream/REVISION", "utf8").trim();
+const blood = execFileSync("blood", ["-V"], { encoding: "utf8" }).trim();
+let state = seed >>> 0;
+function pick(items) {
+  state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+  return items[(state >>> 8) % items.length];
+}
+const cases = [];
+function add(op, input) {
+  const id = "diff_" + cases.length;
+  cases.push({
+    op,
+    args: [op === "Lexer" ? { body: input } : input],
+    id,
+    title: id,
+  });
+}
+for (let i = 0; i < 20; i++) {
+  const name = pick(["a", "__typename", "Field_2", "query", "on"]);
+  const val = pick([
+    "-1.20e+3",
+    "[true,null,{x: 42}]",
+    '"😀"',
+    '"""one\n  two"""',
+    "ENUM",
+  ]);
+  const doc = pick([
+    "query Q { " + name + "(x: " + val + ") }",
+    "fragment F on T { " + name + " ... on T { x } }",
+    "type T implements I { " + name + "(x: Int = " + val + "): [String!]! }",
+    "input Filter { " + name + ": String = " + val + " }",
+  ]);
+  const prefix = pick(["", "# initial\r\n", ", ", "\uFEFF"]);
+  for (const sample of [
+    prefix + doc,
+    prefix + doc.slice(0, -1),
+    prefix + doc.replace("{", "{ :"),
+  ]) {
+    add("Lexer", sample);
+    add("parse", sample);
+  }
+  add("parseValue", val);
+  add("parseType", pick(["ID!!", "[ID!]!", "[T", "String"]));
+}
+try {
+  for (const f of readdirSync(".")
+    .filter((f) => f !== ".blood" && f.endsWith(".blood"))
+    .concat([
+      "tests/tree_tests.blood",
+      "tests/lex_assert_tests.blood",
+      "tests/upstream/productions.txt",
+    ])) {
+    cpSync(f, join(dir, f));
+  }
+  writeFileSync(
+    join(dir, "tests/upstream/inventory.jsonl"),
+    cases.map((c) => JSON.stringify(c)).join("\n"),
+  );
+  execFileSync(
+    process.execPath,
+    [resolve("tests/upstream/generate.mjs"), ref],
+    { cwd: dir },
+  );
+  if (process.argv.includes("--inject")) {
+    const path = join(dir, "tests/parse_tests.blood");
+    writeFileSync(
+      path,
+      readFileSync(path, "utf8").replace("Kind.Document", "Kind.Incorrect"),
+    );
+  }
+  const run = spawnSync("blood", ["test", "-k", "diff_"], {
+    cwd: dir,
+    encoding: "utf8",
+    maxBuffer: 10e6,
+  });
+  const output = run.stdout + run.stderr;
+  console.log(output);
+  if (run.status !== 0 || !output.includes("passed=" + cases.length + " ")) {
+    mkdirSync("build", { recursive: true });
+    const failures = cases.filter((c) =>
+      output.includes("graphql." + c.id + " "),
+    );
+    writeFileSync(
+      "build/differential.json",
+      JSON.stringify(
+        {
+          seed,
+          blood,
+          revision,
+          node: process.version,
+          inputs: failures.length ? failures : cases,
+          output,
+        },
+        null,
+        2,
+      ),
+    );
+    process.exitCode = 1;
+  }
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

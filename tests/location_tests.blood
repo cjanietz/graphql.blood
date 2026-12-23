@@ -1,0 +1,204 @@
+namespace graphql
+
+// Generated from GraphQL.js. See upstream/LICENSE.
+
+// gets locations in an empty source
+test "ref_169_1" {
+    assert position("", 0) == Position { offset: 0, line: 1, column: 1 }
+}
+
+// gets locations in a source without line endings
+test "ref_170_1" {
+    assert position("abc", 0) == Position { offset: 0, line: 1, column: 1 }
+}
+
+// gets locations in a source without line endings
+test "ref_170_2" {
+    assert position("abc", 2) == Position { offset: 2, line: 1, column: 3 }
+}
+
+// gets locations in a source without line endings
+test "ref_170_3" {
+    assert position("abc", 3) == Position { offset: 3, line: 1, column: 4 }
+}
+
+// gets locations before, on, and after different line endings
+test "ref_171_1" {
+    assert position("a\x0ab\x0dc\x0d\x0ad", 0) == Position { offset: 0, line: 1, column: 1 }
+}
+
+// gets locations before, on, and after different line endings
+test "ref_171_2" {
+    assert position("a\x0ab\x0dc\x0d\x0ad", 1) == Position { offset: 1, line: 1, column: 2 }
+}
+
+// gets locations before, on, and after different line endings
+test "ref_171_3" {
+    assert position("a\x0ab\x0dc\x0d\x0ad", 2) == Position { offset: 2, line: 2, column: 1 }
+}
+
+// gets locations before, on, and after different line endings
+test "ref_171_4" {
+    assert position("a\x0ab\x0dc\x0d\x0ad", 3) == Position { offset: 3, line: 2, column: 2 }
+}
+
+// gets locations before, on, and after different line endings
+test "ref_171_5" {
+    assert position("a\x0ab\x0dc\x0d\x0ad", 4) == Position { offset: 4, line: 3, column: 1 }
+}
+
+// gets locations before, on, and after different line endings
+test "ref_171_6" {
+    assert position("a\x0ab\x0dc\x0d\x0ad", 5) == Position { offset: 5, line: 3, column: 2 }
+}
+
+// gets locations before, on, and after different line endings
+test "ref_171_7" {
+    assert position("a\x0ab\x0dc\x0d\x0ad", 6) == Position { offset: 6, line: 4, column: 1 }
+}
+
+// gets locations before, on, and after different line endings
+test "ref_171_8" {
+    assert position("a\x0ab\x0dc\x0d\x0ad", 7) == Position { offset: 7, line: 4, column: 1 }
+}
+
+// gets locations before, on, and after different line endings
+test "ref_171_9" {
+    assert position("a\x0ab\x0dc\x0d\x0ad", 8) == Position { offset: 8, line: 4, column: 2 }
+}
+
+// gets locations around consecutive and trailing line endings
+test "ref_172_1" {
+    assert position("\x0a\x0d\x0d\x0a", 0) == Position { offset: 0, line: 1, column: 1 }
+}
+
+// gets locations around consecutive and trailing line endings
+test "ref_172_2" {
+    assert position("\x0a\x0d\x0d\x0a", 1) == Position { offset: 1, line: 2, column: 1 }
+}
+
+// gets locations around consecutive and trailing line endings
+test "ref_172_3" {
+    assert position("\x0a\x0d\x0d\x0a", 2) == Position { offset: 2, line: 3, column: 1 }
+}
+
+// gets locations around consecutive and trailing line endings
+test "ref_172_4" {
+    assert position("\x0a\x0d\x0d\x0a", 3) == Position { offset: 3, line: 4, column: 1 }
+}
+
+// gets locations around consecutive and trailing line endings
+test "ref_172_5" {
+    assert position("\x0a\x0d\x0d\x0a", 4) == Position { offset: 4, line: 4, column: 1 }
+}
+
+// counts UTF-16 code units
+test "ref_173_2" {
+    assert position("😀é", 4) == Position { offset: 4, line: 1, column: 2 }
+}
+
+// counts UTF-16 code units
+test "ref_173_3" {
+    assert position("😀é", 6) == Position { offset: 6, line: 1, column: 3 }
+}
+
+// does not treat Unicode line and paragraph separators as line endings
+test "ref_174_1" {
+    assert position("a b c", 4) == Position { offset: 4, line: 1, column: 3 }
+}
+
+// does not treat Unicode line and paragraph separators as line endings
+test "ref_174_2" {
+    assert position("a b c", 8) == Position { offset: 8, line: 1, column: 5 }
+}
+
+// gets locations relative to the source body despite its location offset
+test "ref_175_1" {
+    assert position("a\x0ab", 0) == Position { offset: 0, line: 1, column: 1 }
+}
+
+// gets locations relative to the source body despite its location offset
+test "ref_175_2" {
+    assert position("a\x0ab", 2) == Position { offset: 2, line: 2, column: 1 }
+}
+
+// handles repeated calls with positions in any order
+test "ref_176_1" {
+    assert position("a\x0ab", 2) == Position { offset: 2, line: 2, column: 1 }
+}
+
+// handles repeated calls with positions in any order
+test "ref_176_2" {
+    assert position("a\x0ab", 1) == Position { offset: 1, line: 1, column: 2 }
+}
+
+// handles repeated calls with positions in any order
+test "ref_176_3" {
+    assert position("a\x0ab", 0) == Position { offset: 0, line: 1, column: 1 }
+}
+
+// handles repeated calls with positions in any order
+test "ref_176_4" {
+    assert position("a\x0ab", 2) == Position { offset: 2, line: 2, column: 1 }
+}
+
+// uses the current source body on each call
+test "ref_177_1" {
+    assert position("a\x0ab", 2) == Position { offset: 2, line: 2, column: 1 }
+}
+
+// uses the current source body on each call
+test "ref_177_2" {
+    assert position("a b", 2) == Position { offset: 2, line: 1, column: 3 }
+}
+
+// uses the current source body on each call
+test "ref_177_3" {
+    assert position("\x0d\x0ab", 2) == Position { offset: 2, line: 2, column: 1 }
+}
+
+// gets locations in an empty source
+test "ref_179_1" {
+    assert position("", 0) == Position { offset: 0, line: 1, column: 1 }
+}
+
+// gets locations around different line endings
+test "ref_180_1" {
+    assert position("a\x0ab\x0dc\x0d\x0ad", 0) == Position { offset: 0, line: 1, column: 1 }
+    assert position("a\x0ab\x0dc\x0d\x0ad", 1) == Position { offset: 1, line: 1, column: 2 }
+    assert position("a\x0ab\x0dc\x0d\x0ad", 2) == Position { offset: 2, line: 2, column: 1 }
+    assert position("a\x0ab\x0dc\x0d\x0ad", 3) == Position { offset: 3, line: 2, column: 2 }
+    assert position("a\x0ab\x0dc\x0d\x0ad", 4) == Position { offset: 4, line: 3, column: 1 }
+    assert position("a\x0ab\x0dc\x0d\x0ad", 5) == Position { offset: 5, line: 3, column: 2 }
+    assert position("a\x0ab\x0dc\x0d\x0ad", 6) == Position { offset: 6, line: 4, column: 1 }
+    assert position("a\x0ab\x0dc\x0d\x0ad", 7) == Position { offset: 7, line: 4, column: 1 }
+    assert position("a\x0ab\x0dc\x0d\x0ad", 8) == Position { offset: 8, line: 4, column: 2 }
+}
+
+// preserves input order and duplicate positions without changing the input
+test "ref_181_1" {
+    assert position("a\x0ab\x0ac", 4) == Position { offset: 4, line: 3, column: 1 }
+    assert position("a\x0ab\x0ac", 0) == Position { offset: 0, line: 1, column: 1 }
+    assert position("a\x0ab\x0ac", 2) == Position { offset: 2, line: 2, column: 1 }
+    assert position("a\x0ab\x0ac", 4) == Position { offset: 4, line: 3, column: 1 }
+}
+
+// groups interleaved sources by identity
+test "ref_182_1" {
+    assert position("a\x0ab", 2) == Position { offset: 2, line: 2, column: 1 }
+    assert position("a b", 2) == Position { offset: 2, line: 1, column: 3 }
+    assert position("a\x0ab", 1) == Position { offset: 1, line: 1, column: 2 }
+    assert position("a b", 0) == Position { offset: 0, line: 1, column: 1 }
+}
+
+// uses the current source body across repeated calls
+test "ref_183_1" {
+    assert position("a\x0ab", 2) == Position { offset: 2, line: 2, column: 1 }
+    assert position("a\x0ab", 1) == Position { offset: 1, line: 1, column: 2 }
+}
+
+// uses the current source body across repeated calls
+test "ref_183_2" {
+    assert position("a b", 2) == Position { offset: 2, line: 1, column: 3 }
+    assert position("a b", 1) == Position { offset: 1, line: 1, column: 2 }
+}

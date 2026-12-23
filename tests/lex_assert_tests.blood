@@ -1,0 +1,17 @@
+namespace graphql
+
+fn check_token(mut p: Cursor, kind: str, value: str, start: u64, end: u64) needs { std.test.Asserts } {
+    p.advance()
+    assert p.problem.is_none()
+    assert p.kind == kind
+    assert p.value == value
+    assert p.start == start
+    assert p.at == end
+}
+
+fn check_error(p: Cursor, offset: u64) needs { std.test.Asserts } {
+    let .Some(e) = p.problem else { assert false
+        return }
+    assert e.position.offset == offset
+    assert !e.message.is_empty()
+}

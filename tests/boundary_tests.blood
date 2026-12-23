@@ -1,0 +1,49 @@
+namespace graphql
+
+test "malformed delimiters terminate in each grammar" {
+    for s in ["", "# ignored", "query Q(", "query Q()", "{ f() }",
+        "{ alias: }", "{ ... }", "fragment F on", "fragment F on T {",
+        "type T {}", "input I {}", "enum E {}", "directive @d() on FIELD",
+        "schema {}", "extend schema {}", "extend union U = |", "type T implements &",
+        "type T { f(a: Int = [): Int }", "extend", "extend unknown T",
+        "directive @d repeatable FIELD", "type T @d(arg: $$x)"] {
+        assert parse(s).is_err()
+    }
+    for s in ["[", "{", "{ x }", "{x: ", "[1, {x: 2}", "1.", "1e", "-"] {
+        assert parse_value(s).is_err()
+    }
+}
+
+test "all standalone modes honor budgets and span policy" {
+    let opts = Options { max_tokens: 1, locations: false }
+    assert parse_value_with("[]", opts, false).is_err()
+    assert parse_type_with("T!", opts).is_err()
+    assert parse_schema_coordinate_with("@a", opts).is_err()
+    let .Ok(t) = parse_type_with("T", opts) else { assert false
+        return }
+    assert t.root.span.is_none()
+    assert t.root.children[0].span.is_none()
+    assert parse_with("{ f(x: [{ y: 1 }]) }", Options { max_depth: 2 }).is_err()
+    assert parse_with("{ f(x: [{ y: 1 }]) }", Options { max_depth: 3 }).is_ok()
+    assert parse_type_with("[ID!]", Options { max_depth: 0 }).is_err()
+}
+
+test "original text rejects foreign ranges" {
+    let tree = Tree { source: "😀", root: Node { kind: .Name } }
+    for span in [Span { start: 0, end: 5 }, Span { start: 4, end: 0 },
+        Span { start: 1, end: 4 }, Span { start: 0, end: 3 }] {
+        assert tree.original(Node { kind: .Name, span: .Some(span) }).is_none()
+    }
+}
+
+test "large numeric lexemes and adjacent unicode" {
+    let literal = "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+    let .Ok(tree) = parse_value(literal) else { assert false
+        return }
+    assert tree.root.value == literal
+    assert parse_value("\"\\uD800\\u1234\"").is_err()
+    assert parse_value("\"\\u{FFFFFFFF}\"").is_err()
+    assert parse_value("\"\\😀\"").is_err()
+    assert parse_value("\"\\u{1F600}\"").is_ok()
+    assert parse_value("\"\\uDBFF\\uDFFF\"").is_ok()
+}

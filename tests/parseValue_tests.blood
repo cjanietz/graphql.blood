@@ -1,0 +1,43 @@
+namespace graphql
+
+// Generated from GraphQL.js. See upstream/LICENSE.
+
+// limits by a maximum source length before lexing
+test "ref_025_4" {
+    check_tree(parse_value_with("\"😀\"", Options { max_bytes: 6 }, false), "Role.Root:Kind.StringValue@0-6:4:😀()")
+}
+
+// limits by a maximum source length before lexing
+test "ref_025_5" {
+    check_failure(parse_value_with("\"😀\"", Options { max_bytes: 5 }, false), Position { offset: 5, line: 1, column: 3 }, .Limit, "GraphQL request", "limit")
+}
+
+// parses null value
+test "ref_066_1" {
+    check_tree(parse_value("null"), "Role.Root:Kind.NullValue@0-4:0:()")
+}
+
+// parses list values
+test "ref_067_1" {
+    check_tree(parse_value("[123 \"abc\"]"), "Role.Root:Kind.ListValue@0-11:0:(Role.Values:Kind.IntValue@1-4:3:123()Role.Values:Kind.StringValue@5-10:3:abc())")
+}
+
+// parses block strings
+test "ref_068_1" {
+    check_tree(parse_value("[\"\"\"long\"\"\" \"short\"]"), "Role.Root:Kind.ListValue@0-20:0:(Role.Values:Kind.StringValue#@1-11:4:long()Role.Values:Kind.StringValue@12-19:5:short())")
+}
+
+// allows variables
+test "ref_069_1" {
+    check_tree(parse_value("{ field: $$var }"), "Role.Root:Kind.ObjectValue@0-15:0:(Role.Fields:Kind.ObjectField@2-13:0:(Role.Name:Kind.Name@2-7:5:field()Role.Value:Kind.Variable@9-13:0:(Role.Name:Kind.Name@10-13:3:var())))")
+}
+
+// correct message for incomplete variable
+test "ref_070_1" {
+    check_failure(parse_value("$$"), Position { offset: 1, line: 1, column: 2 }, .Syntax, "GraphQL request", "name")
+}
+
+// correct message for unexpected token
+test "ref_071_1" {
+    check_failure(parse_value(":"), Position { offset: 0, line: 1, column: 1 }, .Syntax, "GraphQL request", "Expected")
+}

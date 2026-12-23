@@ -1,0 +1,28 @@
+namespace graphql
+
+test "fuzz parser" (seed: u64) {
+    let chars = ["a","😀","é","\r\n","\t","\x00","\"","\\","{","}","...","#","$$","-","9","[","]","!","@","(",")",":",",","\"\"\"","﻿"]
+    let text = ""
+    let state = seed % 2147483647
+    for i in 0..(seed % 50 + 1) {
+        state = (state * 48271 + 1) % 2147483647
+        text.push(chars[state % chars.len()])
+    }
+    let first = parse(text)
+    let second = parse(text)
+    assert first.is_ok() == second.is_ok()
+    if first is .Err(a) {
+        assert a.position.offset <= text.len()
+        if second is .Err(b) {
+            assert a.position == b.position
+            assert a.message == b.message
+        }
+    }
+    let valid = "query Q { f(a: [\"😀\", {x: 1}]) }"
+    let cut = valid.floor_char_boundary(seed % valid.len())
+    assert parse(valid[..cut].clone()).is_err()
+    let nested = "null"
+    let depth = seed % 72
+    for j in 0..depth { nested = "[${nested}]" }
+    assert parse_const_value(nested).is_ok() == (depth <= 64)
+}

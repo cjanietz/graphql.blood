@@ -1,0 +1,85 @@
+namespace graphql
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Name,
+    Document,
+    OperationDefinition,
+    VariableDefinition,
+    SelectionSet,
+    Field,
+    Argument,
+    FragmentSpread,
+    InlineFragment,
+    FragmentDefinition,
+    Variable,
+    IntValue,
+    FloatValue,
+    StringValue,
+    BooleanValue,
+    NullValue,
+    EnumValue,
+    ListValue,
+    ObjectValue,
+    ObjectField,
+    Directive,
+    NamedType,
+    ListType,
+    NonNullType,
+    SchemaDefinition,
+    OperationTypeDefinition,
+    ScalarTypeDefinition,
+    ObjectTypeDefinition,
+    FieldDefinition,
+    InputValueDefinition,
+    InterfaceTypeDefinition,
+    UnionTypeDefinition,
+    EnumTypeDefinition,
+    EnumValueDefinition,
+    InputObjectTypeDefinition,
+    DirectiveDefinition,
+    SchemaExtension,
+    DirectiveExtension,
+    ScalarTypeExtension,
+    ObjectTypeExtension,
+    InterfaceTypeExtension,
+    UnionTypeExtension,
+    EnumTypeExtension,
+    InputObjectTypeExtension,
+    TypeCoordinate,
+    MemberCoordinate,
+    ArgumentCoordinate,
+    DirectiveCoordinate,
+    DirectiveArgumentCoordinate }
+
+@derive(Copy, Eq, Show)
+pub enum Role {
+    Root, Definitions, Description, Name, VariableDefinitions, Variable, Type,
+    DefaultValue, Directives, SelectionSet, Selections, Alias, Arguments, Value,
+    TypeCondition, Values, Fields, OperationTypes, Interfaces, Types, Locations,
+    FieldName, ArgumentName, MemberName
+}
+
+pub struct Tree { source: str, root: Node, token_count: u64 = 0 }
+
+pub struct Node {
+    kind: Kind,
+    role: Role = .Root,
+    block: bool = false,
+    repeatable: bool = false,
+    value: str = "",
+    span: Option<Span> = .None,
+    children: Vec<Node> = []
+}
+
+fn Node.add(mut parent: Node, role: Role, move child: Node) {
+    child.role = role
+    parent.children.push(move child)
+}
+
+pub fn Tree.original(tree: Tree, node: Node) -> Option<str> {
+    let .Some(s) = node.span else { return .None }
+    if s.end > tree.source.len() || s.start > s.end || !tree.source.is_char_boundary(s.start) || !tree.source.is_char_boundary(s.end) {
+        return .None
+    }
+    .Some(tree.source[s.start..s.end].clone())
+}

@@ -1,6 +1,8 @@
 name: Blood checks
 
 on:
+  schedule:
+    - cron: '17 3 * * 1'
   pull_request:
   push:
     branches: [main]
@@ -26,4 +28,35 @@ jobs:
       - run: blood -V
       - run: blood check
       - run: blood lint
-      - run: blood test
+      - run: python3 -B tests/upstream/test_check.py
+      - run: python3 -B tests/upstream/check.py
+      - run: python3 -B tests/upstream/check.py --release
+      - name: Address sanitizer
+        if: github.event_name == 'schedule'
+        run: blood test --asan
+      - name: Undefined behavior sanitizer
+        if: github.event_name == 'schedule'
+        run: blood test --ubsan
+      - name: Seeded and VM fuzz tests
+        if: github.event_name == 'schedule'
+        run: |
+          blood test -k 'fuzz parser' --seeds 0:512
+          sh tests/upstream/fuzz.sh 500
+      - uses: actions/setup-node@v4
+        if: github.event_name == 'schedule'
+        with:
+          node-version: '22.24.0'
+      - name: Compare with pinned GraphQL.js
+        if: github.event_name == 'schedule'
+        run: |
+          rev=$(cat tests/upstream/REVISION)
+          mkdir -p .blood/reference
+          curl -fsSL "https://codeload.github.com/graphql/graphql-js/tar.gz/$rev" | tar xz -C .blood/reference --strip-components=1
+          (cd .blood/reference && shasum -a 256 -c ../../tests/upstream/SHA256SUMS)
+          node tests/upstream/differential.mjs .blood/reference 1701
+      - uses: actions/upload-artifact@v4
+        if: failure() && github.event_name == 'schedule'
+        with:
+          name: differential-failures
+          path: build/differential.json
+          if-no-files-found: ignore

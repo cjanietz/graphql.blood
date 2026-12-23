@@ -1,0 +1,64 @@
+namespace graphql
+
+fn Cursor.variable(mut p: Cursor) -> Node {
+    let start = p.start
+    p.require_token("$$")
+    let n = Node { kind: .Variable }
+    n.add(.Name, p.name())
+    p.finish(start, move n)
+}
+
+fn Cursor.string_token(p: Cursor) -> bool {
+    p.kind == "String" || p.kind == "BlockString"
+}
+
+fn Cursor.read_value(mut p: Cursor, constant: bool) -> Node {
+    let start = p.start
+    if p.kind == "[" || p.kind == "{" {
+        let list = p.kind == "["
+        let close = if list { "]" } else { "}" }
+        let n = Node { kind: if list { .ListValue } else { .ObjectValue } }
+        if !p.enter() { return n }
+        p.advance()
+        while p.problem.is_none() && !p.take(close) {
+            if list { n.add(.Values, p.read_value(constant)) }
+            else {
+                let key = p.start
+                let field = Node { kind: .ObjectField }
+                field.add(.Name, p.name())
+                p.require_token(":")
+                field.add(.Value, p.read_value(constant))
+                n.add(.Fields, p.finish(key, move field))
+            }
+        }
+        p.depth -= 1
+        return p.finish(start, move n)
+    }
+    if p.kind == "Int" { return p.leaf(.IntValue) }
+    if p.kind == "Float" { return p.leaf(.FloatValue) }
+    if p.string_token() { return p.leaf(.StringValue) }
+    if p.word("true") || p.word("false") { return p.leaf(.BooleanValue) }
+    if p.word("null") {
+        p.advance()
+        return p.finish(start, Node { kind: .NullValue })
+    }
+    if p.kind == "Name" { return p.leaf(.EnumValue) }
+    if !constant && p.kind == "$$" { return p.variable() }
+    p.unexpected(if constant { "constant value" } else { "value" })
+    Node { kind: .NullValue }
+}
+
+pub fn parse_value_with(text: str, options: Options, constant: bool) -> Result<Tree, Diagnostic> {
+    let p = Cursor { text: text.clone(), options: options.clone() }
+    p.advance()
+    let node = p.read_value(constant)
+    p.result(move node)
+}
+
+pub fn parse_value(text: str) -> Result<Tree, Diagnostic> {
+    parse_value_with(text, Options {}, false)
+}
+
+pub fn parse_const_value(text: str) -> Result<Tree, Diagnostic> {
+    parse_value_with(text, Options {}, true)
+}

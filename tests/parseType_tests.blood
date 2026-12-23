@@ -1,0 +1,28 @@
+namespace graphql
+
+// Generated from GraphQL.js. See upstream/LICENSE.
+
+// parses well known types
+test "ref_075_1" {
+    check_tree(parse_type("String"), "Role.Root:Kind.NamedType@0-6:0:(Role.Name:Kind.Name@0-6:6:String())")
+}
+
+// parses custom types
+test "ref_076_1" {
+    check_tree(parse_type("MyType"), "Role.Root:Kind.NamedType@0-6:0:(Role.Name:Kind.Name@0-6:6:MyType())")
+}
+
+// parses list types
+test "ref_077_1" {
+    check_tree(parse_type("[MyType]"), "Role.Root:Kind.ListType@0-8:0:(Role.Type:Kind.NamedType@1-7:0:(Role.Name:Kind.Name@1-7:6:MyType()))")
+}
+
+// parses non-null types
+test "ref_078_1" {
+    check_tree(parse_type("MyType!"), "Role.Root:Kind.NonNullType@0-7:0:(Role.Type:Kind.NamedType@0-6:0:(Role.Name:Kind.Name@0-6:6:MyType()))")
+}
+
+// parses nested types
+test "ref_079_1" {
+    check_tree(parse_type("[MyType!]"), "Role.Root:Kind.ListType@0-9:0:(Role.Type:Kind.NonNullType@1-8:0:(Role.Type:Kind.NamedType@1-7:0:(Role.Name:Kind.Name@1-7:6:MyType())))")
+}

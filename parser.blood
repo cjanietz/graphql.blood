@@ -1,0 +1,56 @@
+namespace graphql
+
+fn Cursor.unexpected(mut p: Cursor, expected: str) {
+    p.report(.Syntax, p.start, "Expected ${expected}, found ${p.kind} ${p.value}")
+}
+
+fn Cursor.take(mut p: Cursor, kind: str) -> bool {
+    if p.problem.is_some() || p.kind != kind { return false }
+    p.advance()
+    true
+}
+
+fn Cursor.require_token(mut p: Cursor, kind: str) {
+    if !p.take(kind) { p.unexpected(kind) }
+}
+
+fn Cursor.word(p: Cursor, word: str) -> bool {
+    p.kind == "Name" && p.value == word
+}
+
+fn Cursor.enter(mut p: Cursor) -> bool {
+    if p.depth >= std.num.min(p.options.max_depth, 64) {
+        p.report(.Limit, p.start, "Nesting depth limit")
+        return false
+    }
+    p.depth += 1
+    true
+}
+
+fn Cursor.finish(p: Cursor, start: u64, move node: Node) -> Node {
+    if p.options.locations && p.problem.is_none() {
+        node.span = .Some(Span { start, end: p.previous })
+    }
+    node
+}
+
+fn Cursor.leaf(mut p: Cursor, kind: Kind) -> Node {
+    let start = p.start
+    let node = Node { kind, value: p.value.clone(), block: p.kind == "BlockString" }
+    p.advance()
+    p.finish(start, move node)
+}
+
+fn Cursor.name(mut p: Cursor) -> Node {
+    if p.kind != "Name" {
+        p.unexpected("name")
+        return Node { kind: .Name }
+    }
+    p.leaf(.Name)
+}
+
+fn Cursor.result(mut p: Cursor, move node: Node) -> Result<Tree, Diagnostic> {
+    if p.kind != "<EOF>" { p.unexpected("end of input") }
+    if p.problem is .Some(e) { return .Err(e.clone()) }
+    .Ok(Tree { source: p.text.clone(), root: move node, token_count: p.tokens })
+}

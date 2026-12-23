@@ -1,0 +1,10 @@
+namespace graphql
+
+test "arbitrary utf8" (seed: u64, mut t: std.Tape) {
+    let source = t.utf8(80 + seed % 10)
+    let result = parse(source)
+    if result is .Err(e) {
+        assert e.position.offset <= source.len()
+        assert source.is_char_boundary(e.position.offset)
+    }
+}

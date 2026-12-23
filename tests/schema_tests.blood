@@ -1,0 +1,40 @@
+namespace graphql
+
+test "mixed schema and executable" {
+    let .Ok(t) = parse("type Query { user: User } query Q { user { id } }") else { assert false
+        return }
+    assert t.root.children.len() == 2
+    assert t.root.children[0].kind == .ObjectTypeDefinition
+    assert t.root.children[1].kind == .OperationDefinition
+    assert parse("input I { f: Int = $$x }").is_err()
+}
+
+test "directives on directives and stable locations" {
+    let .Ok(t) = parse("directive @d(x: Int) @meta repeatable on | FIELD | DIRECTIVE_DEFINITION") else { assert false
+        return }
+    assert t.root.children[0].repeatable
+    assert t.root.children[0].children[2].kind == .Directive
+    assert parse("directive @d on FIELD |").is_err()
+    assert parse("directive @d on UNKNOWN").is_err()
+    assert parse("directive @d on FRAGMENT_VARIABLE_DEFINITION").is_err()
+    assert parse("directive @d on QUERY | MUTATION | SUBSCRIPTION | FIELD | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION | SCHEMA | SCALAR | OBJECT | FIELD_DEFINITION | ARGUMENT_DEFINITION | INTERFACE | UNION | ENUM | ENUM_VALUE | INPUT_OBJECT | INPUT_FIELD_DEFINITION | DIRECTIVE_DEFINITION").is_ok()
+}
+
+test "extension content" {
+    for base in ["schema", "type T", "interface I", "scalar S", "union U", "enum E", "input I", "directive @d"] {
+        assert parse("extend ${base}").is_err()
+        assert parse("extend ${base} @meta").is_ok()
+    }
+    assert parse("extend type T implements & I extend union U = | T extend schema { query: T }").is_ok()
+    assert parse("extend input I { key: ID } extend enum E { A } extend interface I { id: ID }").is_ok()
+}
+
+test "coordinate examples" {
+    assert parse("type T { f(a: Int): Int }").is_ok()
+    for s in ["T", "T.f", "T.f(a:)", "@d", "@d(a:)"] {
+        assert parse_schema_coordinate(s).is_ok()
+    }
+    for s in ["T.f(a)", "T.f extra", " T", "T ", "T#x", "T.f(a: )", "T..x"] {
+        assert parse_schema_coordinate(s).is_err()
+    }
+}

@@ -1,0 +1,36 @@
+namespace graphql
+
+fn Cursor.named_type(mut p: Cursor) -> Node {
+    let start = p.start
+    let n = Node { kind: .NamedType }
+    n.add(.Name, p.name())
+    p.finish(start, move n)
+}
+
+fn Cursor.read_type(mut p: Cursor) -> Node {
+    let start = p.start
+    let base = if p.kind == "[" {
+        let n = Node { kind: .ListType }
+        if !p.enter() { return n }
+        p.advance()
+        n.add(.Type, p.read_type())
+        p.require_token("]")
+        p.depth -= 1
+        p.finish(start, move n)
+    } else { p.named_type() }
+    if !p.take("!") { return base }
+    let wrapper = Node { kind: .NonNullType }
+    wrapper.add(.Type, move base)
+    p.finish(start, move wrapper)
+}
+
+pub fn parse_type_with(text: str, options: Options) -> Result<Tree, Diagnostic> {
+    let p = Cursor { text: text.clone(), options: options.clone() }
+    p.advance()
+    let node = p.read_type()
+    p.result(move node)
+}
+
+pub fn parse_type(text: str) -> Result<Tree, Diagnostic> {
+    parse_type_with(text, Options {})
+}

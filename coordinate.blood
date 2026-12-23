@@ -1,0 +1,27 @@
+namespace graphql
+
+pub fn parse_schema_coordinate_with(text: str, options: Options) -> Result<Tree, Diagnostic> {
+    let p = Cursor { text: text.clone(), options: options.clone(), coordinate: true }
+    p.advance()
+    let directive = p.take("@")
+    let n = Node { kind: if directive { .DirectiveCoordinate } else { .TypeCoordinate } }
+    n.add(.Name, p.name())
+    let member = !directive && p.take(".")
+    if member {
+        let field = p.name()
+        n.kind = .MemberCoordinate
+        n.add(if p.kind == "(" { .FieldName } else { .MemberName }, move field)
+    }
+    if (member || directive) && p.take("(") {
+        n.kind = if directive { .DirectiveArgumentCoordinate } else { .ArgumentCoordinate }
+        n.add(.ArgumentName, p.name())
+        p.require_token(":")
+        p.require_token(")")
+    }
+    let root = p.finish(0, move n)
+    p.result(move root)
+}
+
+pub fn parse_schema_coordinate(text: str) -> Result<Tree, Diagnostic> {
+    parse_schema_coordinate_with(text, Options {})
+}

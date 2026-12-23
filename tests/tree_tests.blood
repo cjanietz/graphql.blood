@@ -1,0 +1,133 @@
+namespace graphql
+
+test "nested ownership" {
+    for i in 0..100 {
+        let n = Node { kind: .Name, value: "owned name with a heap allocation" }
+        for j in 0..32 {
+            let parent = Node { kind: .ListValue }
+            parent.children.push(move n)
+            n = move parent
+        }
+        assert n.children[0].children[0].kind == .ListValue
+    }
+}
+
+test "all stable node kinds" {
+    assert std.text.show(Kind.Name) == "Kind.Name"
+    assert std.text.show(Kind.Document) == "Kind.Document"
+    assert std.text.show(Kind.OperationDefinition) == "Kind.OperationDefinition"
+    assert std.text.show(Kind.VariableDefinition) == "Kind.VariableDefinition"
+    assert std.text.show(Kind.SelectionSet) == "Kind.SelectionSet"
+    assert std.text.show(Kind.Field) == "Kind.Field"
+    assert std.text.show(Kind.Argument) == "Kind.Argument"
+    assert std.text.show(Kind.FragmentSpread) == "Kind.FragmentSpread"
+    assert std.text.show(Kind.InlineFragment) == "Kind.InlineFragment"
+    assert std.text.show(Kind.FragmentDefinition) == "Kind.FragmentDefinition"
+    assert std.text.show(Kind.Variable) == "Kind.Variable"
+    assert std.text.show(Kind.IntValue) == "Kind.IntValue"
+    assert std.text.show(Kind.FloatValue) == "Kind.FloatValue"
+    assert std.text.show(Kind.StringValue) == "Kind.StringValue"
+    assert std.text.show(Kind.BooleanValue) == "Kind.BooleanValue"
+    assert std.text.show(Kind.NullValue) == "Kind.NullValue"
+    assert std.text.show(Kind.EnumValue) == "Kind.EnumValue"
+    assert std.text.show(Kind.ListValue) == "Kind.ListValue"
+    assert std.text.show(Kind.ObjectValue) == "Kind.ObjectValue"
+    assert std.text.show(Kind.ObjectField) == "Kind.ObjectField"
+    assert std.text.show(Kind.Directive) == "Kind.Directive"
+    assert std.text.show(Kind.NamedType) == "Kind.NamedType"
+    assert std.text.show(Kind.ListType) == "Kind.ListType"
+    assert std.text.show(Kind.NonNullType) == "Kind.NonNullType"
+    assert std.text.show(Kind.SchemaDefinition) == "Kind.SchemaDefinition"
+    assert std.text.show(Kind.OperationTypeDefinition) == "Kind.OperationTypeDefinition"
+    assert std.text.show(Kind.ScalarTypeDefinition) == "Kind.ScalarTypeDefinition"
+    assert std.text.show(Kind.ObjectTypeDefinition) == "Kind.ObjectTypeDefinition"
+    assert std.text.show(Kind.FieldDefinition) == "Kind.FieldDefinition"
+    assert std.text.show(Kind.InputValueDefinition) == "Kind.InputValueDefinition"
+    assert std.text.show(Kind.InterfaceTypeDefinition) == "Kind.InterfaceTypeDefinition"
+    assert std.text.show(Kind.UnionTypeDefinition) == "Kind.UnionTypeDefinition"
+    assert std.text.show(Kind.EnumTypeDefinition) == "Kind.EnumTypeDefinition"
+    assert std.text.show(Kind.EnumValueDefinition) == "Kind.EnumValueDefinition"
+    assert std.text.show(Kind.InputObjectTypeDefinition) == "Kind.InputObjectTypeDefinition"
+    assert std.text.show(Kind.DirectiveDefinition) == "Kind.DirectiveDefinition"
+    assert std.text.show(Kind.SchemaExtension) == "Kind.SchemaExtension"
+    assert std.text.show(Kind.DirectiveExtension) == "Kind.DirectiveExtension"
+    assert std.text.show(Kind.ScalarTypeExtension) == "Kind.ScalarTypeExtension"
+    assert std.text.show(Kind.ObjectTypeExtension) == "Kind.ObjectTypeExtension"
+    assert std.text.show(Kind.InterfaceTypeExtension) == "Kind.InterfaceTypeExtension"
+    assert std.text.show(Kind.UnionTypeExtension) == "Kind.UnionTypeExtension"
+    assert std.text.show(Kind.EnumTypeExtension) == "Kind.EnumTypeExtension"
+    assert std.text.show(Kind.InputObjectTypeExtension) == "Kind.InputObjectTypeExtension"
+    assert std.text.show(Kind.TypeCoordinate) == "Kind.TypeCoordinate"
+    assert std.text.show(Kind.MemberCoordinate) == "Kind.MemberCoordinate"
+    assert std.text.show(Kind.ArgumentCoordinate) == "Kind.ArgumentCoordinate"
+    assert std.text.show(Kind.DirectiveCoordinate) == "Kind.DirectiveCoordinate"
+    assert std.text.show(Kind.DirectiveArgumentCoordinate) == "Kind.DirectiveArgumentCoordinate"
+}
+
+test "literal spelling" {
+    let n = Node { kind: .IntValue, value: "99999999999999999999999999999999999999999999" }
+    assert n.value.len() == 44
+    let f = Node { kind: .FloatValue, value: "1.00e+3" }
+    assert f.value == "1.00e+3"
+}
+
+// Length prefixes separate arbitrary literal contents from tree structure.
+fn snapshot(n: Node, mut out: str) {
+    out.push(std.text.show(n.role))
+    out.push(":")
+    out.push(std.text.show(n.kind))
+    if n.block { out.push("#") }
+    if n.repeatable { out.push("*") }
+    if n.span is .Some(s) { out.push("@${s.start}-${s.end}") }
+    out.push(":${n.value.len()}:${n.value}(")
+    for child in n.children { snapshot(child, mut out) }
+    out.push(")")
+}
+
+test "nested value and location fidelity" {
+    let root = Node { kind: .ListValue }
+    root.add(.Values, Node { kind: .IntValue, value: "1", span: .Some(Span { start: 1, end: 2 }) })
+    let tree = Tree { source: "[1]", root: move root }
+    assert tree.original(tree.root.children[0]) == .Some("1")
+    assert tree.original(tree.root).is_none()
+    let a = ""
+    snapshot(tree.root, mut a)
+    let other = Node { kind: .ListValue }
+    other.add(.Values, Node { kind: .IntValue, value: "2", span: .Some(Span { start: 1, end: 2 }) })
+    let b = ""
+    snapshot(other, mut b)
+    assert a != b
+}
+
+fn check_tree(result: Result<Tree, Diagnostic>, expected: str) needs { std.test.Asserts } {
+    let .Ok(tree) = result else { assert false
+        return }
+    let got = ""
+    snapshot(tree.root, mut got)
+    assert got == expected
+}
+
+fn check_failure(result: Result<Tree, Diagnostic>, expected: Position, kind: ErrorKind, source: str, hint: str) needs { std.test.Asserts } {
+    let .Err(e) = result else { assert false
+        return }
+    assert e.position == expected
+    assert e.kind == kind
+    assert e.source == source
+    assert !e.message.is_empty()
+    assert e.message.contains(hint)
+}
+
+test "all literal forms" {
+    assert parse_value("[1, 2.0, true, false, null, ENUM, \"s\", {}, [], $$v]").is_ok()
+    assert parse_const_value("{x: [$$v]}").is_err()
+    assert parse_value("1 2").is_err()
+}
+
+test "standalone inputs" {
+    assert parse_value("[1, $$x]").is_ok()
+    assert parse_const_value("[1, $$x]").is_err()
+    assert parse_type("[ID!]!").is_ok()
+    assert parse_type("ID!!").is_err()
+    assert parse_type("ID String").is_err()
+    assert parse_type_with("[[ID]]", Options { max_depth: 1 }).is_err()
+}

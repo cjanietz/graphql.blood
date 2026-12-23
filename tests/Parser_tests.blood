@@ -1,0 +1,13 @@
+namespace graphql
+
+// Generated from GraphQL.js. See upstream/LICENSE.
+
+// keeps comment limits and counts local to each lexer
+test "ref_035_1" {
+    check_failure(parse_with("# first\x0a# second\x0a{ foo }", Options { max_comments: 1 }), Position { offset: 8, line: 2, column: 1 }, .Limit, "GraphQL request", "limit")
+}
+
+// keeps comment limits and counts local to each lexer
+test "ref_035_2" {
+    check_tree(parse_with("# comment\x0a{ foo }", Options { max_comments: 1 }), "Role.Root:Kind.Document@0-17:0:(Role.Definitions:Kind.OperationDefinition@10-17:5:query(Role.SelectionSet:Kind.SelectionSet@10-17:0:(Role.Selections:Kind.Field@12-15:0:(Role.Name:Kind.Name@12-15:3:foo()))))")
+}

@@ -1,6 +1,8 @@
 namespace graphql
 
-test "graphql module smoke test" {
-    let source = "{ viewer { name } }"
-    assert source.len() == 19
+test "viewer query" {
+    let .Ok(tree) = parse("{ viewer { name } }") else { assert false
+        return }
+    assert tree.root.children[0].kind == .OperationDefinition
+    assert tree.root.children[0].children[0].children[0].children[0].value == "viewer"
 }

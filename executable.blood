@@ -1,0 +1,137 @@
+namespace graphql
+
+fn Cursor.description(mut p: Cursor, mut n: Node) {
+    if p.string_token() { n.add(.Description, p.leaf(.StringValue)) }
+}
+
+fn Cursor.arguments(mut p: Cursor, mut parent: Node, constant: bool) {
+    if !p.take("(") { return }
+    while p.problem.is_none() {
+        let start = p.start
+        let n = Node { kind: .Argument }
+        n.add(.Name, p.name())
+        p.require_token(":")
+        n.add(.Value, p.read_value(constant))
+        parent.add(.Arguments, p.finish(start, move n))
+        if p.take(")") { break }
+    }
+}
+
+fn Cursor.directives(mut p: Cursor, mut parent: Node, constant: bool) {
+    while p.kind == "@" && p.problem.is_none() {
+        let start = p.start
+        p.advance()
+        let n = Node { kind: .Directive }
+        n.add(.Name, p.name())
+        p.arguments(mut n, constant)
+        parent.add(.Directives, p.finish(start, move n))
+    }
+}
+
+fn Cursor.default_value(mut p: Cursor, mut n: Node) {
+    if p.take("=") { n.add(.DefaultValue, p.read_value(true)) }
+}
+
+fn Cursor.variables(mut p: Cursor, mut parent: Node) {
+    if !p.take("(") { return }
+    while p.problem.is_none() {
+        let start = p.start
+        let n = Node { kind: .VariableDefinition }
+        p.description(mut n)
+        n.add(.Variable, p.variable())
+        p.require_token(":")
+        n.add(.Type, p.read_type())
+        p.default_value(mut n)
+        p.directives(mut n, true)
+        parent.add(.VariableDefinitions, p.finish(start, move n))
+        if p.take(")") { break }
+    }
+}
+
+fn Cursor.selection(mut p: Cursor) -> Node {
+    let start = p.start
+    let n = Node { kind: .Field }
+    if p.take("...") {
+        if p.kind == "Name" && !p.word("on") {
+            n.kind = .FragmentSpread
+            n.add(.Name, p.name())
+            p.directives(mut n, false)
+        } else {
+            n.kind = .InlineFragment
+            if p.word("on") {
+                p.advance()
+                n.add(.TypeCondition, p.named_type())
+            }
+            p.directives(mut n, false)
+            n.add(.SelectionSet, p.selection_set())
+        }
+    } else {
+        let name = p.name()
+        if p.take(":") {
+            n.add(.Alias, move name)
+            n.add(.Name, p.name())
+        } else { n.add(.Name, move name) }
+        p.arguments(mut n, false)
+        p.directives(mut n, false)
+        if p.kind == "{" { n.add(.SelectionSet, p.selection_set()) }
+    }
+    p.finish(start, move n)
+}
+
+fn Cursor.selection_set(mut p: Cursor) -> Node {
+    let start = p.start
+    let n = Node { kind: .SelectionSet }
+    if !p.enter() { return n }
+    p.require_token("{")
+    while p.problem.is_none() && !p.take("}") {
+        n.add(.Selections, p.selection())
+    }
+    p.depth -= 1
+    p.finish(start, move n)
+}
+
+fn Cursor.operation(p: Cursor) -> bool {
+    p.word("query") || p.word("mutation") || p.word("subscription")
+}
+
+fn Cursor.definition(mut p: Cursor) -> Node {
+    let start = p.start
+    let n = Node { kind: .OperationDefinition }
+    if p.kind == "{" { n.value = "query" }
+    else {
+        p.description(mut n)
+        if p.word("fragment") {
+            n.kind = .FragmentDefinition
+            p.advance()
+            if p.word("on") { p.unexpected("fragment name") }
+            n.add(.Name, p.name())
+            if !p.word("on") { p.unexpected("on") }
+            p.advance()
+            n.add(.TypeCondition, p.named_type())
+        } else if p.operation() {
+            n.value = p.value.clone()
+            p.advance()
+            if p.kind == "Name" { n.add(.Name, p.name()) }
+            p.variables(mut n)
+        } else {
+            return p.schema(start, move n)
+        }
+        p.directives(mut n, false)
+    }
+    n.add(.SelectionSet, p.selection_set())
+    p.finish(start, move n)
+}
+
+pub fn parse_with(text: str, options: Options) -> Result<Tree, Diagnostic> {
+    let p = Cursor { text: text.clone(), options: options.clone() }
+    let doc = Node { kind: .Document }
+    p.advance()
+    if p.kind == "<EOF>" { p.unexpected("definition") }
+    while p.kind != "<EOF>" && p.problem.is_none() {
+        doc.add(.Definitions, p.definition())
+    }
+    if options.locations { doc.span = .Some(Span { start: 0, end: text.len() }) }
+    p.result(move doc)
+}
+
+pub fn parse(text: str) -> Result<Tree, Diagnostic> { parse_with(text, Options {}) }
