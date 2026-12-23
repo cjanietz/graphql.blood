@@ -1,0 +1,6 @@
+namespace graphql
+
+test "graphql module smoke test" {
+    let source = "{ viewer { name } }"
+    assert source.len() == 19
+}

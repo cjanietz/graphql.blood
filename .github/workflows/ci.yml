@@ -1,0 +1,29 @@
+name: Blood checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.20 for Apple silicon
+        env:
+          SHA256: 37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "https://anoma.ly/release/blood/files/$SHA256/blood-0.0.20-macos-arm64.tar.gz" -o blood.tar.gz
+          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c -
+          mkdir toolchain
+          tar -xzf blood.tar.gz -C toolchain
+          echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
+      - run: blood -V
+      - run: blood check
+      - run: blood lint
+      - run: blood test

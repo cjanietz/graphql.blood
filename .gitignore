@@ -1,0 +1,32 @@
+# Blood caches and build outputs
+.blood/
+/.tools/
+/build/
+/dist/
+
+# Native artifacts
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dSYM/
+
+# Editors and OS metadata
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Local environment
+.env
+.env.*
+!.env.example
