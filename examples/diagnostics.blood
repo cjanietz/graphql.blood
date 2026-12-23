@@ -1,0 +1,10 @@
+namespace client
+
+test "consumer diagnostics" {
+    let .Err(err) = graphql.parse_with("{", graphql.Options { source: "request" }) else { assert false
+        return }
+    assert err.source == "request"
+    assert err.kind == graphql.ErrorKind.Syntax
+    assert err.position == graphql.position("{", 1)
+    assert err.position.column == 2
+}

@@ -1,0 +1,19 @@
+namespace client
+
+test "consumer traversal" {
+    let .Ok(tree) = graphql.parse("{ me: viewer { name } }") else { assert false
+        return }
+    let found = false
+    for op in tree.root.children {
+        for set in op.children {
+            if set.kind != graphql.Kind.SelectionSet { continue }
+            for field in set.children {
+                if field.role == graphql.Role.Selections && field.kind == graphql.Kind.Field {
+                    assert tree.original(field) == .Some("me: viewer { name }")
+                    found = true
+                }
+            }
+        }
+    }
+    assert found
+}

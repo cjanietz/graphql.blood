@@ -1,0 +1,13 @@
+namespace client
+
+test "consumer options" {
+    let opts = graphql.Options { locations: false, max_tokens: 3 }
+    let .Ok(tree) = graphql.parse_with("{ f }", opts) else { assert false
+        return }
+    assert tree.original(tree.root).is_none()
+    let .Err(err) = graphql.parse_with("{ f g }", opts) else { assert false
+        return }
+    assert err.kind == graphql.ErrorKind.Limit
+    assert graphql.parse_value("$$x").is_ok()
+    assert graphql.parse_const_value("$$x").is_err()
+}

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Compile the public examples outside the library namespace.
+set -eu
+cd "$(dirname "$0")/.."
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+mkdir "$dir/graphql" "$dir/client"
+cp ./*.blood "$dir/graphql/"
+echo 'Workspace { members: ["client", "graphql"] }' > "$dir/workspace.blood"
+echo 'Package { name: "client", deps: [Dep { name: "graphql", caps: [] }] }' > "$dir/client/package.blood"
+for name in query schema traversal diagnostics options; do
+    cp "examples/$name.blood" "$dir/client/${name}_tests.blood"
+done
+cd "$dir"
+blood test -k 'consumer ' >results.log || { cat results.log; exit 1; }
+cat results.log
+grep -q 'passed=5 ' results.log

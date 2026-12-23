@@ -64,7 +64,7 @@ are both unmeasured. Build PGO counts do not establish Blood source coverage.
 
 Run `node tests/upstream/generate.mjs .blood/reference` to refresh native cases
 after reviewing the inventory. Run `node tests/upstream/differential.mjs .blood/reference 1701`
-to compare 160 seeded inputs in a disposable package. Use the same seed to
+to compare 256 seeded inputs in a disposable package. Use the same seed to
 replay differences recorded in build/differential.json. Append --inject to
 exercise the failure path with one deliberately incorrect reference tree.
 
@@ -94,3 +94,23 @@ in `nested_sdl_tree` from 10 to 11 and run `blood test -k 'object definition'`.
 Only the tree case should fail. Restore it, then change the expected truncated
 field offset in the rejection case from 11 to 10. Only the rejection should
 fail. Restore both and rerun the checker.
+
+## Runtime replay
+
+The matrix includes paired variable and constant inputs and extra nested
+queries. On failure, preserve build/differential.json before another run.
+Match the recorded Blood and Node versions, parser revision, generator SHA-256
+and pinned reference revision. Run the differential command above with the
+recorded seed, adding --inject only when injected is true. Compare inputs
+by id, op and args. Parser defaults include locations. Injecting swaps the
+first expected document root for a field, so the comparison must fail.
+
+The native grammar test derives every mode and mutation from the same
+seed. Replay with blood test -k 'fuzz parser grammar' --seed 71, replacing
+71 with the failing seed. It compares default and span-free results.
+
+Run blood test -k runtime --timeout 60 in debug and again with --release.
+The 60-second per-test budget covers the boundary triplets and 64 cycles
+of parsing and discarding a 128-definition schema and its malformed variant.
+For full memory and undefined-behavior checks run blood test --asan and
+blood test --ubsan separately with BLOOD_TEST_TIMEOUT_MS=60000.

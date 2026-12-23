@@ -8,6 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -56,6 +57,10 @@ for (let i = 0; i < 20; i++) {
     add("parse", sample);
   }
   add("parseValue", val);
+  add("parseConstValue", "{ nested: [" + val + "] }");
+  add("parseConstValue", "[{ nested: $x }]");
+  add("parseValue", "[{ nested: $x }]");
+  add("parse", "query Q { " + name + "(arg: [" + val + "]) { child } }");
   add("parseType", pick(["ID!!", "[ID!]!", "[T", "String"]));
 }
 for (const input of [
@@ -92,7 +97,7 @@ try {
     const path = join(dir, "tests/parse_tests.blood");
     writeFileSync(
       path,
-      readFileSync(path, "utf8").replace("Kind.Document", "Kind.Incorrect"),
+      readFileSync(path, "utf8").replace("Kind.Document", "Kind.Field"),
     );
   }
   const run = spawnSync("blood", ["test", "-k", "diff_"], {
@@ -112,6 +117,10 @@ try {
       JSON.stringify(
         {
           seed,
+          injected: process.argv.includes("--inject"),
+          options: { locations: true },
+          generator: createHash("sha256").update(readFileSync(import.meta.filename)).digest("hex"),
+          parserRevision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
           blood,
           revision,
           node: process.version,

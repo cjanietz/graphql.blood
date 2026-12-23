@@ -35,3 +35,53 @@ test "fuzz parser" (seed: u64) {
     for j in 0..depth { nested = "[${nested}]" }
     assert parse_const_value(nested).is_ok() == (depth <= 64)
 }
+
+fn fuzz_mode(mode: u64, text: str, opts: Options) -> Result<Tree, Diagnostic> {
+    if mode == 0 { return parse_with(text, opts) }
+    if mode == 1 { return parse_value_with(text, opts, false) }
+    if mode == 2 { return parse_value_with(text, opts, true) }
+    if mode == 3 { return parse_type_with(text, opts) }
+    parse_schema_coordinate_with(text, opts)
+}
+
+test "fuzz parser grammar" (seed: u64) {
+    let literal = ["null", "\"😀é\"", "-1.2e+9", "ENUM"][seed % 4].clone()
+    let typ = "ID"
+    for i in 0..(seed % 8) {
+        if (seed % 2 + i) % 2 == 0 { literal = "[${literal}]" }
+        else { literal = "{key: ${literal}}" }
+        typ = "[${typ}]!"
+    }
+    let field = "f${seed}"
+    let coord = ["T.${field}", "@${field}(a:)", "T.${field}(arg:)"][seed % 3].clone()
+    let inputs = ["{ ${field}(x: ${literal}) }", "[$$x, ${literal}]", literal, typ, coord]
+    for mode in 0..inputs.len() {
+        let input = inputs[mode].clone()
+        let label = ["document", "value", "constant", "type", "coordinate"][mode].clone()
+        if fuzz_mode(mode, input, Options {}).is_err() {
+            std.test.fail_msg("invalid generator seed=${seed} mode=${label} defaults input=${input}")
+        }
+        let cut = input.floor_char_boundary((seed % input.len() * 17 + mode) % input.len())
+        assert input.is_char_boundary(cut)
+        let prefix = input[..cut].clone()
+        for sample in [input.clone(), "${prefix}?${input[cut..]}", prefix] {
+            let full = fuzz_mode(mode, sample, Options {})
+            let bare = fuzz_mode(mode, sample, Options { locations: false })
+            let matches = false
+            if full is .Ok(a) {
+                if bare is .Ok(b) {
+                    matches = a.token_count == b.token_count && matching_locations(a.root, b.root)
+                }
+            }
+            if full is .Err(a) {
+                if bare is .Err(b) {
+                    matches = a.kind == b.kind && a.position == b.position && a.message == b.message &&
+                        a.position.offset <= sample.len() && sample.is_char_boundary(a.position.offset)
+                }
+            }
+            if !matches {
+                std.test.fail_msg("seed=${seed} mode=${label} locations=true/false input=${sample}")
+            }
+        }
+    }
+}

@@ -47,3 +47,49 @@ test "large numeric lexemes and adjacent unicode" {
     assert parse_value("\"\\u{1F600}\"").is_ok()
     assert parse_value("\"\\uDBFF\\uDFFF\"").is_ok()
 }
+
+fn boundary_triplet(inputs: Vec<str>, opts: Options) {
+    for i in 0..inputs.len() {
+        let text = inputs[i].clone()
+        let result = parse_with(text, opts)
+        if i < 2 { assert result.is_ok() }
+        else {
+            let .Err(err) = result else { assert false
+                return }
+            assert err.kind == .Limit
+            assert err.position.offset <= text.len() && text.is_char_boundary(err.position.offset)
+            let .Err(again) = parse_with(text, opts) else { assert false
+                return }
+            assert err.kind == again.kind && err.position == again.position && err.message == again.message
+        }
+    }
+}
+
+test "runtime boundary triplets" {
+    boundary_triplet(["{a}", "{ab}", "{abc}"], Options { max_bytes: 4 })
+    boundary_triplet(["{a}", "{a b}", "{a b c}"], Options { max_tokens: 4 })
+    boundary_triplet(["#a\n{x}", "#a\n#b\n{x}", "#a\n#b\n#c\n{x}"], Options { max_comments: 2 })
+    boundary_triplet(["{f(x:[1])}", "{f(x:[{a:1}])}", "{f(x:[{a:[1]}])}"], Options { max_depth: 3 })
+    let name = "f"
+    let number = "1"
+    let escaped = ""
+    for i in 0..512 {
+        name.push("abc")
+        number.push("9")
+        escaped.push("\\u0041")
+    }
+    let doc = "{ ${name}(x: ${number}e+99999, y: \"${escaped}\") }"
+    boundary_triplet([doc.clone(), "${doc} ", "${doc}  "], Options { max_bytes: doc.len() + 1 })
+    boundary_triplet(["{f}#a", "{f}#ab", "{f}#aé"], Options { max_bytes: 6 })
+}
+
+test "runtime repeated disposal" {
+    let source = ""
+    for i in 0..128 { source.push("type T${i} { f: [String!]! }\n") }
+    let broken = "${source}type End { name:"
+    for i in 0..64 {
+        let opts = Options { locations: i % 2 == 0 }
+        assert parse_with(source, opts).is_ok()
+        assert parse_with(broken, opts).is_err()
+    }
+}

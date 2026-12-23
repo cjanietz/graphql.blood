@@ -176,12 +176,20 @@ test "constant SDL and directive locations" {
     assert n.children[3].value == "OBJECT"
 }
 
+fn matching_locations(a: Node, b: Node) -> bool {
+    if a.kind != b.kind || a.role != b.role || a.value != b.value ||
+        a.block != b.block || a.repeatable != b.repeatable ||
+        a.span.is_none() || b.span.is_some() || a.children.len() != b.children.len() {
+        return false
+    }
+    for i in 0..a.children.len() {
+        if !matching_locations(a.children[i], b.children[i]) { return false }
+    }
+    true
+}
+
 fn compare_locations(a: Node, b: Node) {
-    assert a.kind == b.kind && a.role == b.role
-    assert a.value == b.value && a.block == b.block && a.repeatable == b.repeatable
-    assert a.span.is_some() && b.span.is_none()
-    assert a.children.len() == b.children.len()
-    for i in 0..a.children.len() { compare_locations(a.children[i], b.children[i]) }
+    assert matching_locations(a, b)
 }
 
 fn nested_sdl_tree() {

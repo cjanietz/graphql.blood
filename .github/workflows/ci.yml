@@ -28,6 +28,7 @@ jobs:
       - run: blood -V
       - run: blood check
       - run: blood lint
+      - run: sh tests/consumer.sh
       - run: python3 -B tests/upstream/test_check.py
       - run: python3 -B tests/upstream/check.py
       - run: python3 -B tests/upstream/check.py --release
@@ -60,3 +61,16 @@ jobs:
           name: differential-failures
           path: build/differential.json
           if-no-files-found: ignore
+      - name: Record benchmark timings
+        if: github.event_name == 'schedule'
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p build
+          python3 tests/bench.py | tee build/benchmarks.log
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'schedule'
+        with:
+          name: parser-benchmarks
+          path: build/benchmarks.log
+          if-no-files-found: error

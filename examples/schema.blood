@@ -1,0 +1,10 @@
+namespace client
+
+test "consumer schema" {
+    let .Ok(tree) = graphql.parse("type User { id: ID! } extend type User { name: String }") else { assert false
+        return }
+    assert tree.root.children[0].kind == graphql.Kind.ObjectTypeDefinition
+    assert tree.root.children[1].kind == graphql.Kind.ObjectTypeExtension
+    assert graphql.parse_schema_coordinate("User.name").is_ok()
+    assert graphql.parse_type("[User!]!").is_ok()
+}

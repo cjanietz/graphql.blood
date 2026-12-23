@@ -1,0 +1,8 @@
+namespace client
+
+test "consumer query" {
+    let .Ok(tree) = graphql.parse("{ viewer { name } }") else { assert false
+        return }
+    assert tree.root.kind == graphql.Kind.Document
+    assert tree.root.children[0].kind == graphql.Kind.OperationDefinition
+}
