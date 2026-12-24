@@ -8,7 +8,14 @@ execute operations or enable experimental fragment arguments.
 
 ## Install from GitHub
 
-Clone the library into a directory named `graphql` beside your client package.
+From your client package, add the Git dependency and lock it.
+
+```sh
+blood pkg add github:cjanietz/graphql.blood --name=graphql --branch=main
+blood pkg lock
+```
+
+For a local workspace, clone the library beside your client package.
 
 ```sh
 git clone https://github.com/cjanietz/graphql.blood.git graphql
@@ -24,16 +31,17 @@ For your own workspace, put this checkout in a directory named `graphql`
 beside your `client` package. At their common parent, set workspace.blood to
 `Workspace { members: ["client", "graphql"] }`. In client/package.blood use
 `Package { name: "client", deps: [Dep { name: "graphql", caps: [] }] }`.
+The `.blood.example` suffix keeps client code outside the library namespace.
 Copy any example into client as a file ending in `_tests.blood` and run
 `blood test -k 'consumer '` from the workspace root.
 
 ## Examples
 
-- [Read an operation](examples/query.blood)
-- [Parse a schema, a coordinate and a type](examples/schema.blood)
-- [Traverse fields and recover original spelling](examples/traversal.blood)
-- [Locate a syntax error](examples/diagnostics.blood)
-- [Limit tokens and disable spans](examples/options.blood)
+- [Read an operation](examples/query.blood.example)
+- [Parse a schema, a coordinate and a type](examples/schema.blood.example)
+- [Traverse fields and recover original spelling](examples/traversal.blood.example)
+- [Locate a syntax error](examples/diagnostics.blood.example)
+- [Limit tokens and disable spans](examples/options.blood.example)
 
 These use the public graphql namespace. Helpers such as compare_locations
 in the library tests are internal. See the [API and limits](docs/api.md),
