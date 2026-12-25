@@ -1,0 +1,193 @@
+namespace graphql.print
+
+// Consume adjacent role groups in grammar order. Each production must
+// account for every child, including any optional or repeated groups.
+priv fn Writer.description(mut w: Writer, n: graphql.Node, mut i: u64) fails { Failed } {
+    if !has(n, i, .Description) { return }
+    check_syntax(n.children[i].kind == .StringValue)?
+    w.write_value(n.children[i], true)?
+    w.put(" ")?
+    i += 1
+}
+
+priv fn Writer.arguments(mut w: Writer, n: graphql.Node, mut i: u64, constant: bool) fails { Failed } {
+    if !has(n, i, .Arguments) { return }
+    let first = i
+    while has(n, i, .Arguments) {
+        w.put(if i == first { "(" } else { ", " })?
+        w.pair(n.children[i], .Argument, constant)?
+        i += 1
+    }
+    w.span = n.span
+    w.put(")")?
+}
+
+priv fn Writer.directives(mut w: Writer, n: graphql.Node, mut i: u64, constant: bool) fails { Failed } {
+    while has(n, i, .Directives) {
+        let d: view graphql.Node = n.children[i]
+        w.branch(d, .Directive)?
+        w.put(" @")?
+        w.name(required(d, 0, .Name)?)?
+        let j = 1u64
+        w.arguments(d, mut j, constant)?
+        check_syntax(j == d.children.len())?
+        i += 1
+    }
+}
+
+priv fn Writer.declaration(mut w: Writer, n: graphql.Node) fails { Failed } {
+    w.branch(n, .VariableDefinition)?
+    let i = 0u64
+    w.description(n, mut i)?
+    w.variable(required(n, i, .Variable)?)?
+    w.put(": ")?
+    w.write_type(required(n, i + 1, .Type)?)?
+    i += 2
+    if has(n, i, .DefaultValue) {
+        w.put(" = ")?
+        w.write_value(n.children[i], true)?
+        i += 1
+    }
+    w.directives(n, mut i, true)?
+    check_syntax(i == n.children.len())?
+}
+
+priv fn Writer.header(mut w: Writer, n: graphql.Node, mut i: u64) fails { Failed } {
+    w.span = n.span
+    check_syntax(n.kind == .OperationDefinition && !n.block && !n.repeatable)?
+    check_syntax(n.value == "query" || n.value == "mutation" || n.value == "subscription")?
+    w.put(n.value)?
+    let named = has(n, i, .Name)
+    if named {
+        w.put(" ")?
+        w.name(n.children[i])?
+        i += 1
+    }
+    if has(n, i, .VariableDefinitions) {
+        if !named { w.put(" ")? }
+        let first = i
+        while has(n, i, .VariableDefinitions) {
+            w.put(if i == first { "(" } else { ", " })?
+            w.declaration(n.children[i])?
+            i += 1
+        }
+        w.span = n.span
+        w.put(")")?
+    }
+}
+
+priv fn Writer.field(mut w: Writer, n: graphql.Node) fails { Failed } {
+    w.branch(n, .Field)?
+    let i = 0u64
+    if has(n, i, .Alias) {
+        w.name(n.children[i])?
+        w.put(": ")?
+        i += 1
+    }
+    w.name(required(n, i, .Name)?)?
+    i += 1
+    w.arguments(n, mut i, false)?
+    w.directives(n, mut i, false)?
+    if has(n, i, .SelectionSet) {
+        w.put(" ")?
+        w.selection_set(n.children[i])?
+        i += 1
+    }
+    check_syntax(i == n.children.len())?
+}
+
+priv fn Writer.fragment_name(mut w: Writer, n: graphql.Node, mut i: u64) fails { Failed } {
+    let name = required(n, i, .Name)?
+    check_syntax(name.value != "on")?
+    w.name(name)?
+    i += 1
+}
+
+priv fn Writer.condition(mut w: Writer, n: graphql.Node, mut i: u64) fails { Failed } {
+    let t = required(n, i, .TypeCondition)?
+    check_syntax(t.kind == .NamedType)?
+    w.put(" on ")?
+    w.write_type(t)?
+    i += 1
+}
+
+priv fn Writer.spread(mut w: Writer, n: graphql.Node) fails { Failed } {
+    let i = 0u64
+    w.put("...")?
+    if n.kind == .FragmentSpread {
+        w.branch(n, .FragmentSpread)?
+        w.fragment_name(n, mut i)?
+    } else {
+        w.branch(n, .InlineFragment)?
+        if has(n, i, .TypeCondition) { w.condition(n, mut i)? }
+    }
+    w.directives(n, mut i, false)?
+    if n.kind == .InlineFragment {
+        w.put(" ")?
+        w.selection_set(required(n, i, .SelectionSet)?)?
+        i += 1
+    }
+    check_syntax(i == n.children.len())?
+}
+
+priv fn Writer.selection_set(mut w: Writer, n: graphql.Node) fails { Failed } {
+    w.branch(n, .SelectionSet)?
+    w.enter()?
+    w.put("{")?
+    for i in 0..n.children.len() {
+        let selection = required(n, i, .Selections)?
+        w.span = selection.span
+        w.put(" ")?
+        if selection.kind == .Field { w.field(selection)? }
+        else { w.spread(selection)? }
+    }
+    w.span = n.span
+    w.put(if n.children.is_empty() { "}" } else { " }" })?
+    w.depth -= 1
+}
+
+fn Writer.definition(mut w: Writer, n: graphql.Node) fails { Failed } {
+    w.span = n.span
+    let i = 0u64
+    let shorthand = n.kind == .OperationDefinition && n.value == "query" && has(n, 0, .SelectionSet)
+    if shorthand {
+        check_syntax(!n.block && !n.repeatable)?
+    } else {
+        w.description(n, mut i)?
+        if n.kind == .FragmentDefinition {
+            w.branch(n, .FragmentDefinition)?
+            w.put("fragment ")?
+            w.fragment_name(n, mut i)?
+            w.condition(n, mut i)?
+        } else { w.header(n, mut i)? }
+        w.directives(n, mut i, false)?
+        w.put(" ")?
+    }
+    check_syntax(n.children.len() == i + 1)?
+    w.selection_set(required(n, i, .SelectionSet)?)?
+}
+
+priv fn sdl_definition(k: graphql.Kind) -> bool {
+    k == .SchemaDefinition || k == .SchemaExtension ||
+    k == .ScalarTypeDefinition || k == .ScalarTypeExtension ||
+    k == .ObjectTypeDefinition || k == .ObjectTypeExtension ||
+    k == .InterfaceTypeDefinition || k == .InterfaceTypeExtension ||
+    k == .UnionTypeDefinition || k == .UnionTypeExtension ||
+    k == .EnumTypeDefinition || k == .EnumTypeExtension ||
+    k == .InputObjectTypeDefinition || k == .InputObjectTypeExtension ||
+    k == .DirectiveDefinition || k == .DirectiveExtension
+}
+
+// Validate every detached executable before the graph walk. Reuse the
+// grammar with output disabled and only the hard nesting ceiling in force.
+// The caller's byte and depth allowances apply to selected output.
+priv fn validate_document(root: graphql.Node) fails { Failed } {
+    let w = Writer { options: Options {}, checking: true }
+    w.branch(root, .Document)?
+    check_syntax(root.role == .Root)?
+    for def in root.children {
+        check_syntax(def.role == .Definitions)?
+        if sdl_definition(def.kind) { continue }
+        w.definition(def)?
+    }
+}

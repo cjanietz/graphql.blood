@@ -64,3 +64,24 @@ indexing reports `DUPLICATE_FRAGMENT`. The primary location is `Card` in
 `b.graphql`, bytes `[9, 13)`, line 1, column 10. The first related location
 is the same range in `a.graphql`. Both excerpts are `Card`. Reversing the
 inputs preserves the two locations and their order.
+
+## Printer reports
+
+Printing returns either complete text or `Err(DocumentReport)`. Check the
+code on each retained issue. A byte or depth failure while printing an
+indexed definition carries its source location. Bare values, type references
+and detached documents use a synthetic origin, even if they have spans
+copied from another tree. A failure to select an operation has no source
+location. A zero issue budget still records failure and truncation.
+
+| Code | Meaning |
+| --- | --- |
+| `PRINT_INVALID_SYNTAX` | A token, node or child is invalid in this position |
+| `PRINT_OPERATION_NOT_FOUND` | No operation matched the name, or the document has no operation |
+| `PRINT_AMBIGUOUS_OPERATION` | A sole-operation request matched multiple operations |
+| `PRINT_BYTE_LIMIT` | The next append would exceed the UTF-8 output allowance |
+| `PRINT_DEPTH_LIMIT` | A nested construct would exceed the depth allowance |
+
+Graph failures retain their [document codes](#document-reports), including
+`SPREAD_LIMIT`. Use the original index or tree to retry with different
+limits. No failure publishes a partial document.

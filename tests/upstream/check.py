@@ -13,6 +13,61 @@ COORDINATES = ('type', 'member', 'argument', 'directive', 'directive argument')
 FAMILIES = {f'{name} {form}' for name in SDL_TYPES for form in ('definition', 'extension')}
 FAMILIES.update(f'{name} coordinate' for name in COORDINATES)
 
+# Project-owned wire contracts stay independent of the pinned parser corpus.
+PRINTER_CASES = {
+    'version and options',
+    'inclusive limits',
+    'failure codes and origins',
+    'scalar tokens',
+    'rejects invalid tokens',
+    'quoted scalars',
+    'control ranges and escape budget',
+    'decoded block strings',
+    'ordered values and constants',
+    'malformed value roles',
+    'compact types',
+    'malformed type wrappers',
+    'type nesting ceiling',
+    'structural comparison controls',
+    'operation headers',
+    'described declarations and defaults',
+    'recursive constant positions',
+    'ordered field syntax',
+    'combined depth',
+    'operation comparison controls',
+    'fragment forms',
+    'equivalent string positions',
+    'malformed selections',
+    'malformed definitions and spreads',
+    'Profile bytes across syntax inputs',
+    'Profile identity controls',
+    'spread resolution without spans',
+    'graph parity for duplicates and cycles',
+    'exact operation selection',
+    'sole and anonymous selection',
+    'checks all definitions before selection',
+    'first use across files and constructed graph',
+    'first use identity controls',
+    'current alias overrides stale spans',
+    'external bindings stay separate',
+    'independent spread budgets and retry',
+    'definition separators and later failures',
+    'suppressed failures still fail',
+    'thousand fragment chain',
+    'thousand fragment reprint',
+    'repeated diamonds',
+    'long escaped literal',
+    'constructed depth ceiling',
+}
+
+
+def printer_evidence(passed):
+    required = {f'graphql.print.printer {case}' for case in PRINTER_CASES}
+    prefix = 'graphql.print.printer '
+    actual = {name for name in passed if name.startswith(prefix)}
+    return ([f'printer: missing or failed {name[len(prefix):]}' for name in sorted(required - actual)] +
+            [f'printer: unlisted {name[len(prefix):]}' for name in sorted(actual - required)])
+
 
 def schema_evidence(passed):
     # Local test names encode the family and assertion type independently of upstream IDs.
@@ -60,7 +115,7 @@ def main():
         stdout=subprocess.PIPE)
     report = json.loads(run.stdout)
     passed = evidence(report)
-    missing = schema_evidence(passed)
+    missing = schema_evidence(passed) + printer_evidence(passed)
     if missing:
         sys.exit('\n'.join(missing))
     if run.returncode or not report['ok'] or report['skipped'] or len(passed) != report['passed']:
@@ -75,6 +130,7 @@ def main():
         sys.exit('\n'.join(errors))
     excluded = sum(row['status']=='excluded' for row in rows)
     print(f'SDL families: {len(FAMILIES)}/21 with tree and rejection evidence')
+    print(f'Printer cases: {len(PRINTER_CASES)}/{len(PRINTER_CASES)} passing')
     print(coverage(len(cases), excluded, len(grammar)))
 
 

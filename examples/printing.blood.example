@@ -1,0 +1,44 @@
+namespace client
+
+// The returned bytes outlive the source collection and the index.
+priv fn from_files(opts: graphql.print.Options) -> Result<str, graphql.DocumentReport> {
+    let files: Vec<graphql.SourceInput> = [
+        graphql.SourceInput { name: "query.graphql", text: "query Q{...Card}" },
+        graphql.SourceInput { name: "card.graphql", text: "fragment Card on Query{ id }" }
+    ]
+    match move graphql.load_sources(files, graphql.Options {}, 1) {
+        .Ok(sources) => match move graphql.index_documents(move sources, 1, 1) {
+            .Ok(index) => graphql.print.operation(.Indexed(index), .Named("Q"), opts),
+            .Err(report) => .Err(move report)
+        },
+        .Err(report) => .Err(move report)
+    }
+}
+
+test "consumer printing" {
+    let opts = graphql.print.Options { max_bytes: 4096, max_spreads: 100 }
+    assert graphql.print.format_version() == 1
+    let list = graphql.Node { kind: .ListValue, children: [
+        graphql.Node { kind: .FloatValue, role: .Values, value: "1.00e+3" },
+        graphql.Node { kind: .StringValue, role: .Values, value: "a\nb" }
+    ] }
+    assert graphql.print.value(list, opts) is .Ok("[1.00e+3, \"a\\nb\"]")
+
+    let .Ok(t) = graphql.parse_type("[[User!] ]!") else { assert false
+        return }
+    assert graphql.print.type_ref(t.root, opts) is .Ok("[[User!]]!")
+    let .Err(report) = graphql.print.type_ref(t.root, graphql.print.Options { max_bytes: 9 }) else {
+        assert false
+        return
+    }
+    assert report.failed() && report.issues()[0].code == "PRINT_BYTE_LIMIT"
+    assert report.issues()[0].primary == graphql.Origin.Synthetic
+
+    let .Ok(text) = from_files(opts) else { assert false
+        return }
+    assert text == "query Q { ...Card } fragment Card on Query { id }"
+    let .Ok(doc) = graphql.parse_with("fragment Card on Query{id} query Q{...Card}",
+                                      graphql.Options { locations: false }) else { assert false
+        return }
+    assert graphql.print.operation(.Detached(doc.root), .Sole, opts) is .Ok(other) && other == text
+}

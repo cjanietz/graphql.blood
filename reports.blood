@@ -147,3 +147,19 @@ priv fn sorted_report(move log: IssueLog, related: |Cycle| -> Vec<Origin>) -> Do
     }
     report
 }
+
+/// Bind an output failure to the document owning the current definition.
+fn print_failure(move code: str, move message: str, limit: u64,
+                 at: Option<LocatedNode>, span: Option<Span>) -> DocumentReport {
+    let log = IssueLog { limit }
+    let origin = Origin.Synthetic
+    if at is .Some(loc) && loc.owner is .Some(doc) && span is .Some(range) {
+        origin = .Source { name: doc.name().to_owned(), span: range }
+    }
+    record_issue(mut log, DocumentIssue { code: move code, message: move message, primary: move origin })
+    let report = finish_report(move log)
+    if !report.issues().is_empty() && at is .Some(loc) && loc.owner is .Some(doc) && span.is_some() {
+        report.texts.insert(doc.name().to_owned(), doc.tree().source.clone())
+    }
+    move report
+}

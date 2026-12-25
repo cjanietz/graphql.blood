@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
+import { comparePrinter } from "./print-differential.mjs";
 const seed = Number(process.argv[3] ?? 1701);
 const dir = mkdtempSync(join(tmpdir(), "graphql-diff-"));
 const ref = resolve(process.argv[2]);
@@ -104,27 +105,33 @@ try {
     cwd: dir,
     encoding: "utf8",
     maxBuffer: 10e6,
+    env: { ...process.env, BLOOD_NO_VERDICT_CACHE: "1" },
   });
-  const output = run.stdout + run.stderr;
+  const injectPrinter = process.argv.includes("--inject-printer");
+  const printer = await comparePrinter(dir, ref, injectPrinter);
+  const output = run.stdout + run.stderr + printer.output;
   console.log(output);
-  if (run.status !== 0 || !output.includes("passed=" + cases.length + " ")) {
+  const badParser = run.status !== 0 || !run.stdout.includes("passed=" + cases.length + " ");
+  if (badParser || printer.failures.length) {
     mkdirSync("build", { recursive: true });
-    const failures = cases.filter((c) =>
-      output.includes("graphql." + c.id + " "),
-    );
+    const failures = cases.filter((c) => output.includes("graphql." + c.id + " "));
+    if (badParser && !failures.length) failures.push(...cases);
+    failures.push(...printer.failures);
     writeFileSync(
       "build/differential.json",
       JSON.stringify(
         {
           seed,
           injected: process.argv.includes("--inject"),
+          injectPrinter,
           options: { locations: true },
           generator: createHash("sha256").update(readFileSync(import.meta.filename)).digest("hex"),
+          printerGenerator: createHash("sha256").update(readFileSync("tests/upstream/print-differential.mjs")).digest("hex"),
           parserRevision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
           blood,
           revision,
           node: process.version,
-          inputs: failures.length ? failures : cases,
+          inputs: failures,
           output,
         },
         null,

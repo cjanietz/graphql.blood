@@ -1,0 +1,57 @@
+namespace graphql.print
+
+/// Identifies the exact UTF-8 spelling, independent of the package version.
+pub fn format_version() -> u64 { 1 }
+
+@derive(Copy)
+pub struct Options {
+    pub max_bytes: u64 = 18446744073709551615
+    pub max_depth: u64 = 64
+    pub max_spreads: u64 = 18446744073709551615
+    pub max_issues: u64 = 1
+}
+
+@derive(Copy, Eq)
+priv enum Reason { Bytes, Depth, Syntax, Missing, Ambiguous }
+
+@derive(Copy)
+priv struct Failed { reason: Reason }
+
+// Each call owns its buffer. Only a successful call moves it out.
+struct Writer {
+    options: Options
+    checking: bool = false
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    depth: u64 = 0
+    span: Option<graphql.Span> = .None
+}
+
+fn Writer.put(mut w: Writer, s: str) fails { Failed } {
+    if w.checking { return }
+    if s.len() > w.options.max_bytes - w.bytes.len() { fail Failed { reason: .Bytes } }
+    w.bytes.push_str(s)
+}
+
+fn Writer.enter(mut w: Writer) fails { Failed } {
+    if w.depth >= std.num.min(w.options.max_depth, 64) { fail Failed { reason: .Depth } }
+    w.depth += 1
+}
+
+priv fn failure(reason: Reason, limit: u64, at: Option<graphql.LocatedNode>,
+                span: Option<graphql.Span>) -> graphql.DocumentReport {
+    let (code, message) = match reason {
+        .Bytes => ("PRINT_BYTE_LIMIT", "Printed byte limit exceeded"),
+        .Depth => ("PRINT_DEPTH_LIMIT", "Print nesting limit exceeded"),
+        .Syntax => ("PRINT_INVALID_SYNTAX", "Invalid syntax for this position"),
+        .Missing => ("PRINT_OPERATION_NOT_FOUND", "No matching operation"),
+        .Ambiguous => ("PRINT_AMBIGUOUS_OPERATION", "Expected a single operation")
+    }
+    graphql.print_failure(move code, move message, limit, at, span)
+}
+
+// Each append supplied a UTF-8 string. Transfer the buffer without copying.
+priv fn finish(move bytes: std.bytes.Bytes) -> str fails { Failed } {
+    try {
+        std.bytes.Bytes.into_str(move bytes)?
+    } catch { std.Malformed { .. } => { fail Failed { reason: .Syntax } } }
+}

@@ -1,0 +1,240 @@
+namespace graphql.print
+
+priv fn invalid(result: Result<str, graphql.DocumentReport>, code: str) needs { std.test.Asserts } {
+    let .Err(report) = result else { assert false
+        return }
+    assert report.failed() && !report.truncated() && report.issues().len() == 1
+    assert report.issues()[0].code == code
+    assert report.issues()[0].primary == graphql.Origin.Synthetic
+    assert report.excerpt(0).is_none()
+}
+
+priv fn variable_node(name: str) -> graphql.Node {
+    graphql.Node { kind: .Variable, children: [graphql.Node { kind: .Name, role: .Name, value: name.clone() }] }
+}
+
+test "printer scalar tokens" {
+    let hundred = "1234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890"
+    assert hundred.len() == 100
+    for s in ["-0", "0", "100000000000000000001", move hundred, "1.00e+3", "-2E-09", "0.00", "1e0", "true", "false", "null", "_E8", "on", "$$state"] {
+        let .Ok(t) = graphql.parse_value(s) else { assert false
+            continue }
+        let before = snapshot_of(t.root)
+        let .Ok(text) = value(t.root, Options {}) else { assert false
+            continue }
+        assert text == s
+        assert snapshot_of(t.root) == before
+        value_round_trip(t.root, text)
+    }
+    assert value(variable_node("_x1"), Options {}) is .Ok("$$_x1")
+}
+
+test "printer rejects invalid tokens" {
+    for s in ["", "+1", "-", "01", "-01", " 1", "1 ", "1,", "1#", "1 #two", "1 2", "1.0", "1e5", "1)", "1_2", "1a"] {
+        invalid(value(graphql.Node { kind: .IntValue, value: s.clone() }, Options {}), "PRINT_INVALID_SYNTAX")
+    }
+    for s in ["1", "01.2", ".1", "1.", "1e", "-3E-", "1.0 #comment", "2e0 3", "NaN", "1.0.0"] {
+        invalid(value(graphql.Node { kind: .FloatValue, value: s.clone() }, Options {}), "PRINT_INVALID_SYNTAX")
+    }
+    for s in ["null", "true", "false", "X Y", "A#", "1Z", "😀"] {
+        invalid(value(graphql.Node { kind: .EnumValue, value: s.clone() }, Options {}), "PRINT_INVALID_SYNTAX")
+    }
+    for s in ["", "x) { extra }", "$$x", "4", "x\n", "a,b", "abcé"] {
+        invalid(value(variable_node(s), Options {}), "PRINT_INVALID_SYNTAX")
+    }
+    invalid(value(graphql.Node { kind: .BooleanValue, value: "TRUE" }, Options {}), "PRINT_INVALID_SYNTAX")
+    invalid(value(graphql.Node { kind: .NullValue, value: "null" }, Options {}), "PRINT_INVALID_SYNTAX")
+    invalid(value(graphql.Node { kind: .Variable }, Options {}), "PRINT_INVALID_SYNTAX")
+    invalid(value(graphql.Node { kind: .Field }, Options {}), "PRINT_INVALID_SYNTAX")
+}
+
+priv fn quoted_case(decoded: str, expected: str) needs { std.test.Asserts } {
+    let n = graphql.Node { kind: .StringValue, value: decoded.clone() }
+    let before = snapshot_of(n)
+    let .Ok(text) = value(n, Options {}) else { assert false
+        return }
+    assert text == expected && snapshot_of(n) == before
+    let .Ok(tree) = graphql.parse_const_value(text) else { assert false
+        return }
+    assert !tree.root.block && same_syntax(n, tree.root)
+    assert value(tree.root, Options {}) is .Ok(again) && again == text
+}
+
+test "printer quoted scalars" {
+    quoted_case("", "\"\"")
+    quoted_case("\"\\/$$😀\t\r\x00\x0b${std.text.from_scalar(159)}", "\"\\\"\\\\/$$😀\\t\\r\\u0000\\u000B\\u009F\"")
+    quoted_case("\x08\t\n\x0c\r", "\"\\b\\t\\n\\f\\r\"")
+    quoted_case("\"\"\"", "\"\\\"\\\"\\\"\"")
+    quoted_case("é", "\"é\"")
+    quoted_case("é", "\"é\"")
+    assert "é" != "é"
+    quoted_case("${std.text.from_scalar(160)}¢好😀", "\" ¢好😀\"")
+}
+
+test "printer control ranges and escape budget" {
+    let controls = ""
+    for i in 0..32 { controls.push(std.text.from_scalar(i.to_u32())) }
+    for i in 127..160 { controls.push(std.text.from_scalar(i.to_u32())) }
+    let expected = "\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000B\\f\\r\\u000E\\u000F"
+    expected.push("\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001A\\u001B\\u001C\\u001D\\u001E\\u001F")
+    expected.push("\\u007F\\u0080\\u0081\\u0082\\u0083\\u0084\\u0085\\u0086\\u0087\\u0088\\u0089\\u008A\\u008B\\u008C\\u008D\\u008E\\u008F")
+    expected.push("\\u0090\\u0091\\u0092\\u0093\\u0094\\u0095\\u0096\\u0097\\u0098\\u0099\\u009A\\u009B\\u009C\\u009D\\u009E\\u009F\"")
+    quoted_case(controls, expected)
+    let n = graphql.Node { kind: .StringValue, value: "\x00" }
+    invalid(value(n, Options { max_bytes: 7 }), "PRINT_BYTE_LIMIT")
+    assert value(n, Options { max_bytes: 8 }) is .Ok("\"\\u0000\"")
+    let multibyte = graphql.Node { kind: .StringValue, value: "😀\n" }
+    assert value(multibyte, Options { max_bytes: 8 }) is .Ok("\"😀\\n\"")
+    invalid(value(multibyte, Options { max_bytes: 7 }), "PRINT_BYTE_LIMIT")
+    assert value(multibyte, Options { max_bytes: 8 }) is .Ok("\"😀\\n\"")
+}
+
+test "printer decoded block strings" {
+    let .Ok(tree) = graphql.parse_value("\"\"\"\r\n  one\r\n    two\r\n\"\"\"") else { assert false
+        return }
+    assert tree.root.block && tree.root.value == "one\n  two"
+    assert value(tree.root, Options {}) is .Ok("\"one\\n  two\"")
+    quoted_case("one\n  two", "\"one\\n  two\"")
+    let raw = graphql.Node { kind: .StringValue, value: "\r\n  one\r\n", block: true }
+    assert value(raw, Options {}) is .Ok("\"\\r\\n  one\\r\\n\"")
+    quoted_case(raw.value, "\"\\r\\n  one\\r\\n\"")
+}
+
+priv fn value_round_trip(n: graphql.Node, text: str) needs { std.test.Asserts } {
+    let .Ok(reparsed) = graphql.parse_value(text) else { assert false
+        return }
+    assert same_syntax(n, reparsed.root)
+    assert value(reparsed.root, Options {}) is .Ok(again) && again == text
+}
+
+priv fn value_case(input: str, expected: str, constant: bool) needs { std.test.Asserts } {
+    let .Ok(t) = graphql.parse_value(input) else { assert false
+        return }
+    let before = snapshot_of(t.root)
+    let .Ok(text) = value(t.root, Options {}) else { assert false
+        return }
+    assert text == expected && snapshot_of(t.root) == before
+    value_round_trip(t.root, text)
+    assert graphql.parse_const_value(text).is_ok() == constant
+    let w = Writer { options: Options {} }
+    try {
+        w.write_value(t.root, true)?
+        assert constant && finish(move w.bytes)? == text
+    } catch { Failed { reason } => { assert !constant && reason == .Syntax } }
+}
+
+test "printer ordered values and constants" {
+    value_case("{z:[{},[],$$v] a:null b:false}", "{ z: [{}, [], $$v], a: null, b: false }", false)
+    value_case("{z:[{},[],$$v] b:false}", "{ z: [{}, [], $$v], b: false }", false)
+    value_case("[null false true OPEN \"OPEN\" $$state]", "[null, false, true, OPEN, \"OPEN\", $$state]", false)
+    value_case("[-0 100000000000000000001 1.00e+3 -2E-09]", "[-0, 100000000000000000001, 1.00e+3, -2E-09]", true)
+    value_case("{z:[{},[]] a:null b:false z:0}", "{ z: [{}, []], a: null, b: false, z: 0 }", true)
+    value_case("[{a:[{v:$$x}]}]", "[{ a: [{ v: $$x }] }]", false)
+    value_case("[]", "[]", true)
+    value_case("{}", "{}", true)
+    let .Ok(t) = graphql.parse_value("{x: [0]}") else { assert false
+        return }
+    assert value(t.root.children[0].children[1], Options { max_depth: 1 }) is .Ok("[0]")
+    invalid(value(t.root, Options { max_depth: 1 }), "PRINT_DEPTH_LIMIT")
+    assert value(t.root, Options { max_depth: 2 }) is .Ok("{ x: [0] }")
+}
+
+test "printer malformed value roles" {
+    let .Ok(t) = graphql.parse_value("{x: [1]}") else { assert false
+        return }
+    t.root.children[0].children[1].children[0].role = .Fields
+    invalid(value(t.root, Options {}), "PRINT_INVALID_SYNTAX")
+    t.root.children[0].children[1].children[0].role = .Values
+    t.root.children[0].children[1].role = .DefaultValue
+    invalid(value(t.root, Options {}), "PRINT_INVALID_SYNTAX")
+    t.root.children[0].children[1].role = .Value
+    t.root.children[0].role = .Selections
+    invalid(value(t.root, Options {}), "PRINT_INVALID_SYNTAX")
+    let field = graphql.Node { kind: .ObjectField, role: .Fields, children: [graphql.Node { kind: .Name, role: .Name, value: "x" }] }
+    invalid(value(graphql.Node { kind: .ObjectValue, children: [move field] }, Options {}), "PRINT_INVALID_SYNTAX")
+}
+
+priv fn named_type(name: str) -> graphql.Node {
+    graphql.Node { kind: .NamedType, children: [graphql.Node { kind: .Name, role: .Name, value: name.clone() }] }
+}
+
+priv fn wrapped(kind: graphql.Kind, move n: graphql.Node) -> graphql.Node {
+    let outer = graphql.Node { kind }
+    outer.add(.Type, move n)
+    outer
+}
+
+test "printer compact types" {
+    let input = ["User", "T!", "[T]", "[[User!] ]!", "[[User!]!]!"]
+    let expected = ["User", "T!", "[T]", "[[User!]]!", "[[User!]!]!"]
+    for i in 0..input.len() {
+        let .Ok(t) = graphql.parse_type(input[i]) else { assert false
+            continue }
+        let before = snapshot_of(t.root)
+        let .Ok(text) = type_ref(t.root, Options {}) else { assert false
+            continue }
+        assert text == expected[i] && graphql.ast.type_text(t.root) is .Some(s) && s == text
+        assert snapshot_of(t.root) == before
+        let .Ok(reparsed) = graphql.parse_type(text) else { assert false
+            continue }
+        assert same_syntax(t.root, reparsed.root)
+        assert type_ref(reparsed.root, Options {}) is .Ok(again) && again == text
+    }
+    let .Ok(doc) = graphql.parse("query Q($$x: [[User!]!]!) { f }") else { assert false
+        return }
+    let .Some(t) = graphql.ast.type_ref(doc.root.children[0].children[1]) else { assert false
+        return }
+    assert t.role == .Type
+    assert type_ref(t, Options { max_bytes: 11 }) is .Ok("[[User!]!]!")
+    invalid(type_ref(t, Options { max_bytes: 10 }), "PRINT_BYTE_LIMIT")
+}
+
+test "printer malformed type wrappers" {
+    invalid(type_ref(graphql.Node { kind: .ListType }, Options {}), "PRINT_INVALID_SYNTAX")
+    invalid(type_ref(graphql.Node { kind: .NamedType }, Options {}), "PRINT_INVALID_SYNTAX")
+    invalid(type_ref(wrapped(.NonNullType, wrapped(.NonNullType, named_type("ID"))), Options {}), "PRINT_INVALID_SYNTAX")
+    invalid(type_ref(wrapped(.ListType, variable_node("id")), Options {}), "PRINT_INVALID_SYNTAX")
+    invalid(type_ref(named_type("ID!"), Options {}), "PRINT_INVALID_SYNTAX")
+    let t = wrapped(.ListType, named_type("X"))
+    t.children[0].role = .Values
+    invalid(type_ref(t, Options {}), "PRINT_INVALID_SYNTAX")
+    t.children[0].role = .Type
+    t.add(.Type, named_type("Y"))
+    invalid(type_ref(t, Options {}), "PRINT_INVALID_SYNTAX")
+}
+
+test "printer type nesting ceiling" {
+    let t = wrapped(.NonNullType, named_type("ID"))
+    assert type_ref(t, Options { max_depth: 0 }) is .Ok("ID!")
+    for i in 0..64 { t = wrapped(.NonNullType, wrapped(.ListType, move t)) }
+    let .Ok(text) = type_ref(t, Options {}) else { assert false
+        return }
+    assert graphql.ast.type_text(t) is .Some(s) && s == text
+    assert graphql.parse_type(text).is_ok()
+    invalid(type_ref(t, Options { max_depth: 63 }), "PRINT_DEPTH_LIMIT")
+    invalid(type_ref(wrapped(.ListType, move t), Options { max_depth: 100 }), "PRINT_DEPTH_LIMIT")
+}
+
+test "printer structural comparison controls" {
+    let .Ok(block) = graphql.parse_value("[\"\"\"\r\n  one\r\n    two\r\n\"\"\", 1.00e+3]") else { assert false
+        return }
+    let .Ok(quoted) = graphql.parse_value("[\"one\\n  two\", 1.00e+3]") else { assert false
+        return }
+    let before = snapshot_of(block.root)
+    assert before != snapshot_of(quoted.root)
+    assert same_syntax(block.root, quoted.root)
+    let .Ok(text) = value(block.root, Options {}) else { assert false
+        return }
+    assert text == quoted.source && before == snapshot_of(block.root)
+    value_round_trip(block.root, text)
+    quoted.root.children[1].value = "1000.0"
+    assert !same_syntax(block.root, quoted.root)
+    quoted.root.children[1].value = "1.00e+3"
+    quoted.root.children[1].role = .Value
+    assert !same_syntax(block.root, quoted.root)
+    let .Ok(a) = graphql.parse_type("[User!]!") else { assert false
+        return }
+    let .Ok(b) = graphql.parse_type("[User]!") else { assert false
+        return }
+    assert !same_syntax(a.root, b.root)
+}

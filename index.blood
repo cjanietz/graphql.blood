@@ -1,7 +1,12 @@
 namespace graphql
 
+// A detached document is a single borrowed root. Graph IDs identify
+// ordered children in either input, independently of source locations.
 @derive(Copy)
-priv struct DefinitionRef { source: SourceId, child: u64 }
+priv enum Documents { Files(view SourceSet), Detached(view Node) }
+
+@derive(Copy)
+priv struct DefinitionRef { document: u64, child: u64 }
 
 @derive(Copy)
 priv struct Binding { first: u64, ambiguous: bool = false }
@@ -12,68 +17,112 @@ priv struct DefinitionTable {
 }
 
 @derive(Copy)
-priv struct Spread { target: u64, span: Span }
+priv struct Spread { target: u64, span: Option<Span> }
+
+priv struct Graph {
+    definitions: Vec<DefinitionRef> = []
+    operations: DefinitionTable = DefinitionTable {}
+    fragments: DefinitionTable = DefinitionTable {}
+    links: Vec<Vec<Spread>> = []
+}
 
 pub struct DocumentIndex {
     priv sources: SourceSet
-    priv definitions: Vec<DefinitionRef> = []
-    priv operations: DefinitionTable = DefinitionTable {}
-    priv fragments: DefinitionTable = DefinitionTable {}
-    priv links: Vec<Vec<Spread>> = []
+    priv graph: Graph
+}
+
+struct DetachedDocument {
+    priv root: view Node
+    priv graph: Graph
+}
+
+@derive(Copy)
+struct ExecutableView {
+    priv documents: Documents
+    priv graph: view Graph
 }
 
 @derive(Copy)
 pub struct Operation {
-    priv index: view DocumentIndex
+    priv index: ExecutableView
     priv id: u64
 }
 
-priv fn located_definition(sources: SourceSet, def: DefinitionRef) -> LocatedNode {
-    let source: view DocumentSource = sources.documents[def.source.index]
-    LocatedNode { owner: .Some(source), node: source.tree.root.children[def.child] }
+priv fn Documents.len(docs: Documents) -> u64 {
+    match docs { .Files(sources) => sources.len(), .Detached(_) => 1 }
+}
+
+priv fn Documents.root(docs: Documents, i: u64) -> LocatedNode {
+    match docs {
+        .Files(sources) => sources.documents[i].root(),
+        .Detached(node) => LocatedNode.synthetic(node)
+    }
+}
+
+priv fn located_definition(docs: Documents, def: DefinitionRef) -> LocatedNode {
+    let root = docs.root(def.document)
+    LocatedNode { owner: root.owner, node: root.node.children[def.child] }
+}
+
+fn DocumentIndex.executable(index: DocumentIndex) -> ExecutableView {
+    ExecutableView { documents: .Files(index.sources), graph: index.graph }
+}
+
+fn DetachedDocument.executable(doc: DetachedDocument) -> ExecutableView {
+    ExecutableView { documents: .Detached(doc.root), graph: doc.graph }
 }
 
 pub fn DocumentIndex.sources(index: DocumentIndex) -> view SourceSet { index.sources }
 
-pub fn DocumentIndex.len(index: DocumentIndex) -> u64 { index.definitions.len() }
+pub fn DocumentIndex.len(index: DocumentIndex) -> u64 { index.graph.definitions.len() }
 
 pub fn DocumentIndex.at(index: DocumentIndex, i: u64) -> Option<LocatedNode> {
-    let .Some(def) = index.definitions.get_view(i) else { return .None }
-    .Some(located_definition(index.sources, def))
+    let .Some(def) = index.graph.definitions.get_view(i) else { return .None }
+    .Some(located_definition(index.executable().documents, def))
 }
 
-pub fn DocumentIndex.operation_count(index: DocumentIndex) -> u64 { index.operations.order.len() }
+pub fn DocumentIndex.operation_count(index: DocumentIndex) -> u64 { index.executable().operation_count() }
 
-pub fn DocumentIndex.fragment_count(index: DocumentIndex) -> u64 { index.fragments.order.len() }
+pub fn DocumentIndex.fragment_count(index: DocumentIndex) -> u64 { index.graph.fragments.order.len() }
 
-pub fn DocumentIndex.operation(index: DocumentIndex, name: str) -> Option<Operation> {
-    let .Some(binding) = index.operations.names.lookup(name) else { return .None }
+fn ExecutableView.operation_count(index: ExecutableView) -> u64 { index.graph.operations.order.len() }
+
+fn ExecutableView.operation(move index: ExecutableView, name: str) -> Option<Operation> {
+    let .Some(binding) = index.graph.operations.names.lookup(name) else { return .None }
     .Some(Operation { index, id: binding.first })
 }
 
-pub fn DocumentIndex.operation_at(index: DocumentIndex, i: u64) -> Option<Operation> {
-    let .Some(id) = index.operations.order.get_cloned(i) else { return .None }
+fn ExecutableView.operation_at(move index: ExecutableView, i: u64) -> Option<Operation> {
+    let .Some(id) = index.graph.operations.order.get_cloned(i) else { return .None }
     .Some(Operation { index, id })
 }
 
+pub fn DocumentIndex.operation(index: DocumentIndex, name: str) -> Option<Operation> {
+    index.executable().operation(name)
+}
+
+pub fn DocumentIndex.operation_at(index: DocumentIndex, i: u64) -> Option<Operation> {
+    index.executable().operation_at(i)
+}
+
 pub fn Operation.definition(op: Operation) -> LocatedNode {
-    located_definition(op.index.sources, op.index.definitions[op.id])
+    located_definition(op.index.documents, op.index.graph.definitions[op.id])
 }
 
 pub fn DocumentIndex.fragment(index: DocumentIndex, name: str) -> Option<LocatedNode> {
-    let .Some(binding) = index.fragments.names.lookup(name) else { return .None }
+    let .Some(binding) = index.graph.fragments.names.lookup(name) else { return .None }
     index.at(binding.first)
 }
 
 pub fn DocumentIndex.fragment_at(index: DocumentIndex, i: u64) -> Option<LocatedNode> {
-    let .Some(id) = index.fragments.order.get_cloned(i) else { return .None }
+    let .Some(id) = index.graph.fragments.order.get_cloned(i) else { return .None }
     index.at(id)
 }
 
-priv fn register_definition(mut table: DefinitionTable, sources: SourceSet, defs: Vec<DefinitionRef>,
+priv fn register_definition(mut table: DefinitionTable, documents: Documents, defs: Vec<DefinitionRef>,
                             id: u64, mut log: IssueLog) {
     table.order.push(id)
-    let def = located_definition(sources, defs[id])
+    let def = located_definition(documents, defs[id])
     let .Some(name) = def.child(.Name) else { return }
     let key = name.syntax().value
     let .Some(binding) = table.names.lookup(key) else {
@@ -81,7 +130,7 @@ priv fn register_definition(mut table: DefinitionTable, sources: SourceSet, defs
         return
     }
     table.names.insert(key.clone(), Binding { first: binding.first, ambiguous: true })
-    let original = located_definition(sources, defs[binding.first])
+    let original = located_definition(documents, defs[binding.first])
     let .Some(first) = original.child(.Name) else { return }
     let op = def.syntax().kind == .OperationDefinition
     record_issue(mut log, DocumentIssue {
@@ -93,23 +142,23 @@ priv fn register_definition(mut table: DefinitionTable, sources: SourceSet, defs
 
 // Enumerate only executable definitions. Child indices still point into the
 // unmodified document, including any interleaved SDL.
-priv fn collect_definitions(move sources: SourceSet, mut log: IssueLog) -> DocumentIndex {
-    let index = DocumentIndex { sources: move sources }
-    for i in 0..index.sources.len() {
-        let root: view Node = index.sources.documents[i].tree.root
+priv fn collect_definitions(documents: Documents, mut log: IssueLog) -> Graph {
+    let graph = Graph {}
+    for i in 0..documents.len() {
+        let root: view Node = documents.root(i).syntax()
         for j in 0..root.children.len() {
             let kind = root.children[j].kind
             if kind != .OperationDefinition && kind != .FragmentDefinition { continue }
-            let id = index.len()
-            index.definitions.push(DefinitionRef { source: SourceId { index: i }, child: j })
+            let id = graph.definitions.len()
+            graph.definitions.push(DefinitionRef { document: i, child: j })
             if kind == .OperationDefinition {
-                register_definition(mut index.operations, index.sources, index.definitions, id, mut log)
+                register_definition(mut graph.operations, documents, graph.definitions, id, mut log)
             } else {
-                register_definition(mut index.fragments, index.sources, index.definitions, id, mut log)
+                register_definition(mut graph.fragments, documents, graph.definitions, id, mut log)
             }
         }
     }
-    index
+    graph
 }
 
 priv fn retain_origin(mut texts: Map<str, str>, sources: SourceSet, origin: Origin) {
@@ -120,7 +169,8 @@ priv fn retain_origin(mut texts: Map<str, str>, sources: SourceSet, origin: Orig
     }
 }
 
-priv fn graph_report(sources: SourceSet, move report: DocumentReport) -> DocumentReport {
+priv fn graph_report(documents: Documents, move report: DocumentReport) -> DocumentReport {
+    let .Files(sources) = documents else { return move report }
     for issue in report.issues {
         retain_origin(mut report.texts, sources, issue.primary)
         for origin in issue.related { retain_origin(mut report.texts, sources, origin) }
@@ -128,59 +178,70 @@ priv fn graph_report(sources: SourceSet, move report: DocumentReport) -> Documen
     report
 }
 
-priv fn spread_limit(source: str, span: Span) -> DocumentIssue {
-    DocumentIssue {
-        code: "SPREAD_LIMIT", message: "Spread limit exceeded",
-        primary: .Source { name: source.clone(), span }
-    }
+priv fn spread_limit(move primary: Origin) -> DocumentIssue {
+    DocumentIssue { code: "SPREAD_LIMIT", message: "Spread limit exceeded", primary: move primary }
 }
 
-// This descent follows only parsed selection sets, bounded by parser depth.
-// Named references are recorded as edges and never followed here.
-priv fn collect_spreads(parent: Node, source: str, fragments: DefinitionTable,
+// Both the parser and detached shape check cap selection depth before this
+// walk. Named spreads are edges, never recursive calls into their targets.
+priv fn collect_spreads(parent: LocatedNode, fragments: DefinitionTable,
                         mut sites: Vec<Spread>, mut remaining: u64, mut log: IssueLog) -> bool {
-    let .Some(set) = graphql.ast.child(parent, .SelectionSet) else { return true }
-    for selection in set.children {
-        if selection.kind != .FragmentSpread {
-            if !collect_spreads(selection, source, fragments, mut sites, mut remaining, mut log) { return false }
+    let .Some(set) = parent.child(.SelectionSet) else { return true }
+    for i in 0..set.node.children.len() {
+        let .Some(selection) = set.at(i) else { continue }
+        if selection.node.kind != .FragmentSpread {
+            if !collect_spreads(selection, fragments, mut sites, mut remaining, mut log) { return false }
             continue
         }
-        let .Some(name) = graphql.ast.child(selection, .Name) else { continue }
-        let .Some(span) = name.span else { continue }
+        let .Some(name) = selection.child(.Name) else { continue }
         if remaining == 0 {
-            record_issue(mut log, spread_limit(source, span))
+            record_issue(mut log, spread_limit(name.origin()))
             return false
         }
         remaining -= 1
-        let .Some(binding) = fragments.names.lookup(name.value) else {
+        let .Some(binding) = fragments.names.lookup(name.node.value) else {
             record_issue(mut log, DocumentIssue {
-                code: "UNKNOWN_FRAGMENT", message: "Unknown fragment ${name.value}",
-                primary: .Source { name: source.clone(), span }
+                code: "UNKNOWN_FRAGMENT", message: "Unknown fragment ${name.node.value}",
+                primary: name.origin()
             })
             continue
         }
-        if !binding.ambiguous { sites.push(Spread { target: binding.first, span }) }
+        if !binding.ambiguous { sites.push(Spread { target: binding.first, span: name.node.span }) }
     }
     true
 }
 
-pub fn index_documents(move sources: SourceSet, max_spreads: u64, max_issues: u64) -> Result<DocumentIndex, DocumentReport> {
+priv fn build_graph(documents: Documents, max_spreads: u64, max_issues: u64) -> Result<Graph, DocumentReport> {
     let log = IssueLog { limit: max_issues }
-    let index = collect_definitions(move sources, mut log)
+    let graph = collect_definitions(documents, mut log)
     let remaining = max_spreads
-    for def in index.definitions {
-        let source: view DocumentSource = index.sources.documents[def.source.index]
+    for def in graph.definitions {
         let sites: Vec<Spread> = []
-        if !collect_spreads(source.tree.root.children[def.child], source.name, index.fragments,
-                            mut sites, mut remaining, mut log) {
-            return .Err(graph_report(index.sources, finish_report(move log)))
+        if !collect_spreads(located_definition(documents, def), graph.fragments, mut sites, mut remaining, mut log) {
+            return .Err(graph_report(documents, finish_report(move log)))
         }
-        index.links.push(move sites)
+        graph.links.push(move sites)
     }
+    let index = ExecutableView { documents, graph }
     let incoming = check_cycles(index, mut log)
     if log.count != 0 {
         let report = sorted_report(move log, |path| { cycle_origins(index, incoming, path) })
-        return .Err(graph_report(index.sources, move report))
+        return .Err(graph_report(documents, move report))
     }
-    .Ok(move index)
+    .Ok(move graph)
+}
+
+pub fn index_documents(move sources: SourceSet, max_spreads: u64, max_issues: u64) -> Result<DocumentIndex, DocumentReport> {
+    match move build_graph(.Files(sources), max_spreads, max_issues) {
+        .Ok(graph) => .Ok(DocumentIndex { sources: move sources, graph: move graph }),
+        .Err(report) => .Err(move report)
+    }
+}
+
+// The printer checks executable syntax before passing a detached root.
+fn index_detached(root: Node, max_spreads: u64, max_issues: u64) -> Result<DetachedDocument, DocumentReport> {
+    match move build_graph(.Detached(root), max_spreads, max_issues) {
+        .Ok(graph) => .Ok(DetachedDocument { root, graph: move graph }),
+        .Err(report) => .Err(move report)
+    }
 }

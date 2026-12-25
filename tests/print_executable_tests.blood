@@ -1,0 +1,153 @@
+namespace graphql.print
+
+priv fn syntax_case(input: str, expected: str) needs { std.test.Asserts } {
+    let .Ok(t) = graphql.parse(input) else { assert false
+        return }
+    let before = snapshot_of(t.root)
+    let .Ok(text) = operation(.Detached(t.root), .Sole, Options {}) else { assert false
+        return }
+    assert text == expected && snapshot_of(t.root) == before
+    let .Ok(reparsed) = graphql.parse(text) else { assert false
+        return }
+    assert same_syntax(t.root, reparsed.root)
+    assert operation(.Detached(reparsed.root), .Sole, Options {}) is .Ok(again) && again == text
+}
+
+test "printer operation headers" {
+    syntax_case("query {f}", "{ f }")
+    syntax_case("{f}", "{ f }")
+    syntax_case("mutation {f}", "mutation { f }")
+    syntax_case("subscription {f}", "subscription { f }")
+    syntax_case("query @tag{f}", "query @tag { f }")
+    syntax_case("\"Read\" query{f}", "\"Read\" query { f }")
+    syntax_case("query($$id:ID!){f}", "query ($$id: ID!) { f }")
+    syntax_case("subscription S($$id:[ID!]!=[])@tag(v:$$id){f}", "subscription S($$id: [ID!]! = []) @tag(v: $$id) { f }")
+}
+
+test "printer described declarations and defaults" {
+    syntax_case("\"\"\"Read\"\"\" query Q(\"Key\" $$id:ID=null@key $$n:Int $$flag:Boolean!=false)@tag{f}",
+                "\"Read\" query Q(\"Key\" $$id: ID = null @key, $$n: Int, $$flag: Boolean! = false) @tag { f }")
+    syntax_case("query Q($$x:[T]=[{x:\"\"\"\r\n  one\r\n    two\r\n\"\"\"}]@a(b:1 c:[false])@b){f}",
+                "query Q($$x: [T] = [{ x: \"one\\n  two\" }] @a(b: 1, c: [false]) @b) { f }")
+}
+
+test "printer recursive constant positions" {
+    for directive in [false, true] {
+        let .Ok(t) = graphql.parse("query Q($$x:T=null@a(x:1)){f}") else { assert false
+            return }
+        let .Ok(v) = graphql.parse_value("[{x:$$v}]") else { assert false
+            return }
+        if directive {
+            v.root.role = .Value
+            t.root.children[0].children[1].children[3].children[1].children[1] = move v.root
+        } else {
+            v.root.role = .DefaultValue
+            t.root.children[0].children[1].children[2] = move v.root
+        }
+        let before = snapshot_of(t.root)
+        invalid(operation(.Detached(t.root), .Sole, Options {}), "PRINT_INVALID_SYNTAX")
+        assert snapshot_of(t.root) == before
+    }
+}
+
+test "printer ordered field syntax" {
+    syntax_case("mutation M{z:save(b:2 a:1)@second@first(flag:true) a:erase}",
+                "mutation M { z: save(b: 2, a: 1) @second @first(flag: true) a: erase }")
+    syntax_case("{a b{} c { d } a}", "{ a b {} c { d } a }")
+    syntax_case("query($$id:ID!){f(id:$$id)}", "query ($$id: ID!) { f(id: $$id) }")
+    syntax_case("{f(x:[{x:$$v}])@a(k:$$x)@a(k:1){}}", "{ f(x: [{ x: $$v }]) @a(k: $$x) @a(k: 1) {} }")
+    syntax_case("query{}", "{}")
+}
+
+test "printer combined depth" {
+    let .Ok(t) = graphql.parse("{ f(x: [{ a: 1 }]) }") else { assert false
+        return }
+    invalid(operation(.Detached(t.root), .Sole, Options { max_depth: 2 }), "PRINT_DEPTH_LIMIT")
+    assert operation(.Detached(t.root), .Sole, Options { max_depth: 3 }) is .Ok("{ f(x: [{ a: 1 }]) }")
+    let .Ok(q) = graphql.parse("query Q($$x:[[Int]]=[[1]]){ f { g } }") else { assert false
+        return }
+    assert operation(.Detached(q.root), .Sole, Options { max_depth: 2 }) is .Ok("query Q($$x: [[Int]] = [[1]]) { f { g } }")
+}
+
+test "printer operation comparison controls" {
+    let .Ok(original) = graphql.parse("mutation M($$x:ID=null){z a}") else { assert false
+        return }
+    let .Ok(swapped) = graphql.parse("mutation M($$x:ID=null){a z}") else { assert false
+        return }
+    let .Ok(dropped) = graphql.parse("mutation M($$x:ID){z a}") else { assert false
+        return }
+    assert !same_syntax(original.root, swapped.root)
+    assert !same_syntax(original.root, dropped.root)
+}
+
+test "printer fragment forms" {
+    syntax_case("{user{...on User{...Card@skip(if:true)} ...@tag{id}}} \"\"\"Info\"\"\" fragment Card on User@tag{name}",
+                "{ user { ... on User { ...Card @skip(if: true) } ... @tag { id } } } \"Info\" fragment Card on User @tag { name }")
+    syntax_case("{...{id} ...on T@a@b(x:$$x){}}", "{ ... { id } ... on T @a @b(x: $$x) {} }")
+    syntax_case("{...A ...A f{...A ...@tag{...A}}} fragment A on T@d(x:$$v){name}",
+                "{ ...A ...A f { ...A ... @tag { ...A } } } fragment A on T @d(x: $$v) { name }")
+}
+
+test "printer equivalent string positions" {
+    let source = "query Q($$x:String=\"\"\"\r\n  one\r\n    two\r\n\"\"\"){...F} \"\"\"\r\n  one\r\n    two\r\n\"\"\" fragment F on T{f}"
+    let expected = "query Q($$x: String = \"one\\n  two\") { ...F } \"one\\n  two\" fragment F on T { f }"
+    syntax_case(source, expected)
+    syntax_case(expected, expected)
+}
+
+priv fn rejected(root: graphql.Node) needs { std.test.Asserts } {
+    let before = snapshot_of(root)
+    invalid(operation(.Detached(root), .Sole, Options {}), "PRINT_INVALID_SYNTAX")
+    assert snapshot_of(root) == before
+}
+
+test "printer malformed selections" {
+    let .Ok(t) = graphql.parse("query Good { on } query Bad { a:f(x:2)@d }") else { assert false
+        return }
+    syntax_case("{on on:on}", "{ on on: on }")
+    t.root.children[1].children[1].children[0].children[0].value = "bad alias"
+    rejected(t.root)
+    t.root.children[1].children[1].children[0].children[0].value = "a"
+    t.root.children[1].children[1].children[0].children[1].value = "f } query X { p"
+    rejected(t.root)
+    t.root.children[1].children[1].children[0].children[1].value = "f"
+    t.root.children[1].children[1].children[0].children[2].children[1].value = "1) { another } #"
+    rejected(t.root)
+    t.root.children[1].children[1].children[0].children[2].children[1].value = "2"
+    t.root.children[1].children[1].children[0].children[2].role = .Directives
+    rejected(t.root)
+    t.root.children[1].children[1].children[0].children[2].role = .Arguments
+    t.root.children[1].children[1].children[0].add(.Name, graphql.Node { kind: .Name, value: "extra" })
+    rejected(t.root)
+    t.root.children[1].children[1].children[0] = graphql.Node { kind: .ObjectTypeDefinition, role: .Selections }
+    rejected(t.root)
+}
+
+test "printer malformed definitions and spreads" {
+    let .Ok(t) = graphql.parse("{ ...F } fragment F on T { f }") else { assert false
+        return }
+    t.root.children[1].children[0].value = "on"
+    rejected(t.root)
+    t.root.children[1].children[0].value = "F"
+    t.root.children[0].children[0].children[0].children[0].value = "on"
+    rejected(t.root)
+    t.root.children[0].children[0].children[0].children[0].value = "F"
+    t.root.children[1].children[1] = wrapped(.ListType, named_type("T"))
+    t.root.children[1].children[1].role = .TypeCondition
+    rejected(t.root)
+    t.root.children[1] = graphql.Node { kind: .OperationDefinition, role: .Definitions, value: "query" }
+    rejected(t.root)
+    t.root.children[1] = graphql.Node { kind: .Field, role: .Definitions }
+    rejected(t.root)
+    let .Ok(q) = graphql.parse("{on}") else { assert false
+        return }
+    q.root.children[0].value = "query X"
+    rejected(q.root)
+    q.root.children[0].value = "query"
+    q.root.children[0].role = .Root
+    rejected(q.root)
+    q.root.children[0].role = .Definitions
+    q.root.children[0].children[0].children[0] = graphql.Node { kind: .InlineFragment, role: .Selections }
+    rejected(q.root)
+    rejected(q.root.children[0])
+}

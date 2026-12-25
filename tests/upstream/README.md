@@ -64,7 +64,8 @@ are both unmeasured. Build PGO counts do not establish Blood source coverage.
 
 Run `node tests/upstream/generate.mjs .blood/reference` to refresh native cases
 after reviewing the inventory. Run `node tests/upstream/differential.mjs .blood/reference 1701`
-to compare 256 seeded inputs in a disposable package. Use the same seed to
+to compare 256 seeded parser inputs and 12 printer fixtures in a disposable
+package. Use the same seed to
 replay differences recorded in build/differential.json. Append --inject to
 exercise the failure path with one deliberately incorrect reference tree.
 
@@ -74,6 +75,14 @@ Run `sh tests/upstream/fuzz.sh 500` for VM-only arbitrary UTF-8 search.
 For a VM failure, copy the template into the same scratch package as the
 script and run the Blood rerun command from its output with the replay token.
 Keep minimized failing inputs as permanent native regressions.
+
+## Local printer evidence
+
+The 43 [printer cases](../../docs/conformance.md#printer-verification)
+live under `graphql.print`. Add their test name suffixes to `PRINTER_CASES`
+in [check.py](check.py). The checker requires a fresh completed result for
+each case and reports missing, failed or unlisted names. The parser
+manifest and its block-string printing exclusions stay unchanged.
 
 ## Local schema evidence
 
@@ -104,6 +113,33 @@ and pinned reference revision. Run the differential command above with the
 recorded seed, adding --inject only when injected is true. Compare inputs
 by id, op and args. Parser defaults include locations. Injecting swaps the
 first expected document root for a field, so the comparison must fail.
+
+### Printer comparisons
+
+The [printer runner](print-differential.mjs) generates temporary Blood
+tests that write each result as a JSON string to captured standard output.
+Only that temporary harness uses host output. The pinned GraphQL.js parser
+reads the actual printed bytes with locations disabled. For operations,
+the expected tree selects `Pick` and lists the required fragments by name
+in first-use order independently of file order. The comparison ignores
+block notation while preserving decoded content, numeric spelling, child
+order, defaults, wrappers and empty selection sets. It covers values,
+types, descriptions, 64 arguments and six permutations of three fragments.
+The native fixtures remain the authority for exact wire bytes.
+
+```sh
+node tests/upstream/differential.mjs .blood/reference 1701
+node tests/upstream/differential.mjs .blood/reference 1701 --inject-printer
+```
+
+The second command should exit 1. It changes `1.00e+3` to `1000.0`
+before the reference reparse. Expect only `wire_0` to fail and all 256
+parser cases to pass. Preserve `build/differential.json` before replay.
+Match the versions, seed and both generator hashes and repeat the command
+with `--inject-printer` when `injectPrinter` is true. Compare the recorded
+input, fragment order and candidate text. Rerun without injection for
+12 passing comparisons. Keep intentional failures separate from genuine
+reproducers.
 
 The native grammar test derives every mode and mutation from the same
 seed. Replay with blood test -k 'fuzz parser grammar' --seed 71, replacing

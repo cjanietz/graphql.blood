@@ -106,3 +106,83 @@ ranged from −4.23% to +2.29%. The biggest increase was the small query
 with locations enabled, about 5 ns. Peak reported RSS stayed at or below
 2.7 MiB. These local runs show no material parser regression. Timing
 variation limits conclusions about small differences.
+
+## Printer comparison
+
+The pre-printer baseline is `a6b49140cdee26c4e2c3453594934cdd2dcdbbe7`.
+The candidate adds format version 1. Both used the same Apple M4 Max
+and Blood 0.0.20 (#9858feae). The package manifest and both benchmark
+drivers are unchanged. The printer adds no package dependencies or host
+grants. SHA-256 runs only in the fixture tests.
+
+### Clean parser-only client
+
+```sh
+python3 -B tests/bench_consumer.py a6b49140cdee26c4e2c3453594934cdd2dcdbbe7
+```
+
+Ran the [consumer driver](../tests/bench_consumer.py) three times for 30
+pairs, alternating which revision built first. All 60 executables passed
+and had the same size of 201,042 bytes. The client calls only
+`graphql.parse` with an empty capability list.
+
+| Ten-pair batch | Before, median ms | With printer, median ms |
+| --- | ---: | ---: |
+| 1 | 406.6 | 423.7 |
+| 2 | 668.7 | 672.2 |
+| 3 | 611.9 | 476.7 |
+
+The median of the 30 within-pair differences was **+5.7 ms**. Individual
+builds ranged from 362 ms to 1,075 ms. The timing variation limits the
+precision of that estimate.
+
+### Parser workload comparison
+
+Ran the [parser driver](../tests/bench.py) six times per revision using
+a clean Git archive of the baseline and a clean copy of the candidate.
+Each four-run group used the order A, B, B, A. The baseline was A for
+the first and third groups and B for the second. All 12 sets of 22 release
+preflight checks passed. The time columns give the median of the six
+reported medians in nanoseconds per iteration. The separate-run change
+compares these medians. Negative changes indicate lower elapsed time.
+
+Some timings varied considerably between processes. To check for a
+regression, a temporary release harness compiled the same two source
+trees under distinct namespaces in one process. It alternated which parser
+ran first in batches of roughly 4 ms with the same iteration count for
+each parser. Three runs each discarded two warmup pairs and retained
+40 pairs per workload. The last column gives the median of those 120
+within-pair percentage changes.
+
+| Workload | Locations | Before (ns) | With printer (ns) | Separate runs | Paired check |
+| --- | --- | ---: | ---: | ---: | ---: |
+| complex | off | 1253.3 | 1236.2 | -1.36% | -1.32% |
+| complex | on | 1230.3 | 1238.1 | +0.63% | -0.86% |
+| constant | off | 236.8 | 228.0 | -3.72% | -0.12% |
+| constant | on | 231.9 | 222.1 | -4.25% | -2.04% |
+| coordinate | off | 130.6 | 124.6 | -4.63% | -0.22% |
+| coordinate | on | 130.5 | 124.0 | -4.98% | +0.12% |
+| deep | off | 5791.7 | 5710.6 | -1.40% | +0.88% |
+| deep | on | 5645.1 | 5709.6 | +1.14% | +0.08% |
+| escaped | off | 3751.2 | 3877.9 | +3.37% | +0.25% |
+| escaped | on | 3722.6 | 3808.4 | +2.31% | +0.01% |
+| large | off | 65260.0 | 65585.0 | +0.50% | -0.80% |
+| large | on | 64121.0 | 65673.5 | +2.42% | -0.55% |
+| malformed | off | 322.4 | 347.7 | +7.83% | -1.36% |
+| malformed | on | 323.9 | 353.4 | +9.11% | -1.23% |
+| schema | off | 81571.5 | 88424.0 | +8.40% | -0.88% |
+| schema | on | 80835.0 | 83481.0 | +3.27% | -0.02% |
+| small | off | 253.1 | 226.8 | -10.41% | -0.56% |
+| small | on | 262.3 | 240.9 | -8.14% | -1.25% |
+| type | off | 254.2 | 227.3 | -10.58% | +0.49% |
+| type | on | 282.2 | 229.9 | -18.55% | -0.83% |
+| value | off | 306.7 | 248.8 | -18.88% | -0.03% |
+| value | on | 297.6 | 250.2 | -15.94% | -2.39% |
+
+Peak reported RSS was at most 2.7 MiB. The median change across the 22
+separate-run comparisons was −1.38%, with a wide range from −18.88%
+to +9.11%. The largest increases for malformed queries and schemas did
+not recur in the paired check. Within pairs, the median change across
+workloads was −0.56%, ranging from −2.39% to +0.88%. Heap allocation
+counts and allocated bytes matched in every measured pair. These checks
+found no reproducible material parser slowdown on this host.

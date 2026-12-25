@@ -1,0 +1,58 @@
+namespace graphql.print
+
+priv fn prepare(root: graphql.Node, options: Options) -> Result<graphql.DetachedDocument, graphql.DocumentReport> {
+    try {
+        validate_document(root)?
+        graphql.index_detached(root, options.max_spreads, options.max_issues)
+    } catch { Failed { reason } => .Err(failure(reason, options.max_issues, .None, .None)) }
+}
+
+/// Indexed sources already passed the whole-collection graph checks.
+/// A detached document is checked anew, ignoring any stored locations.
+@derive(Copy)
+pub enum Input { Indexed(view graphql.DocumentIndex), Detached(view graphql.Node) }
+
+@derive(Copy)
+pub enum Selector { Sole, Named(view str) }
+
+priv fn emit(op: graphql.Operation, fragments: Vec<graphql.LocatedNode>,
+             options: Options) -> Result<str, graphql.DocumentReport> {
+    let w = Writer { options }
+    let current = op.definition()
+    try {
+        w.definition(current.syntax())?
+        for fragment in fragments {
+            current = fragment
+            w.span = current.syntax().span
+            w.put(" ")?
+            w.definition(current.syntax())?
+        }
+        .Ok(finish(move w.bytes)?)
+    } catch { Failed { reason } => .Err(failure(reason, options.max_issues, .Some(current), w.span)) }
+}
+
+priv fn selected(index: graphql.ExecutableView, selector: Selector, options: Options) -> Result<str, graphql.DocumentReport> {
+    if selector is .Sole && index.operation_count() > 1 {
+        return .Err(failure(.Ambiguous, options.max_issues, .None, .None))
+    }
+    let choice = match selector {
+        .Sole => index.operation_at(0),
+        .Named(name) => index.operation(name)
+    }
+    let .Some(op) = choice else { return .Err(failure(.Missing, options.max_issues, .None, .None)) }
+    match move op.reachable(options.max_spreads, options.max_issues) {
+        .Ok(fragments) => emit(op, fragments, options),
+        .Err(report) => .Err(move report)
+    }
+}
+
+/// Print one operation and each reachable fragment in first-use order.
+pub fn operation(input: Input, selector: Selector, options: Options) -> Result<str, graphql.DocumentReport> {
+    match input {
+        .Indexed(index) => selected(index.executable(), selector, options),
+        .Detached(root) => match move prepare(root, options) {
+            .Ok(doc) => selected(doc.executable(), selector, options),
+            .Err(report) => .Err(move report)
+        }
+    }
+}

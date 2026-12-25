@@ -66,15 +66,17 @@ test "document index resolves ordered nested and conditional forward references"
         file_input("b", "fragment B on User { id } fragment C on Query { id } fragment A on Query { id }")
     ], 4, 5) else { assert false
         return }
-    let edges: view Vec<Spread> = index.links[0]
+    let edges: view Vec<Spread> = index.graph.links[0]
     assert edges.len() == 4
     let expected = ["A", "B", "A", "C"]
     for i in 0..edges.len() {
         let .Some(target) = index.at(edges[i].target) else { assert false
             return }
         assert graphql.ast.name(target.syntax()) is .Some(n) && n == expected[i]
-        assert original_text(index.sources.documents[0].tree.source, edges[i].span) == .Some(expected[i].clone())
-        if i > 0 { assert edges[i - 1].span.start < edges[i].span.start }
+        let .Some(span) = edges[i].span else { assert false
+            return }
+        assert original_text(index.sources.documents[0].tree.source, span) == .Some(expected[i].clone())
+        if i > 0 { assert edges[i - 1].span is .Some(prev) && prev.start < span.start }
     }
 }
 

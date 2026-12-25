@@ -1,5 +1,6 @@
 import unittest
-from check import audit, evidence, coverage, schema_evidence, FAMILIES
+from check import (audit, evidence, coverage, schema_evidence, printer_evidence,
+                   FAMILIES, PRINTER_CASES)
 
 
 class Audit(unittest.TestCase):
@@ -21,6 +22,30 @@ class Audit(unittest.TestCase):
         passed.remove('graphql.member coordinate tree')
         passed.add('graphql.unknown coordinate tree')
         self.assertIn('member coordinate: missing or failed tree', schema_evidence(passed))
+
+    def test_printer_evidence(self):
+        self.assertEqual(len(PRINTER_CASES), 43)
+        names = {f'graphql.print.printer {case}' for case in PRINTER_CASES}
+        self.assertEqual(printer_evidence(names), [])
+        self.assertEqual(printer_evidence(names | {'graphql.print.printer extra'}),
+                         ['printer: unlisted extra'])
+        target = 'graphql.print.printer inclusive limits'
+        names.remove(target)
+        expected = ['printer: missing or failed inclusive limits']
+        self.assertEqual(printer_evidence(names), expected)
+        for stop, ran, cached in [('Skipped', 0, False), ('Failed', 1, False),
+                                  ('Complete', 1, True), ('Complete', 0, False)]:
+            with self.subTest(stop=stop, ran=ran, cached=cached):
+                result = dict(name=target, cached=cached, observation=dict(stop=stop, ran=ran))
+                self.assertEqual(printer_evidence(names | evidence({'choices': [result]})), expected)
+
+    def test_parser_passes_cannot_replace_printer_results(self):
+        row = dict(id='ref_1', status='ported', tests=['graphql.ref_1'])
+        passed = {'graphql.ref_1'} | {f'graphql.print.printer {case}' for case in PRINTER_CASES}
+        passed.remove('graphql.print.printer Profile bytes across syntax inputs')
+        self.assertEqual(audit({'ref_1'}, [row], passed), [])
+        self.assertEqual(printer_evidence(passed),
+                         ['printer: missing or failed Profile bytes across syntax inputs'])
 
     def test_rejects_gaps(self):
         row = dict(id='ref_1', status='ported', tests=['graphql.ref_1'])

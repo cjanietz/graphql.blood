@@ -8,7 +8,7 @@ const { SchemaCoordinateLexer } = await import(
   root + "/schemaCoordinateLexer.ts"
 );
 const { Source } = await import(root + "/source.ts");
-import { snapshot } from "./normalize.mjs";
+import { quote, snapshot } from "./normalize.mjs";
 const parser = await import(root + "/parser.ts");
 const cases = readFileSync("tests/upstream/inventory.jsonl", "utf8")
   .trim()
@@ -16,18 +16,6 @@ const cases = readFileSync("tests/upstream/inventory.jsonl", "utf8")
   .map(JSON.parse);
 const rows = [];
 const out = new Map();
-const quote = (s) =>
-  '"' +
-  [...s]
-    .map((c) =>
-      c === "$"
-        ? "$$"
-        : c.charCodeAt(0) < 32
-          ? "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0")
-          : JSON.stringify(c).slice(1, -1),
-    )
-    .join("") +
-  '"';
 const bytes = (s) => Buffer.byteLength(s);
 function locate(text, index) {
   const prefix = text.slice(0, index);

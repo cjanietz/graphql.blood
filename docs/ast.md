@@ -42,3 +42,25 @@ On variable, argument and input field definitions, `default_value` borrows
 the literal node, including an explicit `null` or `false`. `required` is true
 only for a non-null outer type with no default. Other kinds have no
 requiredness. These are structural checks and do not resolve type names.
+
+## Printing a constructed or edited document
+
+Pass `.Detached(root)` to [the operation printer](api.md#selecting-and-printing-one-operation).
+A document has role `Root` and its children have role `Definitions`. Put
+the operation keyword in `OperationDefinition.value`, even for shorthand
+queries. Store a variable's name without the dollar sign in its `Name`
+child. A `NullValue` has an empty payload. Supply decoded strings once,
+including any intended newlines. A present empty `SelectionSet` prints
+as `{}`. Omit that child for a field with no set.
+
+The printer borrows the tree unchanged and ignores source slices. After an
+alias edit the new name determines the bytes, even if `Tree.original`
+still returns the previous name. Detached issues have synthetic origins.
+For file-backed diagnostics, print with `.Indexed(index)` while its source
+collection is alive.
+
+Use `.Sole` for exactly one operation or `.Named("Q")` for an exact match.
+Only that operation and its reachable fragments print, in first-use order.
+Success covers syntax and fragment links. It leaves schema validation and
+runtime bindings to the caller. Hash the returned bytes directly if the
+client needs a persisted identifier.

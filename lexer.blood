@@ -30,9 +30,11 @@ fn Cursor.report(mut p: Cursor, kind: ErrorKind, at: u64, message: str) {
     }
 }
 
-fn Cursor.peek(p: Cursor) -> u8 {
-    if p.at < p.text.len() { p.text.byte(p.at) } else { 0 }
+priv fn byte_at(text: str, at: u64) -> u8 {
+    if at < text.len() { text.byte(at) } else { 0 }
 }
+
+fn Cursor.peek(p: Cursor) -> u8 { byte_at(p.text, p.at) }
 
 fn Cursor.has(p: Cursor, prefix: str) -> bool {
     p.text[p.at..].starts_with(prefix)
@@ -44,30 +46,41 @@ fn letter(c: u8) -> bool {
 
 fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
 
-fn Cursor.digits(mut p: Cursor) {
-    if !digit(p.peek()) { p.report(.Lexical, p.at, "Expected digit") }
-    while digit(p.peek()) { p.at += 1 }
+priv fn digits(text: str, mut at: u64) -> bool {
+    let start = at
+    while digit(byte_at(text, at)) { at += 1 }
+    at > start
+}
+
+// Both the lexer and printer need the token kind and exact end, without
+// skipping ignored input or converting a number to a machine value.
+fn scan_number(text: str, mut at: u64) -> Result<Kind, str> {
+    let kind = Kind.IntValue
+    if byte_at(text, at) == 45 { at += 1 }
+    if byte_at(text, at) == 48 {
+        at += 1
+        if digit(byte_at(text, at)) { return .Err("Unexpected digit after zero") }
+    } else if !digits(text, mut at) { return .Err("Expected digit") }
+    if byte_at(text, at) == 46 {
+        kind = .FloatValue
+        at += 1
+        if !digits(text, mut at) { return .Err("Expected digit") }
+    }
+    if byte_at(text, at) == 69 || byte_at(text, at) == 101 {
+        kind = .FloatValue
+        at += 1
+        if byte_at(text, at) == 43 || byte_at(text, at) == 45 { at += 1 }
+        if !digits(text, mut at) { return .Err("Expected digit") }
+    }
+    if letter(byte_at(text, at)) || byte_at(text, at) == 46 { return .Err("Invalid number suffix") }
+    .Ok(kind)
 }
 
 fn Cursor.number(mut p: Cursor) {
-    p.kind = "Int"
-    if p.peek() == 45 { p.at += 1 }
-    if p.peek() == 48 {
-        p.at += 1
-        if digit(p.peek()) { p.report(.Lexical, p.at, "Unexpected digit after zero") }
-    } else { p.digits() }
-    if p.peek() == 46 {
-        p.kind = "Float"
-        p.at += 1
-        p.digits()
+    match scan_number(p.text, mut p.at) {
+        .Ok(kind) => { p.kind = if kind == .IntValue { "Int" } else { "Float" } }
+        .Err(message) => p.report(.Lexical, p.at, message)
     }
-    if p.peek() == 69 || p.peek() == 101 {
-        p.kind = "Float"
-        p.at += 1
-        if p.peek() == 43 || p.peek() == 45 { p.at += 1 }
-        p.digits()
-    }
-    if letter(p.peek()) || p.peek() == 46 { p.report(.Lexical, p.at, "Invalid number suffix") }
 }
 
 fn Cursor.skip(mut p: Cursor) {

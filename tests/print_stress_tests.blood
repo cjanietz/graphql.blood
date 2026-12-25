@@ -1,0 +1,110 @@
+namespace graphql.print
+
+priv fn stress_attempt(input: Input, expected: str, sites: u64) needs { std.test.Asserts } {
+    let .Err(short) = operation(input, .Sole, Options { max_spreads: sites - 1 }) else { assert false
+        return }
+    assert short.issues()[0].code == "SPREAD_LIMIT"
+    let opts = Options { max_depth: 1, max_spreads: sites, max_bytes: expected.len() }
+    let .Ok(text) = operation(input, .Sole, opts) else { assert false
+        return }
+    assert text == expected
+}
+
+priv fn chain(reverse: bool) -> str fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("query Deep { ...F0 }")
+    for i in 0..1000 {
+        let id = if reverse { 999 - i } else { i }
+        if id == 999 { out.push_str(" fragment F999 on T { id }") }
+        else { out.push_str(" fragment F$id on T { ...F${id + 1} }") }
+    }
+    std.bytes.Bytes.into_str(move out)?
+}
+
+test "printer thousand fragment chain" {
+    let .Ok(index) = indexed([file("chain", chain(true)?)], 1000) else { assert false
+        return }
+    assert index.fragment_count() == 1000
+    let expected = chain(false)?
+    for attempt in 0..2 { stress_attempt(.Indexed(index), expected, 1000) }
+}
+
+// Reparse the same exact first-use bytes in a separate VM allocation budget.
+test "printer thousand fragment reprint" {
+    let text = chain(false)?
+    let .Ok(t) = graphql.parse_with(text, graphql.Options { locations: false }) else { assert false
+        return }
+    assert t.root.children.len() == 1001
+    for i in 0..1000 {
+        assert graphql.ast.name(t.root.children[i + 1]) is .Some(name) && name == "F$i"
+    }
+    stress_attempt(.Detached(t.root), text, 1000)
+}
+
+test "printer repeated diamonds" {
+    let source = "query Diamonds { ...F0 }"
+    let expected = source.clone()
+    for i in 0..64 {
+        let next = i + 1
+        let branch = " fragment F$i on T { ...L$i ...R$i } fragment L$i on T { ...F$next }"
+        source.push(branch)
+        source.push(" fragment R$i on T { ...F$next }")
+        expected.push(branch)
+    }
+    source.push(" fragment F64 on T { id }")
+    expected.push(" fragment F64 on T { id }")
+    for i in 0..64 {
+        let right = 63 - i
+        expected.push(" fragment R$right on T { ...F${right + 1} }")
+    }
+    let .Ok(index) = indexed([file("diamonds", source)], 257) else { assert false
+        return }
+    let .Ok(t) = graphql.parse_with(source, graphql.Options { locations: false }) else { assert false
+        return }
+    let .Ok(reference) = graphql.parse(expected) else { assert false
+        return }
+    assert index.fragment_count() == 193 && reference.root.children.len() == 194
+    for attempt in 0..2 {
+        stress_attempt(.Indexed(index), expected, 257)
+        stress_attempt(.Detached(t.root), expected, 257)
+    }
+    reprint(expected, reference.root)
+}
+
+test "printer long escaped literal" {
+    // Each run and its four escapes use exactly 8,192 output bytes.
+    let run = std.text.repeat("😀", 2045)
+    let decoded = std.text.repeat("$run\x00\n\"\\", 8)
+    let wire = std.text.repeat("$run\\u0000\\n\\\"\\\\", 8)
+    let expected = "\"$wire\""
+    let n = graphql.Node { kind: .StringValue, value: move decoded }
+    assert expected.len() == 65538
+    invalid(value(n, Options { max_bytes: 65537 }), "PRINT_BYTE_LIMIT")
+    let .Ok(text) = value(n, Options { max_bytes: 65538 }) else { assert false
+        return }
+    assert text == expected
+    value_round_trip(n, text)
+}
+
+test "printer constructed depth ceiling" {
+    let list = graphql.Node { kind: .NullValue }
+    let field = field_node("f")
+    for i in 0..64 {
+        let parent = graphql.Node { kind: .ListValue }
+        parent.add(.Values, move list)
+        list = move parent
+        let outer = field_node("f")
+        outer.add(.SelectionSet, selections([move field]))
+        field = move outer
+    }
+    let opts = Options { max_depth: 100 }
+    assert value(list, opts).is_ok()
+    let extra = graphql.Node { kind: .ListValue }
+    extra.add(.Values, move list)
+    let doc = document([query("Good", [field_node("f")]), query("Deep", [move field])])
+    for attempt in 0..2 {
+        invalid(value(extra, opts), "PRINT_DEPTH_LIMIT")
+        invalid(operation(.Detached(doc), .Named("Good"), opts), "PRINT_DEPTH_LIMIT")
+        invalid(operation(.Detached(doc), .Named("Deep"), opts), "PRINT_DEPTH_LIMIT")
+    }
+}

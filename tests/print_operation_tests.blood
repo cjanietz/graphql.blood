@@ -1,0 +1,181 @@
+namespace graphql.print
+
+priv fn indexed(files: Vec<graphql.SourceInput>, sites: u64) -> Result<graphql.DocumentIndex, graphql.DocumentReport> {
+    match move graphql.load_sources(files, graphql.Options {}, 5) {
+        .Ok(sources) => graphql.index_documents(move sources, sites, 5),
+        .Err(report) => .Err(move report)
+    }
+}
+
+priv fn file(name: str, text: str) -> graphql.SourceInput {
+    graphql.SourceInput { name: name.clone(), text: text.clone() }
+}
+
+priv fn graph_failure(input: str, sites: u64, code: str, excerpt: str, related: u64) needs { std.test.Asserts } {
+    let .Err(located) = indexed([file("test.graphql", input)], sites) else { assert false
+        return }
+    assert located.issues().len() == 1 && located.issues()[0].code == code
+    assert located.issues()[0].primary is .Source { name, .. } && name == "test.graphql"
+    assert located.excerpt(0) is .Some(text) && text == excerpt
+    assert located.position(0).is_some()
+    assert located.issues()[0].related.len() == related
+    for i in 0..related { assert located.related_excerpt(0, i).is_some() }
+    for locations in [true, false] {
+        let .Ok(t) = graphql.parse_with(input, graphql.Options { locations }) else { assert false
+            return }
+        let before = snapshot_of(t.root)
+        let .Err(report) = prepare(t.root, Options { max_spreads: sites }) else { assert false
+            return }
+        assert report.issues().len() == 1 && report.issues()[0].code == code
+        assert report.issues()[0].primary == graphql.Origin.Synthetic
+        assert report.issues()[0].related.len() == related
+        for origin in report.issues()[0].related { assert origin == graphql.Origin.Synthetic }
+        assert report.excerpt(0).is_none() && report.position(0).is_none()
+        assert snapshot_of(t.root) == before
+    }
+}
+
+test "printer spread resolution without spans" {
+    graph_failure("{ ...Missing }", 0, "SPREAD_LIMIT", "Missing", 0)
+    graph_failure("{ ...Missing }", 1, "UNKNOWN_FRAGMENT", "Missing", 0)
+    graph_failure("query Good { unknownField } query Broken { x { ...Missing } }", 1, "UNKNOWN_FRAGMENT", "Missing", 0)
+}
+
+test "printer graph parity for duplicates and cycles" {
+    graph_failure("query Good { f } query Good { g }", 0, "DUPLICATE_OPERATION", "Good", 1)
+    graph_failure("query Good { f } fragment Card on T { f } fragment Card on T { g }", 0, "DUPLICATE_FRAGMENT", "Card", 1)
+    graph_failure("query Good { f } fragment A on T { ...B } fragment B on T { ...A }", 2, "FRAGMENT_CYCLE", "A", 1)
+}
+
+priv fn reprint(text: str, expected: graphql.Node) needs { std.test.Asserts } {
+    let .Ok(t) = graphql.parse(text) else { assert false
+        return }
+    assert same_syntax(expected, t.root)
+    assert operation(.Detached(t.root), .Sole, Options {}) is .Ok(again) && again == text
+}
+
+priv fn selection_case(source: str, selector: Selector, expected: Result<str, str>) needs { std.test.Asserts } {
+    let .Ok(t) = graphql.parse_with(source, graphql.Options { locations: false }) else { assert false
+        return }
+    let .Ok(index) = indexed([file("input", source)], 10) else { assert false
+        return }
+    let inputs: Vec<Input> = [.Indexed(index), .Detached(t.root)]
+    for input in inputs {
+        let result = operation(input, selector, Options {})
+        match expected {
+            .Ok(wire) => {
+                let .Ok(text) = result else { assert false
+                    return }
+                assert text == wire
+                let .Ok(reference) = graphql.parse(wire) else { assert false
+                    return }
+                reprint(text, reference.root)
+            }
+            .Err(code) => invalid(result, code)
+        }
+    }
+}
+
+test "printer exact operation selection" {
+    let mixed = "type Query { id: ID } query Other { id } query Card { ...Card } fragment Card on Query { id }"
+    selection_case(mixed, .Named("Card"), .Ok("query Card { ...Card } fragment Card on Query { id }"))
+    selection_case(mixed, .Named("Other"), .Ok("query Other { id }"))
+    selection_case(mixed, .Named("card"), .Err("PRINT_OPERATION_NOT_FOUND"))
+    selection_case(mixed, .Sole, .Err("PRINT_AMBIGUOUS_OPERATION"))
+    selection_case("query Good { unknownField }", .Sole, .Ok("query Good { unknownField }"))
+    selection_case("query Good { f }", .Named(""), .Err("PRINT_OPERATION_NOT_FOUND"))
+}
+
+test "printer sole and anonymous selection" {
+    selection_case("{id} fragment Unused on T { f }", .Sole, .Ok("{ id }"))
+    selection_case("{id}", .Named(""), .Err("PRINT_OPERATION_NOT_FOUND"))
+    selection_case("{id} query Named {name}", .Sole, .Err("PRINT_AMBIGUOUS_OPERATION"))
+    selection_case("{id} query Named {name}", .Named("Named"), .Ok("query Named { name }"))
+    selection_case("fragment Only on T { f }", .Sole, .Err("PRINT_OPERATION_NOT_FOUND"))
+    selection_case("scalar X", .Sole, .Err("PRINT_OPERATION_NOT_FOUND"))
+    selection_case("scalar X", .Named("X"), .Err("PRINT_OPERATION_NOT_FOUND"))
+}
+
+test "printer checks all definitions before selection" {
+    for s in ["query Good{a} query Bad{...Unknown}", "query Good{a} fragment F on T{...F}", "query Good{a} query Good{b}"] {
+        let .Ok(t) = graphql.parse(s) else { assert false
+            return }
+        let .Err(report) = indexed([file("input", s)], 1) else { assert false
+            return }
+        invalid(operation(.Detached(t.root), .Named("Good"), Options {}), report.issues()[0].code)
+    }
+    let .Ok(t) = graphql.parse("query Good{a} query Bad{b}") else { assert false
+        return }
+    assert operation(.Detached(t.root), .Named("Good"), Options {}) is .Ok("query Good { a }")
+    t.root.children[1].children[1].children[0].kind = .Argument
+    invalid(operation(.Detached(t.root), .Named("Good"), Options {}), "PRINT_INVALID_SYNTAX")
+}
+
+priv fn located_error(result: Result<str, graphql.DocumentReport>, code: str, file_name: str,
+                      excerpt: str) needs { std.test.Asserts } {
+    let .Err(report) = result else { assert false
+        return }
+    assert report.failed() && !report.truncated() && report.issues().len() == 1
+    assert report.issues()[0].code == code
+    assert report.issues()[0].primary is .Source { name, .. } && name == file_name
+    assert report.position(0).is_some()
+    assert report.excerpt(0) is .Some(s) && s == excerpt
+}
+
+test "printer independent spread budgets and retry" {
+    let .Ok(index) = indexed(shared_files(false), 5) else { assert false
+        return }
+    let choice = Selector.Named("Profile")
+    let short = Options { max_spreads: 4 }
+    located_error(operation(.Indexed(index), choice, short), "SPREAD_LIMIT", "a.graphql", "Card")
+    assert operation(.Indexed(index), .Named("Other"), Options { max_spreads: 0 }) is .Ok("query Other { id }")
+    check_shared(.Indexed(index))
+    let root = shared_document(true)
+    invalid(operation(.Detached(root), choice, short), "SPREAD_LIMIT")
+    // Construction checks even the unselected operation's spread sites.
+    invalid(operation(.Detached(root), .Named("Other"), short), "SPREAD_LIMIT")
+    check_shared(.Detached(root))
+}
+
+test "printer definition separators and later failures" {
+    let .Ok(index) = indexed(shared_files(true), 5) else { assert false
+        return }
+    let choice = Selector.Named("Profile")
+    let limit = "query Profile { user { ...Card ...Details ...Card } }".len()
+    located_error(operation(.Indexed(index), choice, Options { max_bytes: limit }),
+                  "PRINT_BYTE_LIMIT", "b.graphql", "fragment Card on User{...Name}")
+    located_error(operation(.Indexed(index), choice, Options { max_bytes: 154 }),
+                  "PRINT_BYTE_LIMIT", "c.graphql", "{...Name}")
+    check_shared(.Indexed(index))
+    let .Ok(nested) = indexed([file("a", "{...F}"), file("b", "fragment F on T{f(x:[1])}")], 1) else {
+        assert false
+        return
+    }
+    located_error(operation(.Indexed(nested), .Sole, Options { max_depth: 1 }),
+                  "PRINT_DEPTH_LIMIT", "b", "[1]")
+    assert operation(.Indexed(nested), .Sole, Options { max_depth: 2 }) is .Ok("{ ...F } fragment F on T { f(x: [1]) }")
+}
+
+priv fn suppressed(result: Result<str, graphql.DocumentReport>) needs { std.test.Asserts } {
+    let .Err(report) = result else { assert false
+        return }
+    assert report.failed() && report.truncated() && report.issues().is_empty()
+    assert report.excerpt(0).is_none() && report.position(0).is_none()
+}
+
+test "printer suppressed failures still fail" {
+    let .Ok(index) = indexed(shared_files(false), 5) else { assert false
+        return }
+    let choice = Selector.Named("Profile")
+    let none = Options { max_issues: 0 }
+    suppressed(operation(.Indexed(index), choice, Options { max_bytes: 154, max_issues: 0 }))
+    suppressed(operation(.Indexed(index), choice, Options { max_spreads: 4, max_issues: 0 }))
+    suppressed(operation(.Indexed(index), .Sole, none))
+    let root = shared_document(true)
+    suppressed(operation(.Detached(root), choice, Options { max_spreads: 4, max_issues: 0 }))
+    suppressed(operation(.Detached(root), .Named("Missing"), none))
+    suppressed(operation(.Detached(root.children[0]), .Sole, none))
+    suppressed(value(variable_node(""), none))
+    suppressed(type_ref(named_type(""), none))
+    assert operation(.Indexed(index), choice, none) is .Ok(text) && text == shared_text()
+}

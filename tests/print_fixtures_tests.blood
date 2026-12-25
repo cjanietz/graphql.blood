@@ -1,0 +1,228 @@
+namespace graphql.print
+
+// Independent expected wire text. Hashing is only a test of identity.
+priv fn profile_text() -> str {
+    "query Profile($$id: ID!, $$first: Int!) { user(id: $$id) { name label: nickname posts(first: $$first) { title } } }"
+}
+
+priv fn profile_source() -> str {
+    "${std.text.from_scalar(65279)}# profile\r\n query Profile ( $$id: ID! $$first:Int! ) {\r\n  user(id:$$id) { name, label:nickname # alias\r\n   posts(first:$$first){title} } }\r\n"
+}
+
+priv fn digest(text: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text))) }
+
+priv fn name_node(name: str) -> graphql.Node { graphql.Node { kind: .Name, value: name.clone() } }
+
+priv fn selections(move items: Vec<graphql.Node>) -> graphql.Node {
+    let n = graphql.Node { kind: .SelectionSet }
+    for item in move items { n.add(.Selections, move item) }
+    n
+}
+
+priv fn document(move defs: Vec<graphql.Node>) -> graphql.Node {
+    let n = graphql.Node { kind: .Document }
+    for def in move defs { n.add(.Definitions, move def) }
+    n
+}
+
+priv fn field_node(name: str) -> graphql.Node {
+    let n = graphql.Node { kind: .Field }
+    n.add(.Name, name_node(name))
+    n
+}
+
+priv fn variable_field(name: str, argument: str, move items: Vec<graphql.Node>) -> graphql.Node {
+    let n = field_node(name)
+    let arg = graphql.Node { kind: .Argument }
+    arg.add(.Name, name_node(argument))
+    arg.add(.Value, variable_node(argument))
+    n.add(.Arguments, move arg)
+    n.add(.SelectionSet, selections(move items))
+    n
+}
+
+priv fn variable_definition(name: str, type_name: str) -> graphql.Node {
+    let n = graphql.Node { kind: .VariableDefinition }
+    n.add(.Variable, variable_node(name))
+    n.add(.Type, wrapped(.NonNullType, named_type(type_name)))
+    n
+}
+
+// Build the DSL case without parsing, text recovery or client dependencies.
+priv fn profile_document(alias: str) -> graphql.Node {
+    let op = graphql.Node { kind: .OperationDefinition, value: "query" }
+    op.add(.Name, name_node("Profile"))
+    op.add(.VariableDefinitions, variable_definition("id", "ID"))
+    op.add(.VariableDefinitions, variable_definition("first", "Int"))
+    let nick = graphql.Node { kind: .Field }
+    nick.add(.Alias, name_node(alias))
+    nick.add(.Name, name_node("nickname"))
+    let posts = variable_field("posts", "first", [field_node("title")])
+    let user = variable_field("user", "id", [field_node("name"), move nick, move posts])
+    op.add(.SelectionSet, selections([move user]))
+    document([move op])
+}
+
+priv fn check_profile(text: str) needs { std.test.Asserts } {
+    assert text == profile_text() && text.len() == 111
+    assert digest(text) == "aec18ba82ca5ba9abe070f470ce3c037f9efe1527a3b253a7e9346831cb1e9f6"
+}
+
+priv fn profile_case(input: Input, root: graphql.Node) needs { std.test.Asserts } {
+    let before = snapshot_of(root)
+    let .Err(short) = operation(input, .Named("Profile"), Options { max_bytes: 110 }) else { assert false
+        return }
+    assert short.issues()[0].code == "PRINT_BYTE_LIMIT"
+    if input is .Indexed(_) { assert short.position(0).is_some() }
+    else { assert short.issues()[0].primary == graphql.Origin.Synthetic }
+    let .Ok(text) = operation(input, .Named("Profile"), Options { max_bytes: 111 }) else { assert false
+        return }
+    check_profile(text)
+    reprint(text, root)
+    assert snapshot_of(root) == before
+}
+
+test "printer Profile bytes across syntax inputs" {
+    let .Ok(index) = indexed([file("profile.graphql", profile_source())], 0) else { assert false
+        return }
+    let .Some(source) = index.sources().at(0) else { assert false
+        return }
+    profile_case(.Indexed(index), source.tree().root)
+    assert source.tree().source == profile_source()
+    for locations in [true, false] {
+        let .Ok(t) = graphql.parse_with(profile_source(), graphql.Options { locations }) else { assert false
+            return }
+        assert t.root.span.is_some() == locations
+        profile_case(.Detached(t.root), t.root)
+    }
+    let root = profile_document("label")
+    profile_case(.Detached(root), root)
+}
+
+test "printer Profile identity controls" {
+    let root = profile_document("display")
+    let .Ok(changed) = operation(.Detached(root), .Sole, Options {}) else { assert false
+        return }
+    assert changed == profile_text().replace("label:", "display:")
+    assert digest(changed) != digest(profile_text())
+    let extra = "${profile_text()}\n"
+    assert graphql.parse(extra).is_ok()
+    assert extra != profile_text() && digest(extra) != digest(profile_text())
+}
+
+priv fn shared_text() -> str {
+    "query Profile { user { ...Card ...Details ...Card } } fragment Card on User { ...Name } fragment Name on User { name } fragment Details on User { ...Name }"
+}
+
+priv fn shared_files(reverse: bool) -> Vec<graphql.SourceInput> {
+    let files = [
+        file("a.graphql", "query Profile{user{...Card ...Details ...Card}}"),
+        file("b.graphql", "fragment Card on User{...Name}"),
+        file("c.graphql", "fragment Details on User{...Name}"),
+        file("d.graphql", "fragment Name on User{name}"),
+        file("unused.graphql", "query Other { id } fragment Unused on User { id } scalar Date")
+    ]
+    if reverse { files.reverse() }
+    files
+}
+
+priv fn spread_node(name: str) -> graphql.Node {
+    let n = graphql.Node { kind: .FragmentSpread }
+    n.add(.Name, name_node(name))
+    n
+}
+
+priv fn fragment(name: str, move items: Vec<graphql.Node>) -> graphql.Node {
+    let n = graphql.Node { kind: .FragmentDefinition }
+    n.add(.Name, name_node(name))
+    n.add(.TypeCondition, named_type("User"))
+    n.add(.SelectionSet, selections(move items))
+    n
+}
+
+priv fn query(name: str, move items: Vec<graphql.Node>) -> graphql.Node {
+    let op = graphql.Node { kind: .OperationDefinition, value: "query" }
+    if !name.is_empty() { op.add(.Name, name_node(name)) }
+    op.add(.SelectionSet, selections(move items))
+    op
+}
+
+priv fn shared_document(extras: bool) -> graphql.Node {
+    let user = field_node("user")
+    user.add(.SelectionSet, selections([spread_node("Card"), spread_node("Details"), spread_node("Card")]))
+    let op = query("Profile", [move user])
+    let card = fragment("Card", [spread_node("Name")])
+    let name = fragment("Name", [field_node("name")])
+    let details = fragment("Details", [spread_node("Name")])
+    if extras {
+        return document([move details, fragment("Unused", [field_node("id")]), move name,
+                         query("Other", [field_node("id")]), move op, move card])
+    }
+    document([move op, move card, move name, move details])
+}
+
+priv fn check_shared(input: Input) needs { std.test.Asserts } {
+    let opts = Options { max_bytes: 155, max_spreads: 5 }
+    let .Ok(text) = operation(input, .Named("Profile"), opts) else { assert false
+        return }
+    assert text == shared_text() && text.len() == 155
+    assert digest(text) == "3692450f2b73b169dbb57d4703740d1519cdfa33e730707e63bba9bdab8b20aa"
+    reprint(text, shared_document(false))
+}
+
+test "printer first use across files and constructed graph" {
+    for reverse in [false, true] {
+        let .Ok(index) = indexed(shared_files(reverse), 5) else { assert false
+            return }
+        assert index.operation_count() == 2 && index.fragment_count() == 4
+        check_shared(.Indexed(index))
+    }
+    let root = shared_document(true)
+    let before = snapshot_of(root)
+    check_shared(.Detached(root))
+    assert snapshot_of(root) == before
+}
+
+test "printer first use identity controls" {
+    let swapped = shared_text().replace("fragment Name on User { name } fragment Details on User { ...Name }",
+                                        "fragment Details on User { ...Name } fragment Name on User { name }")
+    let dropped = shared_text().replace("...Details ...Card", "...Details")
+    for candidate in [move swapped, move dropped] {
+        let .Ok(t) = graphql.parse(candidate) else { assert false
+            return }
+        assert candidate != shared_text() && digest(candidate) != digest(shared_text())
+        assert !same_syntax(t.root, shared_document(false))
+    }
+}
+
+test "printer current alias overrides stale spans" {
+    let .Ok(t) = graphql.parse(profile_source()) else { assert false
+        return }
+    t.root.children[0].children[3].children[0].children[2].children[1].children[0].value = "display"
+    let alias = t.root.children[0].children[3].children[0].children[2].children[1].children[0]
+    assert alias.role == .Alias && t.original(alias) == .Some("label")
+    let before = snapshot_of(t.root)
+    let .Ok(text) = operation(.Detached(t.root), .Named("Profile"), Options {}) else { assert false
+        return }
+    let constructed = profile_document("display")
+    assert operation(.Detached(constructed), .Sole, Options {}) is .Ok(other) && other == text
+    assert text == profile_text().replace("label:", "display:") && !text.contains("__typename")
+    reprint(text, constructed)
+    assert before == snapshot_of(t.root)
+}
+
+priv struct Bindings { id: str, first: u64 }
+
+test "printer external bindings stay separate" {
+    let root = profile_document("label")
+    let requests = [Bindings { id: "client-A", first: 12 }, Bindings { id: "client-\"B\"", first: 35 }]
+    for variables in requests {
+        let .Ok(text) = operation(.Detached(root), .Sole, Options {}) else { assert false
+            return }
+        check_profile(text)
+        assert !text.contains(variables.id) && !text.contains(std.text.show(variables.first))
+        assert !text.contains("__typename")
+    }
+    selection_case("${std.text.from_scalar(65279)}# ignore\r\n query Q {a, b}\r\n", .Sole, .Ok("query Q { a b }"))
+    selection_case("query Q($$id:ID!){user(id:$$id){name}}", .Sole, .Ok("query Q($$id: ID!) { user(id: $$id) { name } }"))
+}

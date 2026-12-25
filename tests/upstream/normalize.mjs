@@ -33,3 +33,17 @@ export function snapshot(node, text, role = "Root") {
   }
   return s + ")";
 }
+
+// Encode GraphQL sources as Blood literals for the native comparison cases.
+export const quote = (s) =>
+  '"' +
+  [...s]
+    .map((c) =>
+      c === "$"
+        ? "$$"
+        : c.charCodeAt(0) < 32
+          ? "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0")
+          : JSON.stringify(c).slice(1, -1),
+    )
+    .join("") +
+  '"';

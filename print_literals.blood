@@ -1,0 +1,188 @@
+namespace graphql.print
+
+priv fn check_syntax(valid: bool) fails { Failed } {
+    if !valid { fail Failed { reason: .Syntax } }
+}
+
+// A child's role belongs to the parent production. Standalone roots may
+// still carry the role they had inside a larger tree.
+priv fn has(n: graphql.Node, i: u64, role: graphql.Role) -> bool {
+    i < n.children.len() && n.children[i].role == role
+}
+
+priv fn required(n: graphql.Node, i: u64, role: graphql.Role) -> view graphql.Node fails { Failed } {
+    check_syntax(has(n, i, role))?
+    n.children[i]
+}
+
+fn Writer.branch(mut w: Writer, n: graphql.Node, kind: graphql.Kind) fails { Failed } {
+    w.span = n.span
+    check_syntax(n.kind == kind && n.value.is_empty() && !n.block && !n.repeatable)?
+}
+
+priv fn valid_name(s: str) -> bool {
+    if s.is_empty() || !graphql.letter(s.byte(0)) { return false }
+    for i in 1..s.len() {
+        let c = s.byte(i)
+        if !graphql.letter(c) && !graphql.digit(c) { return false }
+    }
+    true
+}
+
+fn Writer.name(mut w: Writer, n: graphql.Node) fails { Failed } {
+    w.span = n.span
+    check_syntax(n.kind == .Name && n.children.is_empty() && !n.block && !n.repeatable && valid_name(n.value))?
+    w.put(n.value)?
+}
+
+fn Writer.variable(mut w: Writer, n: graphql.Node) fails { Failed } {
+    w.branch(n, .Variable)?
+    check_syntax(n.children.len() == 1)?
+    w.put("$$")?
+    w.name(required(n, 0, .Name)?)?
+}
+
+priv fn Writer.escape(mut w: Writer, c: u8) fails { Failed } {
+    if c == 34 { w.put("\\\"")? }
+    else if c == 92 { w.put("\\\\")? }
+    else if c == 8 { w.put("\\b")? }
+    else if c == 9 { w.put("\\t")? }
+    else if c == 10 { w.put("\\n")? }
+    else if c == 12 { w.put("\\f")? }
+    else if c == 13 { w.put("\\r")? }
+    else {
+        let hex = "0123456789ABCDEF"
+        let hi = c.to_u64() / 16
+        let lo = c.to_u64() % 16
+        w.put("\\u00")?
+        w.put(hex[hi..hi + 1])?
+        w.put(hex[lo..lo + 1])?
+    }
+}
+
+// Only ASCII and the two-byte U+0080..U+009F range need escaping.
+// The boundaries of every unchanged run are UTF-8 scalar boundaries.
+priv fn Writer.quoted(mut w: Writer, s: str) fails { Failed } {
+    if w.checking { return }
+    w.put("\"")?
+    let start = 0u64
+    let i = 0u64
+    while i < s.len() {
+        let c = s.byte(i)
+        if c < 32 || c == 34 || c == 92 || c == 127 {
+            w.put(s[start..i])?
+            w.escape(c)?
+            start = i + 1
+        } else if c == 194 && s.byte(i + 1) <= 159 {
+            w.put(s[start..i])?
+            i += 1
+            w.escape(s.byte(i))?
+            start = i + 1
+        }
+        i += 1
+    }
+    w.put(s[start..])?
+    w.put("\"")?
+}
+
+// Object fields and arguments have the same two ordered children.
+fn Writer.pair(mut w: Writer, n: graphql.Node, kind: graphql.Kind, constant: bool) fails { Failed } {
+    w.branch(n, kind)?
+    check_syntax(n.children.len() == 2)?
+    w.name(required(n, 0, .Name)?)?
+    w.put(": ")?
+    w.write_value(required(n, 1, .Value)?, constant)?
+}
+
+priv fn Writer.collection(mut w: Writer, n: graphql.Node, constant: bool) fails { Failed } {
+    let list = n.kind == .ListValue
+    check_syntax(n.value.is_empty() && !n.block && !n.repeatable)?
+    w.enter()?
+    w.put(if list { "[" } else { "{" })?
+    for i in 0..n.children.len() {
+        w.span = n.span
+        if i > 0 { w.put(", ")? }
+        else if !list { w.put(" ")? }
+        if list { w.write_value(required(n, i, .Values)?, constant)? }
+        else { w.pair(required(n, i, .Fields)?, .ObjectField, constant)? }
+    }
+    w.span = n.span
+    if !list && !n.children.is_empty() { w.put(" ")? }
+    w.put(if list { "]" } else { "}" })?
+    w.depth -= 1
+}
+
+fn Writer.write_value(mut w: Writer, n: graphql.Node, constant: bool) fails { Failed } {
+    w.span = n.span
+    if n.kind == .ListValue || n.kind == .ObjectValue {
+        w.collection(n, constant)?
+        return
+    }
+    if n.kind == .Variable {
+        check_syntax(!constant)?
+        w.variable(n)?
+        return
+    }
+    check_syntax(n.children.is_empty() && !n.repeatable)?
+    if n.kind == .StringValue {
+        w.quoted(n.value)?
+        return
+    }
+    check_syntax(!n.block)?
+    let s: view str = n.value
+    if n.kind == .IntValue || n.kind == .FloatValue {
+        let end = 0u64
+        let .Ok(kind) = graphql.scan_number(s, mut end) else { fail Failed { reason: .Syntax } }
+        check_syntax(end == s.len() && kind == n.kind)?
+    } else if n.kind == .EnumValue {
+        check_syntax(valid_name(s) && s != "true" && s != "false" && s != "null")?
+    } else if n.kind == .BooleanValue {
+        check_syntax(s == "true" || s == "false")?
+    } else if n.kind == .NullValue {
+        check_syntax(s.is_empty())?
+        w.put("null")?
+        return
+    } else { fail Failed { reason: .Syntax } }
+    w.put(s)?
+}
+
+/// Print a value node, which may contain variable references.
+pub fn value(node: graphql.Node, options: Options) -> Result<str, graphql.DocumentReport> {
+    let w = Writer { options }
+    try {
+        w.write_value(node, false)?
+        .Ok(finish(move w.bytes)?)
+    } catch { Failed { reason } => .Err(failure(reason, options.max_issues, .None, w.span)) }
+}
+
+fn Writer.write_type(mut w: Writer, n: graphql.Node) fails { Failed } {
+    w.span = n.span
+    check_syntax(n.children.len() == 1 && n.value.is_empty() && !n.block && !n.repeatable)?
+    if n.kind == .NamedType {
+        w.name(required(n, 0, .Name)?)?
+        return
+    }
+    let inner = required(n, 0, .Type)?
+    if n.kind == .ListType {
+        w.enter()?
+        w.put("[")?
+        w.write_type(inner)?
+        w.span = n.span
+        w.put("]")?
+        w.depth -= 1
+    } else {
+        check_syntax(n.kind == .NonNullType && (inner.kind == .NamedType || inner.kind == .ListType))?
+        w.write_type(inner)?
+        w.span = n.span
+        w.put("!")?
+    }
+}
+
+/// Print a named, list or non-null reference, including a declaration's type child.
+pub fn type_ref(node: graphql.Node, options: Options) -> Result<str, graphql.DocumentReport> {
+    let w = Writer { options }
+    try {
+        w.write_type(node)?
+        .Ok(finish(move w.bytes)?)
+    } catch { Failed { reason } => .Err(failure(reason, options.max_issues, .None, w.span)) }
+}

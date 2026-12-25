@@ -77,6 +77,57 @@ blood test --engine vm -k 'ast access' -k 'locations ' -k 'document report' \
 See the [clean build and parser measurements](performance.md#document-tools-comparison)
 for the comparison against the pre-change revision.
 
+## Printer verification
+
+Run `blood test -k 'printer '` in debug and again with `--release`. The
+offline suite compares fixed bytes and test-only SHA-256 digests for a
+111-byte operation and a 155-byte document spread across files. The
+round-trip check preserves child roles, order, exact numbers and decoded
+values. It ignores spans and the quoted versus block notation flag.
+Separate before-and-after snapshots keep those details to detect edits.
+
+The [evidence checker](../tests/upstream/check.py) requires 43 distinct
+uncached printer tests. Its inventory stays separate from the 392 applicable
+parser records, 111 named grammar productions and 21 SDL families. Removing
+the Profile fixture from the passing names identifies that missing case
+even with the parser inventory intact.
+
+| Native tests | Cases | Evidence |
+| --- | ---: | --- |
+| [Writer](../tests/print_tests.blood) | 3 | Version, inclusive limits and issue origins |
+| [Literals](../tests/print_literals_tests.blood) | 11 | Exact tokens, controls, collections and type wrappers |
+| [Executable syntax](../tests/print_executable_tests.blood) | 10 | Headers, ordering, fragments, constant positions and malformed nodes |
+| [Fixed documents](../tests/print_fixtures_tests.blood) | 6 | Bytes, digests, aliases, bindings and file order |
+| [Operations](../tests/print_operation_tests.blood) | 8 | Graph parity, selection, partial failures and retry |
+| [Stress](../tests/print_stress_tests.blood) | 5 | Chains, diamonds, escaped output and depth ceiling |
+
+The stress cases include a reverse-ordered chain of 1,000 fragments and
+64 consecutive diamonds with 193 fragments and 257 spread sites. Both
+fit at selection depth one. Repeated calls compare the entire first-use
+order, fail one site short and succeed at the exact allowance. Other tests
+exercise a 65,538-byte escaped literal, depth 64 and constructed level 65,
+including an over-deep sibling of the requested operation.
+
+The [optional reference check](../tests/upstream/README.md#printer-comparisons)
+adds 12 comparisons to the 256 parser inputs. An injected float change
+failed only `wire_0` on both runs with seed 1701. The input, candidate and
+version records matched.
+
+With Blood 0.0.20 (#9858feae) and Node 22.24.0, a clean copy passed all
+545 tests in debug, release, guarded, ASan and UBSan builds. The seven
+external examples passed with empty grants. Each parser fuzz test passed
+512 seeds, the VM completed 500 arbitrary UTF-8 cases and all 268 reference
+comparisons passed. The following VM run passed all 79 document-tool
+and printer tests. The chain and its reprint have separate VM budgets.
+
+```sh
+blood test --engine vm -k 'ast access' -k 'locations ' -k 'document report' \
+    -k 'source set' -k 'document index' -k 'reachability' -k 'printer '
+```
+
+See the [printer comparison](performance.md#printer-comparison) for the
+clean client build times and parser workload measurements.
+
 ## Source coverage
 
 - Production line coverage remains unmeasured.

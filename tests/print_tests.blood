@@ -1,0 +1,81 @@
+namespace graphql.print
+
+test "printer version and options" {
+    let opts = Options {}
+    assert format_version() == 1
+    assert opts.max_bytes == 18446744073709551615
+    assert opts.max_depth == 64
+    assert opts.max_spreads == 18446744073709551615
+    assert opts.max_issues == 1
+    let small = Options { max_bytes: 0, max_depth: 0, max_spreads: 0, max_issues: 0 }
+    assert small.max_bytes == 0 && small.max_depth == 0
+    assert small.max_spreads == 0 && small.max_issues == 0
+    assert graphql.parse("{ f }").is_ok()
+    assert graphql.parse_with("{ f }", graphql.Options { max_bytes: 4 }).is_err()
+    assert graphql.parse_value("$$x").is_ok()
+    assert graphql.parse_type("[ID!]").is_ok()
+}
+
+priv fn output_probe(parts: Vec<str>, levels: u64, options: Options) -> Result<str, Reason> {
+    let w = Writer { options }
+    try {
+        for s in parts { w.put(s)? }
+        for i in 0..levels { w.enter()? }
+        .Ok(finish(move w.bytes)?)
+    } catch { Failed { reason } => .Err(reason) }
+}
+
+test "printer inclusive limits" {
+    let opts = Options { max_bytes: 4, max_depth: 100 }
+    assert output_probe(["😀"], 64, opts) is .Ok("😀")
+    assert output_probe(["abc", " "], 64, opts) is .Ok("abc ")
+    assert output_probe(["abc", ", "], 0, opts) is .Err(.Bytes)
+    assert output_probe(["a", "😀"], 0, opts) is .Err(.Bytes)
+    assert output_probe(["abc"], 65, opts) is .Err(.Depth)
+    let zero = Options { max_bytes: 0, max_depth: 0 }
+    assert output_probe([""], 0, zero) is .Ok("")
+    assert output_probe(["a"], 0, zero) is .Err(.Bytes)
+    assert output_probe([], 1, zero) is .Err(.Depth)
+}
+
+test "printer failure codes and origins" {
+    let reasons = [Reason.Bytes, Reason.Depth, Reason.Syntax, Reason.Missing, Reason.Ambiguous]
+    let codes = ["PRINT_BYTE_LIMIT", "PRINT_DEPTH_LIMIT", "PRINT_INVALID_SYNTAX",
+                 "PRINT_OPERATION_NOT_FOUND", "PRINT_AMBIGUOUS_OPERATION"]
+    let span = graphql.Span { start: 2, end: 7 }
+    for i in 0..reasons.len() {
+        let report = failure(reasons[i], 1, .None, .Some(span))
+        assert report.failed() && !report.truncated()
+        assert report.issues().len() == 1 && report.issues()[0].code == codes[i]
+        assert report.issues()[0].primary == graphql.Origin.Synthetic
+        assert report.excerpt(0).is_none() && report.position(0).is_none()
+    }
+    let .Ok(sources) = graphql.load_sources([graphql.SourceInput { name: "test", text: "{ first }" }],
+                                            graphql.Options {}, 1) else { assert false
+        return }
+    let .Some(doc) = sources.at(0) else { assert false
+        return }
+    let located = failure(.Bytes, 1, .Some(doc.root()), .Some(span))
+    assert located.excerpt(0) == .Some("first")
+    assert located.issues()[0].primary == graphql.Origin.Source { name: "test", span }
+    let hidden = failure(.Depth, 0, .Some(doc.root()), .Some(span))
+    assert hidden.failed() && hidden.truncated() && hidden.issues().is_empty()
+    assert hidden.excerpt(0).is_none()
+}
+
+// Keep the parser's full snapshot for the immutability check. Only the
+// round trip may lose spans and the notation used for decoded strings.
+priv fn snapshot_of(n: graphql.Node) -> str {
+    let out = ""
+    graphql.snapshot(n, mut out)
+    out
+}
+
+priv fn same_syntax(a: graphql.Node, b: graphql.Node) -> bool {
+    if a.kind != b.kind || a.role != b.role || a.value != b.value || a.repeatable != b.repeatable ||
+       a.children.len() != b.children.len() || (a.kind != .StringValue && a.block != b.block) { return false }
+    for i in 0..a.children.len() {
+        if !same_syntax(a.children[i], b.children[i]) { return false }
+    }
+    true
+}
