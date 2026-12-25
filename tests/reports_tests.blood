@@ -45,8 +45,8 @@ test "document report omits unavailable text and positions" {
                    Origin.Source { name: "a", span: Span { start: 8, end: 9 } },
                    Origin.Source { name: "b", span: Span { start: 0, end: 7 } },
                    Origin.Source { name: "absent", span: Span { start: 0, end: 0 } }] {
-        assert excerpt_of(report, origin).is_none()
-        assert position_of(report, origin).is_none()
+        assert excerpt_of(report.texts, origin).is_none()
+        assert position_of(report.texts, origin).is_none()
     }
 }
 
@@ -126,4 +126,44 @@ test "document report CRLF scalar columns and EOF" {
     assert report.issues()[0].primary == Origin.Source { name: "short.graphql", span: Span { start: 1, end: 1 } }
     assert report.position(0) == .Some(Position { offset: 1, line: 1, column: 2 })
     assert report.excerpt(0) == .Some("")
+}
+
+priv fn colliding_site() -> Origin {
+    .Source { name: "main.graphql", span: Span { start: 19, end: 26 } }
+}
+
+priv fn mixed_report(a: SourceSet, b: SourceSet) -> DocumentReport {
+    let log = IssueLog { limit: 2 }
+    bound_issue(mut log, DocumentIssue {
+        code: "Z", message: "evicted", primary: colliding_site()
+    }, SchemaSites { primary: true })
+    bound_issue(mut log, DocumentIssue {
+        code: "B", message: "schema first", primary: colliding_site(), related: [colliding_site()]
+    }, SchemaSites { primary: true })
+    bound_issue(mut log, DocumentIssue {
+        code: "A", message: "operation first", primary: colliding_site(),
+        related: [colliding_site(), colliding_site()]
+    }, SchemaSites { related: [1] })
+    validation_report(.Some(a), b, move log)
+}
+
+priv fn after_disposal() -> Option<DocumentReport> {
+    let ops: Vec<SourceInput> = [SourceInput { name: "main.graphql", text: "{ value(n:         \"wrong\") }" }]
+    let sdl: Vec<SourceInput> = [SourceInput { name: "main.graphql", text: "type Query { value(n: Int!): ID }" }]
+    let .Ok(a) = load_sources(ops, Options {}, 1) else { return .None }
+    let .Ok(b) = load_sources(sdl, Options {}, 1) else { return .None }
+    .Some(mixed_report(a, b))
+}
+
+test "document report keeps both owners through eviction and sorting" {
+    let .Some(r) = after_disposal() else { assert false
+        return }
+    assert r.failed() && r.truncated() && r.issues().len() == 2
+    assert r.texts.len() == 1 && r.schema_texts.len() == 1
+    assert r.issues()[0].code == "A" && r.issues()[1].code == "B"
+    assert r.excerpt(0) == .Some("\"wrong\"") && r.excerpt(1) == .Some("n: Int!")
+    assert r.related_excerpt(0, 0) == r.excerpt(0) && r.related_excerpt(0, 1) == r.excerpt(1)
+    assert r.related_excerpt(1, 0) == r.excerpt(0)
+    assert r.position(0) == .Some(Position { offset: 19, column: 20 })
+    assert r.related_position(0, 1) == r.position(0)
 }

@@ -1,7 +1,7 @@
 namespace graphql.print
 
 // Independent expected wire text. Hashing is only a test of identity.
-priv fn profile_text() -> str {
+fn profile_text() -> str {
     "query Profile($$id: ID!, $$first: Int!) { user(id: $$id) { name label: nickname posts(first: $$first) { title } } }"
 }
 
@@ -49,7 +49,7 @@ priv fn variable_definition(name: str, type_name: str) -> graphql.Node {
 }
 
 // Build the DSL case without parsing, text recovery or client dependencies.
-priv fn profile_document(alias: str) -> graphql.Node {
+fn profile_document(alias: str) -> graphql.Node {
     let op = graphql.Node { kind: .OperationDefinition, value: "query" }
     op.add(.Name, name_node("Profile"))
     op.add(.VariableDefinitions, variable_definition("id", "ID"))

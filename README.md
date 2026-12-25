@@ -12,6 +12,8 @@ fragments used by one operation. Each location keeps its original source.
 The [versioned printer](docs/api.md#executable-printing) writes deterministic
 UTF-8 from parsed or constructed syntax. The [schema compiler](docs/api.md#schema-compilation)
 links named SDL files and provides read-only access to the resulting schema.
+Use [operation validation](docs/api.md#operation-validation) to check a complete
+indexed collection or a constructed document against that schema.
 
 ## Install from GitHub
 
@@ -31,7 +33,7 @@ git clone https://github.com/cjanietz/graphql.blood.git graphql
 ## Use a local checkout
 
 Use Blood 0.0.20 and Clang 16 or newer. From the repository root run
-`sh tests/consumer.sh` to compile the eight examples in a temporary workspace.
+`sh tests/consumer.sh` to compile the nine examples in a temporary workspace.
 The test runner expects one passing check per example and removes its workspace on exit.
 
 For your own workspace, put this checkout in a directory named `graphql`
@@ -52,9 +54,10 @@ Copy any example into client as a file ending in `_tests.blood` and run
 - [Inspect types and follow a spread to a variable in another file](examples/documents.blood.example)
 - [Print GraphQL syntax and handle a byte limit](examples/printing.blood.example)
 - [Compile a schema and inspect a report](examples/compiled_schema.blood.example)
+- [Validate operations from an index or detached tree](examples/validation.blood.example)
 
-These use the public `graphql`, `graphql.ast`, `graphql.print` and
-`graphql.schema` namespaces. Helpers such as `compare_locations` in the
+These use the public `graphql`, `graphql.ast`, `graphql.print`, `graphql.schema`
+and `graphql.validate` namespaces. Helpers such as `compare_locations` in the
 library tests are internal. See the [API and limits](docs/api.md),
 [tree guide](docs/ast.md) and [diagnostics](docs/diagnostics.md).
 

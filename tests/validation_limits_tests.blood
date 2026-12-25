@@ -1,0 +1,112 @@
+namespace graphql.validate
+
+@derive(Copy)
+priv enum Form { Indexed, Reversed, Detached }
+
+priv fn check_graph(definitions: str, form: Form, spreads: u64, work: u64, code: str) needs { std.test.Asserts } {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let query = "query Deep { ...F0 }"
+    let opts = Options { max_work: work, max_spreads: spreads, max_field_pairs: 0 }
+    if form is .Detached {
+        let .Ok(t) = graphql.parse_with("$query $definitions", graphql.Options { max_depth: 1 }) else { assert false
+            return }
+        expect_result(document(s.view(), .Detached(t.root), opts), code)
+    } else {
+        let files: Vec<graphql.SourceInput> = [file("definitions", definitions), file("operation", query)]
+        if form is .Reversed { files.reverse() }
+        match move indexed(files) {
+            .Ok(index) => expect_result(document(s.view(), .Indexed(index), opts), code),
+            .Err(r) => { assert code == "FRAGMENT_CYCLE" && r.issues()[0].code == code }
+        }
+    }
+}
+
+priv fn chain(last: str) -> str fails { std.Malformed } {
+    let text = std.bytes.Bytes.new()
+    for i in 0..999 {
+        let next = i + 1
+        text.push_str("fragment F$i on Query { ...F$next } ")
+    }
+    text.push_str("fragment F999 on Query { $last }")
+    std.bytes.Bytes.into_str(move text)?
+}
+
+// A thousand definitions and one validation call fit in the VM's per-test
+// budget. Check each order and each exact or exhausted limit independently.
+test "validation thousand fragment chain" { check_graph(chain("id")?, .Indexed, 1000, 9005, "") }
+test "validation thousand fragment work" { check_graph(chain("id")?, .Indexed, 1000, 9004, "VALIDATION_LIMIT") }
+test "validation thousand fragment chain reversed" { check_graph(chain("id")?, .Reversed, 1000, 9005, "") }
+test "validation thousand fragment work reversed" { check_graph(chain("id")?, .Reversed, 1000, 9004, "VALIDATION_LIMIT") }
+test "validation thousand fragment chain detached" { check_graph(chain("id")?, .Detached, 1000, 9005, "") }
+test "validation thousand fragment work detached" { check_graph(chain("id")?, .Detached, 1000, 9004, "VALIDATION_LIMIT") }
+test "validation empty fragment chain" { check_graph(chain("")?, .Indexed, 1000, 8003, "") }
+test "validation empty fragment work" { check_graph(chain("")?, .Indexed, 1000, 8002, "VALIDATION_LIMIT") }
+test "validation empty fragment chain reversed" { check_graph(chain("")?, .Reversed, 1000, 8003, "") }
+test "validation empty fragment work reversed" { check_graph(chain("")?, .Reversed, 1000, 8002, "VALIDATION_LIMIT") }
+test "validation empty fragment chain detached" { check_graph(chain("")?, .Detached, 1000, 8003, "") }
+test "validation empty fragment work detached" { check_graph(chain("")?, .Detached, 1000, 8002, "VALIDATION_LIMIT") }
+test "validation thousand fragment spread limit" { check_graph(chain("id")?, .Indexed, 999, 9005, "SPREAD_LIMIT") }
+test "validation thousand fragment cycle" { check_graph(chain("...F0")?, .Indexed, 1001, 9005, "FRAGMENT_CYCLE") }
+test "validation thousand fragment cycle detached" { check_graph(chain("...F0")?, .Detached, 1001, 9005, "FRAGMENT_CYCLE") }
+
+priv fn diamonds(form: Form) needs { std.test.Asserts } {
+    let text = ""
+    for i in 0..64 {
+        let next = i + 1
+        text.push("fragment F$i on Query { ...L$i ...R$i } ")
+        text.push("fragment L$i on Query { ...F$next } fragment R$i on Query { ...F$next } ")
+    }
+    text.push("fragment F64 on Query { id }")
+    check_graph(text, form, 257, 1998, "")
+    check_graph(text, form, 257, 1997, "VALIDATION_LIMIT")
+    check_graph(text, form, 256, 1998, "SPREAD_LIMIT")
+}
+
+test "validation diamond work is bounded by the graph" { diamonds(.Indexed) }
+test "validation diamond work reversed" { diamonds(.Reversed) }
+test "validation diamond work detached" { diamonds(.Detached) }
+
+test "validation lazy wide pair enumeration" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let many = std.text.repeat(" k:id", 1024)
+    let .Ok(t) = graphql.parse("{$many }") else { assert false
+        return }
+    let opts = Options { max_work: 3075, max_field_pairs: 0 }
+    expect_result(document(s.view(), .Detached(t.root), opts), "VALIDATION_LIMIT")
+}
+
+test "validation wide alias budgets" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let many = std.text.repeat(" k:id", 64)
+    let .Ok(t) = graphql.parse("{$many }") else { assert false
+        return }
+    // 194 syntax units and C(64,2) comparisons.
+    let opts = Options { max_work: 2210, max_field_pairs: 2016 }
+    assert document(s.view(), .Detached(t.root), opts).is_ok()
+    opts.max_field_pairs -= 1
+    expect_result(document(s.view(), .Detached(t.root), opts), "VALIDATION_LIMIT")
+}
+
+test "validation wide alias work" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let many = std.text.repeat(" k:id", 64)
+    assert many.len() == 320
+    exact_work(s, "{$many }", 2210)
+}
+
+test "validation many independent keys" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let names = std.bytes.Bytes.new()
+    for i in 0..1024 { names.push_str(" k$i:id") }
+    let distinct = std.bytes.Bytes.into_str(move names)?
+    let .Ok(keys) = graphql.parse("{$distinct }") else { assert false
+        return }
+    let opts = Options { max_work: 3074, max_field_pairs: 0 }
+    assert document(s.view(), .Detached(keys.root), opts).is_ok()
+    exact_work(s, "{$distinct }", 3074)
+}

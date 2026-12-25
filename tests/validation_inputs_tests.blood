@@ -1,0 +1,223 @@
+namespace graphql.validate
+
+test "validation literal boundaries" {
+    let compiled = schema_for("enum State { OPEN } type Query { f(n: Int id: ID x: Float b: Boolean s: String e: State): ID }")
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    for value in ["-2147483648", "2147483647", "-2147483649", "2147483648"] {
+        both(s, "{ f(id:$value x:$value) }", "")
+    }
+    for value in ["-2147483648", "2147483647", "0"] { both(s, "{ f(n:$value) }", "") }
+    both(s, "{ f(id:123456789012345678901234567890 b:true s:\"true\" e:OPEN x:1.0) }", "")
+    both(s, "{ f(id:\"true\" b:false s:\"OPEN\" x:1e-10) }", "")
+    for bad in ["n:-2147483649", "n:2147483648", "n:1.0", "id:1.0", "x:1e9999", "x:\"1\"", "s:true", "s:OPEN", "b:\"true\"", "e:\"OPEN\"", "e:OTHER"] {
+        both(s, "{ f($bad) }", "INVALID_VALUE")
+    }
+}
+
+priv fn argument_report() -> Option<graphql.DocumentReport> {
+    let .Ok(s) = compile_files([file("main.graphql", "type Query { value(n: Int!): ID }")]) else { return .None }
+    let .Ok(index) = indexed([file("main.graphql", "{ value(n:         \"wrong\") }")]) else { return .None }
+    let .Err(r) = validate_default(s, .Indexed(index)) else { return .None }
+    .Some(move r)
+}
+
+test "validation coincident schema and operation excerpts" {
+    let .Some(r) = argument_report() else { assert false
+        return }
+    let issue = r.issues()[0]
+    assert issue.code == "INVALID_VALUE" && issue.coordinate == .Some("Query.value(n:)")
+    assert issue.primary == graphql.Origin.Source { name: "main.graphql", span: graphql.Span { start: 19, end: 26 } }
+    assert issue.related[0] == issue.primary
+    assert r.excerpt(0) == .Some("\"wrong\"") && r.related_excerpt(0, 0) == .Some("n: Int!")
+    assert r.position(0) == r.related_position(0, 0)
+}
+
+priv fn exact_work(s: graphql.schema.Schema, query: str, units: u64) needs { std.test.Asserts } {
+    let .Ok(t) = graphql.parse(query) else { assert false
+        return }
+    let .Ok(index) = indexed([file("query", query)]) else { assert false
+        return }
+    for n in [units, units - 1] {
+        let options = Options { max_work: n }
+        let code = if n == units { "" } else { "VALIDATION_LIMIT" }
+        expect_result(document(s.view(), .Detached(t.root), options), code)
+        expect_result(document(s.view(), .Indexed(index), options), code)
+    }
+}
+
+test "validation supplied and omitted arguments" {
+    let .Ok(s) = schema_for("directive @page(first: Int!) on FIELD
+        type Query { feed(first: Int!, public: Boolean! = false): ID f(x: Int! = 0 y: Boolean! = false): ID }") else {
+        assert false
+        return
+    }
+    both(s, "{ feed(first: 0) @page(first: 1) f }", "")
+    both(s, "{ f(y: true x: 1) }", "")
+    both(s, "{ feed(first: 0 public:null) }", "INVALID_VALUE")
+    both(s, "{ f(x:null) }", "INVALID_VALUE")
+    both(s, "{ feed(first:0) @page(first:null) }", "INVALID_VALUE")
+    both(s, "{ __type { name } }", "MISSING_ARGUMENT")
+    both(s, "{ __type(name:1) { name } }", "INVALID_VALUE")
+    both(s, "{ __type(name:\"Query\", extra:true) { name } }", "UNKNOWN_ARGUMENT")
+    for owner in ["feed", "feed(first:1) @page"] {
+        both(s, "{ $owner(First:2) }", "UNKNOWN_ARGUMENT")
+        both(s, "{ $owner(first:1 first:2) }", "DUPLICATE_ARGUMENT")
+        both(s, "{ $owner }", "MISSING_ARGUMENT")
+    }
+    let .Ok(index) = indexed([file("ops", "{ feed @page }")]) else { assert false
+        return }
+    let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 3 }) else { assert false
+        return }
+    assert r.issues().len() == 2 && r.excerpt(0) == .Some("feed @page") && r.excerpt(1) == .Some("@page")
+    assert r.related_excerpt(0, 0) == .Some("first: Int!") && r.related_excerpt(1, 0) == .Some("first: Int!")
+    assert r.issues()[0].coordinate == .Some("Query.feed(first:)") && r.issues()[1].coordinate == .Some("@page(first:)")
+    exact_work(s, "{ f }", 6)
+}
+
+test "validation precise directive locations" {
+    let .Ok(s) = schema_for("directive @q on QUERY directive @m on MUTATION directive @s on SUBSCRIPTION
+        directive @v on VARIABLE_DEFINITION directive @def on FRAGMENT_DEFINITION
+        directive @tag(v: Int!) repeatable on FIELD | FRAGMENT_SPREAD directive @inl on INLINE_FRAGMENT
+        type Query { id: ID } type Mutation { write: ID } type Subscription { updates: ID }") else {
+        assert false
+        return
+    }
+    let query = "query Q($$n: Int! @v) @q { ...F @tag(v: 2) ... @inl { id @tag(v: 1) @tag(v: $$n) } }
+        fragment F on Query @def { id } mutation M @m { write } subscription S @s { updates }"
+    both(s, query, "")
+    let .Ok(t) = graphql.parse(query) else { assert false
+        return }
+    let before = snapshot(t.root)
+    let .Ok(v) = validate_default(s, .Detached(t.root)) else { assert false
+        return }
+    assert v.operation_count() == 3 && snapshot(t.root) == before
+    for bad in ["query @tag(v:1) { id }", "mutation @s { write }", "subscription @m { updates }",
+                "{ ... @tag(v:1) { id } }", "{ ...F } fragment F on Query @tag(v:1) { id }",
+                "{ ...F @inl } fragment F on Query { id }", "{ id @q }",
+                "query Q($$n: Int! @q) { id @tag(v:$$n) }"] {
+        both(s, bad, "DIRECTIVE_LOCATION")
+    }
+    both(s, "{ id @include(if:1) }", "INVALID_VALUE")
+    both(s, "{ id @skip(if:true) @tag(v:false) }", "INVALID_VALUE")
+    both(s, "{ ... @skip(if:true) { missing } }", "UNKNOWN_FIELD")
+    let .Ok(index) = indexed([file("op", "{ id @unknown(extra: 1) @skip(if:true) @skip(if:false) }")]) else { assert false
+        return }
+    let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 10 }) else { assert false
+        return }
+    assert r.issues().len() == 2 && r.issues()[0].code == "UNKNOWN_DIRECTIVE"
+    assert r.issues()[1].code == "DUPLICATE_DIRECTIVE" && r.related_excerpt(1, 0) == .Some("skip")
+}
+
+test "validation nested inputs and singleton lists" {
+    let .Ok(s) = schema_for("input Page { limit: Int! = 10 tags: [[String!]!]! }
+        input Defaults { n: Int! = 0 b: Boolean } type Query { feed(page: Page!): ID pages(in: [Page]): ID f(o: Defaults): ID }") else {
+        assert false
+        return
+    }
+    for value in ["\"news\"", "[]", "[[\"news\"]]", "[\"news\"]"] {
+        both(s, "{ feed(page:{tags:$value}) }", "")
+    }
+    for value in ["[[null]]", "[null]", "null", "[] limit:null", "[1]"] {
+        both(s, "{ feed(page:{tags:$value}) }", "INVALID_VALUE")
+    }
+    both(s, "{ feed(page:{}) }", "MISSING_INPUT_FIELD")
+    both(s, "{ feed(page:1) }", "INVALID_VALUE")
+    both(s, "{ pages(in:[{tags:[] bad:1}]) }", "UNKNOWN_INPUT_FIELD")
+    both(s, "{ pages(in:{tags:[] tags:[]}) }", "DUPLICATE_INPUT_FIELD")
+    both(s, "query Q($$s: String!) { feed(page:{tags: [[$$s]]}) }", "")
+    exact_work(s, "{ f(o:{}) }", 10)
+}
+
+test "validation OneOf literal cardinality" {
+    let compiled = schema_for("input Choice @oneOf { name: String id: ID } type Query { f(c: Choice): ID }")
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    for value in ["{id:7}", "{name:\"Ada\"}", "null"] { both(s, "{ f(c:$value) }", "") }
+    for value in ["{}", "{id:null}", "{name:\"Ada\" id:7}"] { both(s, "{ f(c:$value) }", "INVALID_ONE_OF") }
+    both(s, "{ f(c:{other:7}) }", "UNKNOWN_INPUT_FIELD")
+    both(s, "{ f(c:{id:7 id:7}) }", "DUPLICATE_INPUT_FIELD")
+    both(s, "{ f(c:{id:7 id:7}) }", "INVALID_ONE_OF")
+}
+
+priv fn checked_slug(move schema: graphql.schema.SchemaView, move input: Input) -> Result<ValidatedDocument, graphql.DocumentReport> {
+    document_with(schema, input, Options {}, |key, value| {
+        key == "Slug" && value.kind == .StringValue && value.value == "abc"
+    })
+}
+
+test "validation strict scalar checking is per call" {
+    let .Ok(s) = schema_for("scalar Slug type Query { find(key: Slug!): String f(x: Slug): ID }") else {
+        assert false
+        return
+    }
+    let body = "{ find(key:\"abc\") }"
+    both(s, body, "INVALID_SCALAR_LITERAL")
+    let .Ok(index) = indexed([file("src", body)]) else { assert false
+        return }
+    let .Ok(d) = checked_slug(s.view(), .Indexed(index)) else { assert false
+        return }
+    assert d.operation_count() == 1 && d.unchecked_literals().is_empty()
+    let captured = {
+        let allowed = "abc"
+        document_with(s.view(), .Indexed(index), Options {}, |_, value| { value.value == allowed })
+    }
+    assert captured is .Ok(saved) && saved.operation_count() == 1
+    let .Ok(bad) = graphql.parse("{ find(key:\"def\") }") else { assert false
+        return }
+    expect_result(checked_slug(s.view(), .Detached(bad.root)), "INVALID_SCALAR_LITERAL")
+    both(s, "{ f(x:null) }", "")
+    both(s, "query Q($$key: Slug!) { find(key:$$key) }", "")
+    both(s, "{ find(key:null) }", "INVALID_VALUE")
+    both(s, "query Q($$key: Slug! = \"abc\") { find(key:$$key) }", "INVALID_SCALAR_LITERAL")
+}
+
+test "validation opaque literal records" {
+    let .Ok(s) = schema_for("scalar Slug input Filter { keys: [Slug!]! }
+        type Query { f(key: Slug input: Filter): ID }") else { assert false
+        return }
+    let .Ok(index) = indexed([file("src", "query Q($$k: Slug = \"abc\") {
+        f(key: $$k input:{keys:[\"one\", \"two\"]}) other:f(key:null) }")]) else { assert false
+        return }
+    let opts = Options { scalar_policy: .Opaque, max_issues: 0 }
+    let .Ok(d) = document_with(s.view(), .Indexed(index), opts, |_, _| { false }) else { assert false
+        return }
+    let sites: view Vec<UncheckedLiteral> = d.unchecked_literals()
+    assert sites.len() == 3 && sites[0].scalar.name() == "Slug" && sites[0].declaration.is_none()
+    assert sites[0].variable is .Some(v) && v.original() == .Some("$$k: Slug = \"abc\"")
+    assert sites[1].at.original() == .Some("\"one\"") && sites[2].at.original() == .Some("\"two\"")
+    assert sites[1].declaration is .Some(a) && a.coordinate() == .Some("Filter.keys")
+    assert sites[2].scalar.name() == "Slug" && sites[2].at.syntax().value == "two"
+    for text in ["{ f(input:{keys:[null]}) }", "{ f(input:{keys:null}) }", "{ f(input:{}) }"] {
+        let .Ok(t) = graphql.parse(text) else { assert false
+            return }
+        assert document(s.view(), .Detached(t.root), opts).is_err()
+    }
+}
+
+test "validation tooling records on shared extension" {
+    let .Ok(s) = compile_files([
+        file("base", "type Query { id: ID } enum State { OLD @deprecated } input Filter { state: State @deprecated }
+            directive @tag @deprecated(reason:\"retired\") on FIELD"),
+        file("extension", "extend type Query { old(arg: Filter @deprecated): ID @deprecated(reason:\"use id\") }")
+    ]) else { assert false
+        return }
+    let .Ok(index) = indexed([file("operations", "query A { ...F } query B { ...F }"),
+        file("fragment", "fragment F on Query { alias:old(arg:{state:OLD}) @tag }")]) else { assert false
+        return }
+    let .Ok(d) = document(s.view(), .Indexed(index), Options { max_issues: 0 }) else { assert false
+        return }
+    let docs: view Vec<DeprecatedUse> = d.deprecated_uses()
+    let names = ["Query.old", "Query.old(arg:)", "Filter.state", "State.OLD", "@tag"]
+    let text = ["old", "arg", "state", "OLD", "tag"]
+    assert docs.len() == 5 && d.operation_count() == 2
+    for i in 0..names.len() {
+        assert docs[i].declaration.coordinate() == .Some(names[i].clone())
+        assert docs[i].at.original() == .Some(text[i].clone())
+        assert docs[i].at.origin() is .Source { name, .. } && name == "fragment"
+    }
+    assert docs[0].declaration.origin() is .Source { name, .. } && name == "extension"
+    assert docs[0].declaration.deprecation_reason() == .Some("use id")
+    assert docs[2].declaration.deprecation_reason() == .Some("No longer supported")
+    assert docs[4].declaration.deprecation_reason() == .Some("retired")
+}

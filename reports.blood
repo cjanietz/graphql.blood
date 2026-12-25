@@ -13,10 +13,25 @@ pub struct DocumentIssue {
     pub parser_kind: Option<ErrorKind> = .None
 }
 
-/// Source buffers are shared by all retained locations for that name.
+// Only validation combines two independent file sets. Unmarked sites use
+// the original report domain. A logical name is unique within each domain.
+struct SchemaSites {
+    primary: bool = false
+    related: Vec<u64> = []
+}
+
+priv fn SchemaSites.owns(sites: SchemaSites, j: Option<u64>) -> bool {
+    let .Some(index) = j else { return sites.primary }
+    for i in sites.related { if i == index { return true } }
+    false
+}
+
+/// Source buffers are shared within each source collection.
 pub struct DocumentReport {
     priv issues: Vec<DocumentIssue> = []
     priv texts: Map<str, str> = Map.new<str, str>()
+    priv schema_texts: Map<str, str> = Map.new<str, str>()
+    priv bindings: Map<u64, SchemaSites> = Map.new<u64, SchemaSites>()
     priv failed: bool = false
     priv truncated: bool = false
 }
@@ -27,39 +42,44 @@ pub fn DocumentReport.failed(report: DocumentReport) -> bool { report.failed }
 
 pub fn DocumentReport.truncated(report: DocumentReport) -> bool { report.truncated }
 
-priv fn excerpt_of(report: DocumentReport, origin: Origin) -> Option<str> {
+priv fn buffers(report: DocumentReport, i: u64, j: Option<u64>) -> view Map<str, str> {
+    if report.bindings.get_view(i) is .Some(sites) && sites.owns(j) { return report.schema_texts }
+    report.texts
+}
+
+priv fn excerpt_of(texts: Map<str, str>, origin: Origin) -> Option<str> {
     let .Source { name, span } = origin else { return .None }
-    let .Some(text) = report.texts.get_view(name) else { return .None }
+    let .Some(text) = texts.get_view(name) else { return .None }
     original_text(text, span)
 }
 
-priv fn position_of(report: DocumentReport, origin: Origin) -> Option<Position> {
+priv fn position_of(texts: Map<str, str>, origin: Origin) -> Option<Position> {
     let .Source { name, span } = origin else { return .None }
-    let .Some(text) = report.texts.get_view(name) else { return .None }
+    let .Some(text) = texts.get_view(name) else { return .None }
     checked_position(text, span)
 }
 
 /// Resolve through the report's own entries so another report cannot supply a range.
 pub fn DocumentReport.excerpt(report: DocumentReport, i: u64) -> Option<str> {
     let .Some(issue) = report.issues.get_view(i) else { return .None }
-    excerpt_of(report, issue.primary)
+    excerpt_of(buffers(report, i, .None), issue.primary)
 }
 
 pub fn DocumentReport.position(report: DocumentReport, i: u64) -> Option<Position> {
     let .Some(issue) = report.issues.get_view(i) else { return .None }
-    position_of(report, issue.primary)
+    position_of(buffers(report, i, .None), issue.primary)
 }
 
 pub fn DocumentReport.related_excerpt(report: DocumentReport, i: u64, j: u64) -> Option<str> {
     let .Some(issue) = report.issues.get_view(i) else { return .None }
     let .Some(origin) = issue.related.get_view(j) else { return .None }
-    excerpt_of(report, origin)
+    excerpt_of(buffers(report, i, .Some(j)), origin)
 }
 
 pub fn DocumentReport.related_position(report: DocumentReport, i: u64, j: u64) -> Option<Position> {
     let .Some(issue) = report.issues.get_view(i) else { return .None }
     let .Some(origin) = issue.related.get_view(j) else { return .None }
-    position_of(report, origin)
+    position_of(buffers(report, i, .Some(j)), origin)
 }
 
 priv fn parser_issue(error: Diagnostic) -> DocumentIssue {
@@ -88,6 +108,7 @@ priv struct PendingIssue {
     issue: DocumentIssue
     order: u64
     cycle: Option<IssuePath>
+    sites: Option<SchemaSites>
 }
 
 struct IssueLog {
@@ -127,9 +148,17 @@ fn record_issue(mut log: IssueLog, move issue: DocumentIssue) {
 }
 
 fn queue_issue(mut log: IssueLog, move issue: DocumentIssue, cycle: Option<IssuePath>) {
+    enqueue(mut log, move issue, cycle, .None)
+}
+
+fn bound_issue(mut log: IssueLog, move issue: DocumentIssue, move sites: SchemaSites) {
+    enqueue(mut log, move issue, .None, .Some(move sites))
+}
+
+priv fn enqueue(mut log: IssueLog, move issue: DocumentIssue, cycle: Option<IssuePath>, move sites: Option<SchemaSites>) {
     log.count += 1
     if log.limit == 0 { return }
-    let entry = PendingIssue { issue: move issue, order: log.count, cycle }
+    let entry = PendingIssue { issue: move issue, order: log.count, cycle, sites: move sites }
     if log.pending.len() < log.limit {
         log.pending.push(move entry)
     } else if log.pending.peek_view() is .Some(worst) && entry.cmp(worst) == .Less {
@@ -137,7 +166,7 @@ fn queue_issue(mut log: IssueLog, move issue: DocumentIssue, cycle: Option<Issue
     }
 }
 
-priv fn finish_report(move log: IssueLog) -> DocumentReport {
+fn finish_report(move log: IssueLog) -> DocumentReport {
     sorted_report(move log, |_| { [] })
 }
 
@@ -150,11 +179,30 @@ priv fn sorted_report(move log: IssueLog, related: |IssuePath| -> Vec<Origin>) -
     let IssueLog { pending, .. } = move log
     let sorted = std.BinaryHeap.into_sorted_vec(move pending)
     for entry in move sorted {
-        let PendingIssue { issue, cycle, .. } = move entry
+        let PendingIssue { issue, cycle, sites, .. } = move entry
+        if move sites is .Some(s) { report.bindings.insert(report.issues.len(), move s) }
         if cycle is .Some(path) { issue.related = related(path) }
         report.issues.push(move issue)
     }
     report
+}
+
+// Keep only files needed by entries surviving heap eviction and sorting.
+fn validation_report(input: Option<view SourceSet>, schema: SourceSet, move log: IssueLog) -> DocumentReport {
+    let report = finish_report(move log)
+    for i in 0..report.issues.len() {
+        let issue = report.issues[i]
+        let sites = report.bindings.get_view(i)
+        if sites is .Some(s) && s.primary {
+            retain_origin(mut report.schema_texts, schema, issue.primary)
+        } else if input is .Some(files) { retain_origin(mut report.texts, files, issue.primary) }
+        for j in 0..issue.related.len() {
+            if sites is .Some(s) && s.owns(.Some(j)) {
+                retain_origin(mut report.schema_texts, schema, issue.related[j])
+            } else if input is .Some(files) { retain_origin(mut report.texts, files, issue.related[j]) }
+        }
+    }
+    move report
 }
 
 /// Bind an output failure to the document owning the current definition.

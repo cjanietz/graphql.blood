@@ -168,3 +168,96 @@ Removing its default reports `Query.items(limit:)`. The return type may
 narrow to `[Post!]!` when `Post` implements `Node`. Deprecating just the
 implementation field highlights `deprecated` and relates the current
 interface field. See [type relationships](api.md#type-relationships).
+
+## Operation validation
+
+`graphql.validate.document` returns the existing `DocumentReport` on failure.
+A detached operation always has synthetic sites. Copied spans confer no
+ownership. Preserve the document or index to retry with different options.
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_EXECUTABLE_SYNTAX` | A constructed document violates the executable grammar, including a bad child role, name, token or constant position. |
+| `VALIDATION_LIMIT` | The first excess work unit or field pair, or detached syntax beyond the depth ceiling of 64. |
+| `SPREAD_LIMIT` | The first excess named spread during detached preparation or semantic reachability. |
+| `EXPECTED_EXECUTABLE` | A schema definition or extension occurs among the inputs. |
+| `MISSING_OPERATION` | An empty set or a fragment library has no operation. The site is synthetic. |
+| `LONE_ANONYMOUS_OPERATION` | An unnamed operation shares the collection with another operation. |
+| `MISSING_OPERATION_ROOT` | No schema root for this operation kind. |
+| `UNUSED_FRAGMENT` | No operation transitively reaches this fragment. |
+
+Detached grammar checks precede graph resolution. A failed graph keeps its
+[document codes](#document-reports) and stops semantic analysis. Semantic
+errors leave `parser_kind` absent. The earliest issues in document order
+survive even when discovered later. A zero issue limit still reports a
+truncated failure. Related schema locations resolve against their own source
+collection, including when a query has an identical filename and range.
+
+### Selection issues
+
+| Code | Primary site |
+| --- | --- |
+| `UNKNOWN_FIELD` | Underlying field name. The coordinate identifies the known parent. |
+| `SELECTION_REQUIRED`, `SELECTION_FORBIDDEN` | Composite field missing a set or leaf field with a set. |
+| `UNKNOWN_TYPE`, `NON_COMPOSITE_FRAGMENT` | Unknown named type or a fragment condition that cannot select fields. |
+| `IMPOSSIBLE_SPREAD` | Spread name or inline condition. The related site identifies the declared condition or enclosing inline fragment. |
+
+In `{\r\n  f(arg: "😀") missing\r\n}` with actual CRLF pairs, a schema
+declaring only `Query.f(arg: String): ID` reports `missing` at bytes
+`[20, 27)`, line 2, scalar column 15. An unresolved parent suppresses errors
+that depend on its field signature. Independent siblings still receive checks.
+
+### Input issues
+
+| Code | Primary site and related information |
+| --- | --- |
+| `UNKNOWN_ARGUMENT`, `UNKNOWN_INPUT_FIELD` | Unknown name, with the owner declaration related. |
+| `DUPLICATE_ARGUMENT`, `DUPLICATE_INPUT_FIELD` | Later name, with the first name related. |
+| `MISSING_ARGUMENT`, `MISSING_INPUT_FIELD` | Field, directive or input object missing a required value, with its declaration related. |
+| `UNKNOWN_DIRECTIVE` | Unrecognized directive name. Its signature is unknown. |
+| `DIRECTIVE_LOCATION` | Directive name at a disallowed site, with its definition related. |
+| `DUPLICATE_DIRECTIVE` | Repeated non-repeatable directive name, with the first name related. |
+| `INVALID_VALUE` | Literal of the wrong kind, range, enum membership or nullability. |
+| `INVALID_ONE_OF` | Object with the wrong number of entries or a null member literal. |
+| `INVALID_SCALAR_LITERAL` | Non-null custom scalar literal without an accepting strict checker. |
+
+The [consumer](../examples/validation.blood.example) loads an operation
+`{ value(n:         "wrong") }` and a schema beginning with
+`type Query { value(n: Int!): ID`. Both inputs are named `main.graphql`.
+The `INVALID_VALUE` issue for `Query.value(n:)` and its related declaration
+both span `[19, 26)`. `excerpt(0)` returns `"wrong"` including its quotes
+and `related_excerpt(0, 0)` returns `n: Int!`.
+
+### Variable issues
+
+| Code | Primary site and related information |
+| --- | --- |
+| `DUPLICATE_VARIABLE` | Later declaration, with the first declaration in that operation related. |
+| `UNKNOWN_TYPE`, `VARIABLE_NOT_INPUT` | Unknown or output-only named type under any wrappers. |
+| `UNDEFINED_VARIABLE` | Use site, with the reaching operation related. |
+| `UNUSED_VARIABLE` | Declaration without a use in this operation or its reachable fragments. |
+| `VARIABLE_POSITION` | Incompatible use, with the operation's declaration and then the known schema input related. |
+
+For a fragment calling `user(id: $id)` where `id: ID!` is required,
+`query Good($id: ID!)` and `query Bad($id: ID)` produce a single position
+error at the fragment variable when both spread it. The first related
+excerpt is `$id: ID` from `Bad` and the second is `id: ID!` from the schema.
+Invalid variable defaults use the [input codes](#input-issues).
+
+### Field conflicts
+
+`FIELD_CONFLICT` identifies the later alias or field name and relates the
+earlier one. A nested conflict under two occurrences of `viewer` points to
+the child keys, even when each child comes from a different source. For
+`sound: bark` on two union branches returning `String` and `String!` the
+message identifies both types. The incompatible child or leaf is reported once
+per pair. An exhausted pair allowance instead produces `VALIDATION_LIMIT`
+at the later key of the first comparison beyond the allowance.
+
+### Subscription issues
+
+| Code | Primary site |
+| --- | --- |
+| `SUBSCRIPTION_ROOT_COUNT` | Subscription with zero or more than one applicable root response key. |
+| `SUBSCRIPTION_INTROSPECTION` | Underlying introspection name, including when aliased. |
+| `CONDITIONAL_SUBSCRIPTION_ROOT` | Root `@skip` or `@include` application, including on an inline fragment or repeated spread. |

@@ -1,9 +1,34 @@
 import unittest
 from check import (audit, evidence, coverage, schema_evidence, printer_evidence,
-                   compiler_evidence, FAMILIES, PRINTER_CASES, COMPILER_CASES)
+                   compiler_evidence, FAMILIES, PRINTER_CASES, COMPILER_CASES,
+                   validation_evidence, VALIDATION_RULES, VALIDATION_CASES, VALIDATION_REGRESSIONS)
 
 
 class Audit(unittest.TestCase):
+    def test_validation_controls(self):
+        self.assertEqual(len(set(VALIDATION_RULES)), 27)
+        self.assertEqual(len(set(VALIDATION_REGRESSIONS)), 6)
+        self.assertEqual(len(set(VALIDATION_CASES)), 136)
+        prefix = 'graphql.validate.validation '
+        rows = [dict(name=prefix + name, cached=False, observation=dict(stop='Complete', ran=1))
+                for name in VALIDATION_CASES]
+        self.assertEqual(validation_evidence(dict(choices=rows)), [])
+        extra = dict(rows[0], name=prefix + 'extra')
+        self.assertEqual(validation_evidence(dict(choices=rows + [extra])), ['validation: unlisted extra'])
+        for rule in VALIDATION_RULES:
+            for kind in ('accepts', 'rejects'):
+                name = f'{kind} {rule}'
+                other = [r for r in rows if r['name'] != prefix + name]
+                missing = [f'validation: missing or failed {name}']
+                self.assertEqual(validation_evidence(dict(choices=other)), missing)
+                target = dict(rows[0], name=prefix + name)
+                self.assertEqual(validation_evidence(dict(choices=rows + [target])),
+                                 [f'validation: duplicate {name}'])
+                for stop, ran, cached in [('Skipped', 0, False), ('Failed', 1, False),
+                                          ('Complete', 1, True), ('Complete', 0, False)]:
+                    result = dict(target, cached=cached, observation=dict(stop=stop, ran=ran))
+                    self.assertEqual(validation_evidence(dict(choices=other + [result])), missing)
+
     def test_compiler_evidence(self):
         self.assertEqual(len(COMPILER_CASES), 65)
         prefix = 'graphql.schema.compiler '

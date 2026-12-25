@@ -1,0 +1,203 @@
+namespace graphql.validate
+
+priv fn user_schema() -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    schema_for("type Query { viewer: User } type User { name: String other: String }")
+}
+
+test "validation merge considers the third occurrence" {
+    let .Ok(s) = user_schema() else { assert false
+        return }
+    let tail = "fragment F on User { label: name }"
+    let conflict = "{ viewer { label: name ...F ... on User { label: other @skip(if:true) } } } $tail"
+    both(s, conflict, "FIELD_CONFLICT")
+    both(s, "{ viewer { label: name ...F ... on User { other @skip(if:true) } } } $tail", "")
+    both(s, "query A { viewer { label: name } } query B { viewer { label: other } }", "")
+    let .Ok(index) = indexed([file("op", conflict)]) else { assert false
+        return }
+    let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 10 }) else { assert false
+        return }
+    assert r.issues().len() == 2 && r.excerpt(0) == .Some("label") && r.related_excerpt(0, 0) == .Some("label")
+    let .Ok(t) = graphql.parse("{ viewer { ...F @skip(if:true) ...F } } $tail") else { assert false
+        return }
+    let .Ok(v) = document(s.view(), .Detached(t.root), Options { max_field_pairs: 0 }) else { assert false
+        return }
+    assert v.facts.selections.sites[1].at.child(.Directives).is_some()
+    assert v.facts.selections.sites[2].at.child(.Directives).is_none()
+    assert v.facts.selections.sites[1].child == v.facts.selections.sites[2].child
+}
+
+test "validation merge retains compatible parent occurrences" {
+    let .Ok(s) = user_schema() else { assert false
+        return }
+    let .Ok(index) = indexed([file("op", "{ viewer { name } viewer { other } }")]) else { assert false
+        return }
+    let .Ok(v) = validate_default(s, .Indexed(index)) else { assert false
+        return }
+    let tree: view Selections = v.facts.selections
+    assert tree.sets[0] == [0u64, 2u64] && tree.sets[1] == [1u64] && tree.sets[2] == [3u64]
+    assert tree.sites[1].at.original() == .Some("name") && tree.sites[3].at.original() == .Some("other")
+}
+
+priv fn round_trip(s: graphql.schema.Schema, query: str, expected: str, code: str) needs { std.test.Asserts } {
+    both(s, query, code)
+    let .Ok(t) = graphql.parse(query) else { assert false
+        return }
+    let before = snapshot(t.root)
+    let .Ok(text) = graphql.print.operation(.Detached(t.root), .Sole, graphql.print.Options {}) else {
+        assert false
+        return
+    }
+    assert snapshot(t.root) == before && text == expected
+    both(s, text, code)
+}
+
+test "validation merge structural argument equality" {
+    let .Ok(s) = schema_for("input Filter { a: Int b: [Int] child: Filter }
+        type Query { search(n: Int = 2 filter: Filter id: ID x: Float s: String): ID }") else { assert false
+        return }
+    let ordered = "{ search(n: 2, filter: {a: 1, b: [2, 3]}) search(filter: {b: [2, 3], a: 1}, n: 2) }"
+    round_trip(s, ordered, "{ search(n: 2, filter: { a: 1, b: [2, 3] }) search(filter: { b: [2, 3], a: 1 }, n: 2) }", "")
+    both(s, "{ search(filter:{child:{a:1 b:[1]}}) search(filter:{child:{b:[1] a:1}}) }", "")
+    both(s, "{ search(s:\"\\u0041\") search(s:\"A\") }", "")
+    both(s, "query Q($$a: Int!) { search(n:$$a) search(n:$$a) }", "")
+    for query in ["{ search(filter:{b:[1,2]}) search(filter:{b:[2,1]}) }",
+                  "{ search(filter:{child:{b:[1]}}) search(filter:{child:{b:[1,2]}}) }",
+                  "query Q($$a: Int = 1 $$b: Int = 1) { search(n:$$a) search(n:$$b) }",
+                  "{ search(id:1) search(id:\"1\") }", "{ search(x:1) search(x:1.0) }",
+                  "{ search(x:1.0) search(x:1.00) }", "{ search search(n:2) }", "{ search(n:null) search }"] {
+        both(s, query, "FIELD_CONFLICT")
+    }
+}
+
+test "validation reviewed decoded block string merge" {
+    let .Ok(s) = schema_for("type Query { find(s: String): ID }") else { assert false
+        return }
+    round_trip(s, "{ find(s: \"\"\"abc\"\"\") find(s: \"abc\") }", "{ find(s: \"abc\") find(s: \"abc\") }", "")
+}
+
+priv fn pet_schema(dog: str, cat: str) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    schema_for("type Query { pet: Pet } union Pet = Dog | Cat type Dog { bark: $dog } type Cat { bark: $cat }
+        enum A { X } enum B { X } type D { title: String } type C { title: Int name: String }")
+}
+
+test "validation exclusive branches compare shape" {
+    let query = "{ pet { ... on Dog { sound: bark } ... on Cat { sound: bark } } }"
+    for other in ["String!", "Int", "[String]"] {
+        let .Ok(s) = pet_schema("String", other) else { assert false
+            return }
+        both(s, query, "FIELD_CONFLICT")
+    }
+    let .Ok(enums) = pet_schema("A", "B") else { assert false
+        return }
+    both(enums, query, "FIELD_CONFLICT")
+    let .Ok(list) = pet_schema("[String!]", "[String]") else { assert false
+        return }
+    both(list, query, "FIELD_CONFLICT")
+    let .Ok(mixed) = pet_schema("String", "C") else { assert false
+        return }
+    both(mixed, "{ pet { ... on Dog { sound: bark } ... on Cat { sound: bark { name } } } }", "FIELD_CONFLICT")
+    let .Ok(s) = pet_schema("String", "String!") else { assert false
+        return }
+    let .Ok(index) = indexed([file("pets", query)]) else { assert false
+        return }
+    let .Err(r) = validate_default(s, .Indexed(index)) else { assert false
+        return }
+    assert r.excerpt(0) == .Some("sound") && r.related_excerpt(0, 0) == .Some("sound")
+    assert r.position(0) is .Some(end) && r.related_position(0, 0) is .Some(first) && first.offset < end.offset
+    assert r.issues()[0].message == "Conflicting response key sound: incompatible types String and String!"
+    round_trip(s, query, query, "FIELD_CONFLICT")
+}
+
+test "validation nested shapes below exclusive lists" {
+    let .Ok(s) = pet_schema("[D!]!", "[C!]!") else { assert false
+        return }
+    both(s, "{ pet { ... on Dog { bark { title } } ... on Cat { bark { name } } } }", "")
+    both(s, "{ pet { ... on Dog { bark { title } } ... on Cat { bark { title:name } } } }", "")
+    let query = "{ pet { ... on Dog { bark { title } } ... on Cat { bark { title } } } }"
+    both(s, query, "FIELD_CONFLICT")
+    let .Ok(index) = indexed([file("query", query)]) else { assert false
+        return }
+    let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 10 }) else { assert false
+        return }
+    assert r.issues().len() == 1 && r.excerpt(0) == .Some("title") && r.related_excerpt(0, 0) == .Some("title")
+}
+
+test "validation merge conflicts across child paths" {
+    let .Ok(s) = user_schema() else { assert false
+        return }
+    let body = "{ viewer { label: name } viewer { label: other } }"
+    round_trip(s, body, body, "FIELD_CONFLICT")
+    for reverse in [false, true] {
+        let ops: Vec<graphql.SourceInput> = [file("query", "{ viewer { ...A } viewer { ...B } }"),
+            file("a", "fragment A on User { label: name }"), file("b", "fragment B on User { label: other }")]
+        if reverse { ops.reverse() }
+        let .Ok(index) = indexed(ops) else { assert false
+            return }
+        let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 5 }) else { assert false
+            return }
+        assert r.issues().len() == 1 && r.issues()[0].message == "Conflicting response key label: different fields name and other"
+        assert r.excerpt(0) == .Some("label") && r.related_excerpt(0, 0) == .Some("label")
+        assert r.issues()[0].primary is .Source { name, .. } && name == "b"
+        assert r.issues()[0].related[0] is .Source { name, .. } && name == "a"
+    }
+}
+
+test "validation abstract parents keep field identity" {
+    let compiled = schema_for("type Query { pet: Pet } union Pet = Dog | Cat
+        interface Voice { label: String } interface Noise { title: String }
+        type Dog implements Voice { label: String bark(n: Int): String }
+        type Cat implements Noise { title: String meow(n: Int): String }")
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    both(s, "{ pet { ... on Dog { sound:bark } ... on Cat { sound:meow } } }", "")
+    both(s, "{ pet { ... on Dog { sound:bark(n:1) } ... on Cat { sound:meow(n:2) } } }", "")
+    both(s, "{ pet { ... on Voice { sound:label } ... on Noise { sound:title } } }", "FIELD_CONFLICT")
+    both(s, "{ pet { ... on Voice { sound:label } ... on Cat { sound:meow } } }", "FIELD_CONFLICT")
+}
+
+test "validation merge comparison modes remain independent" {
+    let .Ok(s) = schema_for("type Query { pet: Pet card: Note } type Note { title: String text: String }
+        union Pet = Dog | Cat type Dog { dogNote: Note } type Cat { catNote: Note }") else {
+        assert false
+        return
+    }
+    let pet = "pet { ... on Dog { item: dogNote { ...A } } ... on Cat { item: catNote { ...B } } }"
+    let defs = "fragment A on Note { value: title } fragment B on Note { value: text }"
+    both(s, "{ $pet } $defs", "")
+    for query in ["{ $pet card { ...A ...B } } $defs", "{ card { ...A ...B } $pet } $defs"] {
+        both(s, query, "FIELD_CONFLICT")
+        let .Ok(index) = indexed([file("q", query)]) else { assert false
+            return }
+        let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 5 }) else { assert false
+            return }
+        assert r.issues().len() == 1 && r.excerpt(0) == .Some("value") && r.related_excerpt(0, 0) == .Some("value")
+    }
+}
+
+test "validation merge pair and work budgets" {
+    let .Ok(s) = schema_for("type Query { id: ID f(n: Int): ID }") else { assert false
+        return }
+    let query = "{ id id id }"
+    let .Ok(index) = indexed([file("q", query)]) else { assert false
+        return }
+    for n in [3u64, 2u64, 3u64] {
+        let result = document(s.view(), .Indexed(index), Options { max_field_pairs: n })
+        if n == 3 { assert result.is_ok() }
+        else {
+            let .Err(r) = result else { assert false
+                return }
+            assert r.issues()[0].code == "VALIDATION_LIMIT" && r.position(0) is .Some(p) && p.offset == 8
+        }
+    }
+    let .Ok(t) = graphql.parse("{ a:id b:id c:id }") else { assert false
+        return }
+    assert document(s.view(), .Detached(t.root), Options { max_field_pairs: 0 }).is_ok()
+    let source = "{ ...F ...F } fragment F on Query { id id }"
+    let .Ok(cached) = graphql.parse(source) else { assert false
+        return }
+    assert document(s.view(), .Detached(cached.root), Options { max_field_pairs: 1 }).is_ok()
+    assert document(s.view(), .Detached(cached.root), Options { max_field_pairs: 0 }).is_err()
+    exact_work(s, query, 11)
+    exact_work(s, "{ f(n:1) f(n:1) }", 19)
+    exact_work(s, source, 23)
+}

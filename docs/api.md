@@ -471,3 +471,215 @@ on two `TypeRef` values to include wrappers. `[Post!]!` satisfies `[Node]`
 and the reverse fails. Across owners the expected name is resolved in
 the candidate's schema. A missing name there returns false. See the
 [interface tests](../tests/compiler_interface_tests.blood).
+
+## Operation validation
+
+```blood
+graphql.validate.document(schema.view(), .Indexed(index), graphql.validate.Options {})
+graphql.validate.document(schema.view(), .Detached(tree.root), graphql.validate.Options {})
+```
+
+Both forms return `Result<graphql.validate.ValidatedDocument, graphql.DocumentReport>`.
+Keep the schema and the index or detached root alive while reading the success
+result. Its `operation_count()` includes every operation. A failure owns its
+[report](diagnostics.md#operation-validation), even after the inputs go away.
+See the [independent consumer](../examples/validation.blood.example).
+
+Use an index to preserve filenames and excerpts and reuse a checked graph.
+Use a detached `Document` node for edited or constructed syntax. The call checks
+the current tree, including constant positions and combined nesting through
+64, and treats all executable sites as synthetic. It neither changes the tree
+nor emits any bytes. Parsing and printing remain usable independently.
+
+`graphql.validate.Options` provides inclusive `max_work`, `max_spreads` and
+`max_field_pairs` allowances. All three default to the maximum unsigned 64-bit
+value. `max_issues` defaults to one. All allowances reset per call. Set finite
+values for untrusted documents and bound file count and bytes before loading.
+Each executable syntax node below the document costs one unit in preorder.
+For `{ id }` on `type Query { id: ID }` the operation, selection set, field
+and name cost four units. Three units fail at the name.
+
+### Document and graph checks
+
+Check a complete collection before choosing an operation. Validation requires
+an operation, permits a single anonymous operation and resolves each operation
+kind against its configured schema root. A fragment must be reachable from an
+operation. Directives never prune these static checks. Mixed SDL is accepted
+by source loading and indexing but rejected by operation validation.
+
+Indexing checks duplicate names, unknown spreads and cycles first. A detached
+input gets a fresh `max_spreads` allowance for constructing the same graph.
+Both forms then share one semantic allowance across all operations, with fresh
+visited fragments for each operation. In `query A { ...F } query B { ...F }
+fragment F on Query { ...G } fragment G on Query { id }` the graph has three
+written sites and semantic reachability visits four. An allowance of three
+fails at the second visit to `G`. Calling `op.reachable` separately still
+starts a fresh allowance.
+
+### Selection lookup
+
+Resolve fields on the declared parent type, using the name after the alias.
+For `interface Node { id: ID }` and `type User implements Node { id: ID name: String }`,
+a field returning `Node` can select `id ... on User { label: name }`. Selecting
+`name` directly on `Node` fails. A union permits direct `__typename`. The two
+introspection fields `__type` and `__schema` belong to the actual query root.
+
+After unwrapping lists and non-null types, each composite field needs a
+selection set. A present empty set counts, so `users {}` is legal for
+`users: [User!]!`. A scalar or enum field forbids even an empty set.
+Each named or inline spread must be possible in its enclosing type. A
+conditionless inline fragment inherits that type. Two abstract types can
+overlap through one concrete object even without a subtype relationship.
+A validated result preserves the original occurrences, including separate
+conditions on repeated selections.
+
+### Arguments, directives and input values
+
+Check each field and directive's arguments independently. Omitting a nullable
+or defaulted argument is legal. An explicit `null` still has to satisfy the
+type. Every schema argument or input field examined for omission costs one
+additional work unit, even when supplied. For `f(x: Int! = 0 y: Boolean! = false)`,
+`{ f }` therefore costs six units.
+
+Directives must exist, allow their exact site and permit repetition when
+repeated. This includes all operation kinds, variable definitions, fields
+and all three fragment locations. A variable definition only accepts constant
+directive arguments. Repeatable directives retain their order. A literal
+`@skip(if: true)` leaves all static checks in force.
+
+A literal can supply a singleton at each list level. For `[[String!]!]!`,
+`"news"`, `[]` and `[["news"]]` pass. `[null]` and `[[null]]` fail.
+Input object keys are unique and declared. For `@oneOf` supply exactly one
+known field with a non-null value. Built-in scalars and enums use the same
+literal checks as schema compilation, preserving syntax and spelling.
+
+`graphql.validate.document_with(schema.view(), input, options, checker)`
+takes a synchronous `|str, graphql.Node| -> bool` checker. Under the default
+`.Strict` policy each non-null custom literal needs an accepting checker for
+this call. A nullable null and a variable reference need none. The result
+does not retain the checker. Use `scalar_policy: .Opaque` to leave conversion
+to the application while still checking wrappers and enclosing input objects.
+
+Two read-only lists preserve syntax order, including a single entry for a
+use in a fragment shared by several operations. Neither consumes issue slots.
+
+- `deprecated_uses()` records the name or enum literal as `at`. Read
+  `declaration.coordinate()`, `declaration.deprecation_reason()` and
+  `declaration.origin()` for the schema details.
+- `unchecked_literals()` records `at`, `scalar` and an optional enclosing
+  `declaration` for opaque literals. A variable default can identify its
+  `variable` definition without a schema argument coordinate. Read the
+  original syntax through `at.syntax()`, including for a detached use.
+
+### Variable positions
+
+Names are case-sensitive within an operation. Check every declared type as
+an input type and every constant default against the full declared type.
+Each operation joins its own uses and the uses in each reachable fragment
+once, at one additional work unit per use. An occurrence only in a directive
+counts, even on a skipped path. An unreachable fragment cannot use up an
+operation's declarations.
+
+A variable must match the named type and every list level. It can be stricter
+about nulls. A nullable variable at a non-null position needs a non-null
+variable default or a default on that exact input position. The exception
+only applies at the outermost wrapper of the occurrence.
+
+| Variable | Position | Result |
+| --- | --- | --- |
+| `[ID!]!` or `[ID!]` | `[ID!]` | Pass |
+| `ID!`, `[ID]`, `[String!]` or `[[ID!]!]` | `[ID!]` | Fail |
+| `Int = 0` | `first: Int!` | Pass |
+| `Int` or `Int = null` | `first: Int!` | Fail |
+| `Int` or `Int = null` | `first: Int! = 10` on a field, directive or input object | Pass |
+| `ID` | Item in `ids: [ID!]! = []` | Fail |
+| `[ID] = []` | `ids: [ID!]!` | Fail |
+| `Boolean!` | `@include(if: $show)` | Pass |
+
+A direct OneOf member acts as a non-null position. For `id: ID`, `ID!` and
+`ID = "fallback"` pass. `ID`, `ID = null` and `String = "fallback"` fail.
+The non-null default follows the September 2026 formal variable position
+algorithm and differs from GraphQL.js 17.1.0. A variable supplying the
+entire object follows its enclosing argument. Runtime values, including
+an explicit null supplied for a variable, remain the executor's responsibility.
+
+### Field merging
+
+Each selection set groups fields by response key through named and inline
+fragments, including conditional occurrences. Separate operations have
+independent roots. For example, `{ viewer { name } viewer { other } }`
+retains both child sets. With distinct string fields `name` and `other`,
+`{ viewer { label: name } viewer { label: other } }` fails at the two aliases.
+
+Every pair sharing a key needs matching list and non-null wrappers, equal
+leaf types or compatible composite children. Distinct concrete parents may
+select different fields and arguments. The shape check still applies to
+their descendants. On a union, `... on Dog { sound: bark }` and
+`... on Cat { sound: meow }` can share a key when both return `String`.
+Changing either result to `String!` conflicts. Equal parents and abstract
+parents also require the same field name and equivalent arguments.
+
+Argument and input object keys compare in any order. Lists compare in order,
+variables by name, and numeric tokens by kind and spelling. Omission differs
+from an explicit default. Strings compare by decoded text, including block
+strings. This preserves acceptance after version 1 printing normalizes
+strings. GraphQL.js 17.1.0 distinguishes quoted and block notation here.
+The [merge tests](../tests/validation_merge_tests.blood) check printed
+argument order and validate the printed operations again.
+
+`max_field_pairs` pays for each distinct site pair in its comparison context.
+The weaker cross-branch shape check cannot replace a full comparison.
+`max_work` pays for each inherited edge and field entry, cross-set key
+probe, pair candidate (including cache hits), and argument or value node
+revisited during equality. `{ id id id }` costs eight syntax units, three
+candidate units and three pairs. `{ a: id b: id c: id }` needs no pairs.
+
+### Subscription roots
+
+A subscription needs exactly one root response key. Follow applicable named
+and inline fragments against the actual subscription object. Count compatible
+repeats once. For `updates: Event`, `subscription { updates { id } updates { name } }`
+passes. Adding `other: updates { id }` introduces a second key. Ordinary queries
+and mutations may select multiple root keys.
+
+The underlying field cannot be introspection, so `type: __typename` fails
+while `__typename: updates { id }` passes. Every root selection, including a
+repeat of a spread, must be free of `@skip` and `@include`, even with constant
+conditions. The restriction ends at the field. For example,
+`subscription { updates { id @include(if: true) } }` passes. Each extra root
+selection visit costs one work unit. A subscription selecting a single
+argument-free scalar without an alias therefore costs five. These checks
+require no event source or transport.
+
+### Choosing validation limits
+
+For a starting point on untrusted inputs, cap source count and total bytes
+before parsing, set finite parser token and depth limits, bound indexing,
+and pass explicit validation allowances. For example, a service could start
+with the following and tune them against its accepted operations.
+
+```blood
+graphql.validate.Options {
+    max_work: 50000, max_spreads: 1000, max_field_pairs: 5000, max_issues: 10
+}
+```
+
+Every uncached step through possible types costs one additional work unit.
+Each allowance stops at its first excess. Issue capacity only limits retention.
+Token length and time spent in the caller's scalar checker need separate
+bounds. A caller printing an operation also sets its own byte budget.
+
+These [finite fixtures](../tests/validation_limits_tests.blood) run with
+both input forms. The named operation in each graph spreads `F0` once.
+
+| Document | Syntax units | Extra work | Total work | Spread visits |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 linked fragments ending in `id` | 7,005 | 2,000 | 9,005 | 1,000 |
+| Same chain ending in an empty set | 7,003 | 1,000 | 8,003 | 1,000 |
+| 64 diamonds, 193 fragments, one final `id` | 1,484 | 514 | 1,998 | 257 |
+
+Each inherited edge costs one unit even with an empty target. In the
+diamonds each edge also visits one inherited field before deduplication.
+The 64 equal aliases fixture needs 194 syntax units and 2,016 candidate
+units, plus 2,016 pairs. In contrast, 1,024 distinct aliases need 3,074
+work units and zero pairs. The parser depth limit stays at 64.

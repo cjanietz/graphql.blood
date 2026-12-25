@@ -1,6 +1,6 @@
 namespace graphql.schema
 
-priv fn builtin_scalar(key: str) -> bool {
+fn builtin_scalar(key: str) -> bool {
     key == "Int" || key == "Float" || key == "String" || key == "ID" || key == "Boolean"
 }
 

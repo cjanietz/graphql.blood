@@ -1,0 +1,279 @@
+namespace graphql.validate
+
+/// Indexed inputs retain file origins. A detached document always uses its
+/// live syntax and synthetic origins, even when it carries copied spans.
+@derive(Copy)
+pub enum Input { Indexed(view graphql.DocumentIndex), Detached(view graphql.Node) }
+
+@derive(Copy)
+pub struct Options {
+    pub max_work: u64 = 18446744073709551615
+    pub max_spreads: u64 = 18446744073709551615
+    pub max_field_pairs: u64 = 18446744073709551615
+    pub max_issues: u64 = 1
+    pub scalar_policy: graphql.schema.ScalarPolicy = .Strict
+}
+
+// The detached graph moves into the result. No view points back into it.
+priv enum Prepared { Indexed(view graphql.DocumentIndex), Detached(graphql.DetachedDocument) }
+
+struct Checks {
+    log: graphql.IssueLog
+    work: u64
+    spreads: u64
+    pairs: u64
+    overlaps: Map<str, bool> = Map.new<str, bool>()
+}
+
+@derive(Copy)
+priv struct Limit {}
+
+fn Checks.exhausted(mut c: Checks, n: graphql.LocatedNode, message: str) fails { Limit } {
+    graphql.record_issue(mut c.log, graphql.DocumentIssue {
+        code: "VALIDATION_LIMIT", message: message.clone(), primary: n.origin()
+    })
+    fail Limit {}
+}
+
+fn Checks.charge(mut c: Checks, n: graphql.LocatedNode) fails { Limit } {
+    if c.work == 0 { c.exhausted(n, "Validation work limit exceeded")? }
+    c.work -= 1
+}
+
+@derive(Copy)
+priv struct Cursor { node: graphql.LocatedNode, next: u64 = 0 }
+
+// Detached syntax is still untrusted. Charge in preorder with a cursor per
+// active parent, without recursion or preallocating all of its children.
+priv fn count_nodes(mut c: Checks, root: graphql.LocatedNode) fails { Limit } {
+    let stack: Vec<Cursor> = [Cursor { node: root }]
+    while stack.try_pop() is .Some(frame) {
+        let .Some(child) = frame.node.at(frame.next) else { continue }
+        c.charge(child)?
+        let top = stack.is_empty()
+        stack.push(Cursor { node: frame.node, next: frame.next + 1 })
+        let kind = child.syntax().kind
+        if top && kind != .OperationDefinition && kind != .FragmentDefinition { continue }
+        if !child.syntax().children.is_empty() { stack.push(Cursor { node: child }) }
+    }
+}
+
+priv fn count_input(mut c: Checks, input: Input) fails { Limit } {
+    match input {
+        .Detached(root) => count_nodes(mut c, graphql.LocatedNode.synthetic(root))?,
+        .Indexed(index) => {
+            for i in 0..index.sources().len() {
+                if index.sources().at(i) is .Some(file) { count_nodes(mut c, file.root())? }
+            }
+        }
+    }
+}
+
+priv fn report_for(schema: graphql.schema.SchemaView, input: Input, move log: graphql.IssueLog) -> graphql.DocumentReport {
+    match input {
+        .Indexed(index) => graphql.validation_report(.Some(index.sources()), schema.sources(), move log),
+        .Detached(_) => graphql.validation_report(.None, schema.sources(), move log)
+    }
+}
+
+priv struct Definition {
+    at: graphql.LocatedNode
+    first_variable: u64 = 0
+    end_variable: u64 = 0
+    first_use: u64 = 0
+    end_use: u64 = 0
+    parent: Option<graphql.schema.Declaration> = .None
+}
+
+priv struct Facts {
+    definitions: Vec<Definition> = []
+    reached: Vec<Vec<u64>> = []
+    bindings: Vec<Binding> = []
+    selections: Selections = Selections { sets: [] }
+}
+
+fn Checks.error(mut c: Checks, code: str, message: str, at: graphql.LocatedNode) {
+    graphql.record_issue(mut c.log, graphql.DocumentIssue {
+        code: code.clone(), message: message.clone(), primary: at.origin()
+    })
+}
+
+// Keep ordinals in the same order as the executable graph. Inspect the
+// original roots so top-level SDL cannot disappear behind the index.
+priv fn collect(move root: graphql.LocatedNode, mut facts: Facts, mut c: Checks) {
+    for i in 0..root.syntax().children.len() {
+        let at = root.indexed(i)
+        let kind = at.syntax().kind
+        if kind == .OperationDefinition || kind == .FragmentDefinition {
+            facts.definitions.push(Definition { at })
+        } else {
+            c.error("EXPECTED_EXECUTABLE", "Expected an operation or fragment", at)
+        }
+    }
+}
+
+priv fn definitions(move input: Input, count: u64, mut c: Checks) -> Facts {
+    let facts = Facts {}
+    match move input {
+        .Detached(root) => collect(graphql.LocatedNode.synthetic(root), mut facts, mut c),
+        .Indexed(index) => {
+            for i in 0..index.sources().len() {
+                if index.sources().at(i) is .Some(file) { collect(file.root(), mut facts, mut c) }
+            }
+        }
+    }
+    if count == 0 {
+        graphql.record_issue(mut c.log, graphql.DocumentIssue {
+            code: "MISSING_OPERATION", message: "Expected at least one operation", primary: .Synthetic
+        })
+    }
+    move facts
+}
+
+priv fn resolve_roots(move schema: graphql.schema.SchemaView, mut facts: Facts, count: u64, mut c: Checks) {
+    for i in 0..facts.definitions.len() {
+        let at = facts.definitions[i].at
+        let node: view graphql.Node = at.syntax()
+        if node.kind != .OperationDefinition { continue }
+        if count > 1 && at.child(.Name).is_none() {
+            c.error("LONE_ANONYMOUS_OPERATION", "An anonymous operation must be the only operation", at)
+        }
+        let .Some(parent) = schema.root(node.value) else {
+            c.error("MISSING_OPERATION_ROOT", "Schema has no ${node.value} root", at)
+            continue
+        }
+        facts.definitions[i].parent = .Some(parent)
+    }
+}
+
+pub struct ValidatedDocument {
+    priv schema: graphql.schema.SchemaView
+    priv input: Prepared
+    priv facts: Facts
+}
+
+priv fn Prepared.count(input: Prepared) -> u64 {
+    match input {
+        .Indexed(index) => index.operation_count(),
+        .Detached(prepared) => prepared.executable().operation_count()
+    }
+}
+
+priv fn Prepared.fragment(input: Prepared, name: str) -> Option<u64> {
+    match input {
+        .Indexed(index) => index.executable().fragment_id(name),
+        .Detached(prepared) => prepared.executable().fragment_id(name)
+    }
+}
+
+pub fn ValidatedDocument.operation_count(doc: ValidatedDocument) -> u64 { doc.input.count() }
+
+pub fn ValidatedDocument.deprecated_uses(doc: ValidatedDocument) -> view Vec<DeprecatedUse> {
+    doc.facts.selections.inputs.deprecated
+}
+
+pub fn ValidatedDocument.unchecked_literals(doc: ValidatedDocument) -> view Vec<UncheckedLiteral> {
+    doc.facts.selections.inputs.unchecked
+}
+
+priv fn name_at(move n: graphql.LocatedNode) -> graphql.LocatedNode { n.child(.Name) ?? n }
+
+priv fn reach_operations(graph: graphql.ExecutableView, facts: Facts, mut c: Checks) -> Vec<Vec<u64>> fails { Limit } {
+    let reached = Vec.filled<Vec<u64>>(facts.definitions.len(), [])
+    let used = Vec.filled<bool>(facts.definitions.len(), false)
+    for i in 0..facts.definitions.len() {
+        if facts.definitions[i].at.syntax().kind != .OperationDefinition { continue }
+        match move graph.reach(i, mut c.spreads) {
+            .Ok(ids) => {
+                for id in ids { used[id] = true }
+                reached[i] = move ids
+            }
+            .Err(issue) => {
+                graphql.record_issue(mut c.log, move issue)
+                fail Limit {}
+            }
+        }
+    }
+    for i in 0..facts.definitions.len() {
+        let n = facts.definitions[i].at
+        if !used[i] && n.syntax().kind == .FragmentDefinition {
+            c.error("UNUSED_FRAGMENT", "No operation uses this fragment", name_at(n))
+        }
+    }
+    move reached
+}
+
+priv fn prepare(root: graphql.Node, options: Options) -> Result<graphql.DetachedDocument, graphql.DocumentReport> {
+    try { graphql.print.validate_document(root)? } catch {
+        graphql.print.Failed { reason } => {
+            let log = graphql.IssueLog { limit: options.max_issues }
+            let depth = reason == .Depth
+            graphql.record_issue(mut log, graphql.DocumentIssue {
+                code: if depth { "VALIDATION_LIMIT" } else { "INVALID_EXECUTABLE_SYNTAX" },
+                message: if depth { "Executable nesting limit exceeded" } else { "Malformed executable document" },
+                primary: .Synthetic
+            })
+            return .Err(graphql.finish_report(move log))
+        }
+    }
+    graphql.index_detached(root, options.max_spreads, options.max_issues)
+}
+
+/// Check the entire document before any operation is selected.
+pub fn document(move schema: graphql.schema.SchemaView, move input: Input,
+                options: Options) -> Result<ValidatedDocument, graphql.DocumentReport> {
+    document_with(schema, input, options, |_, _| { false })
+}
+
+/// The checker borrows only the scalar name and literal during this call.
+pub fn document_with(move schema: graphql.schema.SchemaView, move input: Input,
+                     options: Options, checker: |str, graphql.Node| -> bool) -> Result<ValidatedDocument, graphql.DocumentReport> from { schema, input } {
+    let c = Checks { log: graphql.IssueLog { limit: options.max_issues },
+                     work: options.max_work, spreads: options.max_spreads, pairs: options.max_field_pairs }
+    try { count_input(mut c, input)? } catch {
+        Limit {} => return .Err(report_for(schema, input, move c.log))
+    }
+    let selection = input
+    let source = match move selection {
+        .Indexed(index) => Prepared.Indexed(index),
+        .Detached(root) => match move prepare(root, options) {
+            .Ok(doc) => Prepared.Detached(move doc),
+            .Err(report) => return .Err(move report)
+        }
+    }
+    let facts = definitions(input, source.count(), mut c)
+    resolve_roots(schema, mut facts, source.count(), mut c)
+    try { facts = resolve_selections(schema, move facts, mut c)? } catch {
+        Limit {} => return .Err(report_for(schema, input, move c.log))
+    }
+    for i in 0..facts.selections.sites.len() {
+        let at = facts.selections.sites[i].at
+        if at.syntax().kind == .FragmentSpread {
+            let target = source.fragment(name_at(at).syntax().value)
+            facts.selections.sites[i].child = target
+        }
+    }
+    try {
+        check_spreads(schema, facts, mut c)?
+        facts.reached = match source {
+            .Indexed(index) => reach_operations(index.executable(), facts, mut c)?,
+            .Detached(doc) => reach_operations(doc.executable(), facts, mut c)?
+        }
+        facts.bindings = bind_variables(facts, mut c)?
+        merge_fields(facts.selections, mut c)?
+        check_subscriptions(schema, facts, mut c)?
+    } catch { Limit {} => return .Err(report_for(schema, input, move c.log)) }
+    if options.scalar_policy == .Strict {
+        for item in facts.selections.inputs.unchecked {
+            let key = item.scalar.name().to_owned()
+            if !checker(key, item.at.syntax()) {
+                let message = "Unchecked or rejected $key literal"
+                if item.declaration is .Some(d) { c.at_declaration("INVALID_SCALAR_LITERAL", message, item.at, d) }
+                else { c.error("INVALID_SCALAR_LITERAL", message, item.at) }
+            }
+        }
+        facts.selections.inputs.unchecked.clear()
+    }
+    if c.log.count != 0 { return .Err(report_for(schema, input, move c.log)) }
+    .Ok(ValidatedDocument { schema, input: move source, facts: move facts })
+}

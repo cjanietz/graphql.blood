@@ -139,20 +139,121 @@ COMPILER_CASES = (
 )
 
 
+VALIDATION_RULES = (
+    'ExecutableDefinitions', 'KnownOperationTypes', 'UniqueOperationNames', 'LoneAnonymousOperation',
+    'SingleFieldSubscriptions', 'KnownTypeNames', 'FragmentsOnCompositeTypes', 'VariablesAreInputTypes',
+    'ScalarLeafs', 'FieldsOnCorrectType', 'UniqueFragmentNames', 'KnownFragmentNames',
+    'NoUnusedFragments', 'PossibleFragmentSpreads', 'NoFragmentCycles', 'UniqueVariableNames',
+    'NoUndefinedVariables', 'NoUnusedVariables', 'KnownDirectives', 'UniqueDirectivesPerLocation',
+    'KnownArgumentNames', 'UniqueArgumentNames', 'ValuesOfCorrectType', 'ProvidedRequiredArguments',
+    'VariablesInAllowedPosition', 'OverlappingFieldsCanBeMerged', 'UniqueInputFieldNames',
+)
+VALIDATION_REGRESSIONS = (
+    'client nested aliases', 'client exclusive aliases', 'client exclusive wrappers',
+    'client aliased introspection', 'client conditional root', 'client nullable OneOf member',
+)
+VALIDATION_CASES = (
+    *(f'{outcome} {rule}' for rule in VALIDATION_RULES for outcome in ('accepts', 'rejects')),
+    'server Valid', 'server ValidSubscription',
+    *VALIDATION_REGRESSIONS,
+    'both input owners',
+    'malformed detached input',
+    'synthetic graph sites',
+    'inclusive base work',
+    'detached depth ceiling',
+    'complete executable collection',
+    'roots and anonymous siblings',
+    'reachability allowances',
+    'disconnected fragments',
+    'ordered prefixes',
+    'declared field context',
+    'detached live names',
+    'wrapped output selections',
+    'implicit field contexts',
+    'fragment condition types',
+    'applicability at each spread',
+    'individual selection facts',
+    'independent errors and positions',
+    'literal boundaries',
+    'coincident schema and operation excerpts',
+    'supplied and omitted arguments',
+    'precise directive locations',
+    'nested inputs and singleton lists',
+    'OneOf literal cardinality',
+    'strict scalar checking is per call',
+    'opaque literal records',
+    'tooling records on shared extension',
+    'independent variable declarations',
+    'constant variable inputs',
+    'variable reachability and join cost',
+    'shared fragment operation positions',
+    'structural variable wrapper compatibility',
+    'immediate position defaults',
+    'OneOf variable positions',
+    'reviewed OneOf default exception',
+    'merge considers the third occurrence',
+    'merge retains compatible parent occurrences',
+    'merge structural argument equality',
+    'reviewed decoded block string merge',
+    'exclusive branches compare shape',
+    'nested shapes below exclusive lists',
+    'merge conflicts across child paths',
+    'abstract parents keep field identity',
+    'merge comparison modes remain independent',
+    'merge pair and work budgets',
+    'applicable subscription roots',
+    'subscription aliases and conditions',
+    'Profile acceptance',
+    'thousand fragment chain',
+    'thousand fragment work',
+    'thousand fragment chain reversed',
+    'thousand fragment work reversed',
+    'thousand fragment chain detached',
+    'thousand fragment work detached',
+    'empty fragment chain',
+    'empty fragment work',
+    'empty fragment chain reversed',
+    'empty fragment work reversed',
+    'empty fragment chain detached',
+    'empty fragment work detached',
+    'thousand fragment spread limit',
+    'thousand fragment cycle',
+    'thousand fragment cycle detached',
+    'diamond work is bounded by the graph',
+    'diamond work reversed',
+    'diamond work detached',
+    'lazy wide pair enumeration',
+    'wide alias budgets',
+    'wide alias work',
+    'many independent keys',
+    'deep comparison through child fragments',
+    'deep comparison work limit',
+    'deep comparison pair limit',
+    'deep comparison conflict',
+)
+
+
+def validation_evidence(report):
+    return named_evidence(report, 'graphql.validate.validation ', 'validation', VALIDATION_CASES)
+
+
 def compiler_evidence(report):
-    prefix = 'graphql.schema.compiler '
-    expected = Counter(COMPILER_CASES)
+    return named_evidence(report, 'graphql.schema.compiler ', 'compiler', COMPILER_CASES)
+
+
+def named_evidence(report, prefix, label, cases):
+    expected = Counter(cases)
     observed = Counter(c['name'][len(prefix):] for c in report['choices']
                        if c['name'].startswith(prefix))
     passed = evidence(report)
     errors = []
     for name in sorted(expected.keys() | observed.keys()):
         if not expected[name]:
-            errors.append(f'compiler: unlisted {name}')
+            errors.append(f'{label}: unlisted {name}')
         elif expected[name] != 1 or observed[name] > 1:
-            errors.append(f'compiler: duplicate {name}')
+            errors.append(f'{label}: duplicate {name}')
         elif prefix + name not in passed:
-            errors.append(f'compiler: missing or failed {name}')
+            errors.append(f'{label}: missing or failed {name}')
     return errors
 
 
@@ -203,6 +304,7 @@ def main():
     report = json.loads(run.stdout)
     passed = evidence(report)
     missing = schema_evidence(passed) + printer_evidence(passed) + compiler_evidence(report)
+    missing.extend(validation_evidence(report))
     if missing:
         sys.exit('\n'.join(missing))
     if run.returncode or not report['ok'] or report['skipped'] or len(passed) != report['passed']:
@@ -219,6 +321,7 @@ def main():
     print(f'SDL families: {len(FAMILIES)}/21 with tree and rejection evidence')
     print(f'Printer cases: {len(PRINTER_CASES)}/{len(PRINTER_CASES)} passing')
     print(f'Schema compiler cases: {len(COMPILER_CASES)}/{len(COMPILER_CASES)} passing')
+    print(f'Validation cases: {len(VALIDATION_CASES)} passing across {len(VALIDATION_RULES)} rule families')
     print(coverage(len(cases), excluded, len(grammar)))
 
 

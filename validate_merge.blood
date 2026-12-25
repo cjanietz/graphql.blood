@@ -1,0 +1,285 @@
+namespace graphql.validate
+
+// Each selection set contributes an ordered map of response keys to original
+// field sites. Only inline and named spreads inherit contributions. A field
+// starts a separate child set, even when it shares its key with a sibling.
+priv struct Groups {
+    names: Map<str, u64> = Map.new<str, u64>()
+    keys: Vec<str> = []
+    fields: Vec<Vec<u64>> = []
+}
+
+priv fn add_field(mut groups: Groups, tree: Selections, id: u64) {
+    let .Some(key) = graphql.ast.response_key(tree.sites[id].at.syntax()) else { return }
+    if groups.names.lookup(key) is .Some(i) { groups.fields[i].push(id) }
+    else {
+        groups.names.insert(key.to_owned(), groups.fields.len())
+        groups.keys.push(key.to_owned())
+        groups.fields.push([id])
+    }
+}
+
+@derive(Copy)
+priv struct CollectFrame { set: u64, next: u64 = 0 }
+
+// The input graph has already passed cycle checks. Process each target
+// before its users without recursing down a chain of fragment references.
+priv fn group_order(tree: Selections, mut c: Checks) -> Vec<u64> fails { Limit } {
+    let done = Vec.filled<bool>(tree.sets.len(), false)
+    let stack: Vec<CollectFrame> = []
+    let order: Vec<u64> = []
+    for root in 0..tree.sets.len() {
+        if done[root] { continue }
+        stack.push(CollectFrame { set: root })
+        while stack.try_pop() is .Some(frame) {
+            let set = frame.set
+            if frame.next == tree.sets[set].len() {
+                done[set] = true
+                order.push(set)
+                continue
+            }
+            stack.push(CollectFrame { set, next: frame.next + 1 })
+            let site = tree.sites[tree.sets[set][frame.next]]
+            if site.at.syntax().kind == .Field { continue }
+            c.charge(site.at)?
+            if site.child is .Some(target) && !done[target] { stack.push(CollectFrame { set: target }) }
+        }
+    }
+    move order
+}
+
+priv fn group_fields(tree: Selections, mut c: Checks) -> Vec<Groups> fails { Limit } {
+    let order = group_order(tree, mut c)?
+    let seen = Vec.filled<u64>(tree.sites.len(), tree.sets.len())
+    let groups: Vec<Groups> = []
+    for _i in 0..tree.sets.len() { groups.push(Groups {}) }
+    for set in order {
+        let local = Groups {}
+        for id in tree.sets[set] {
+            let site = tree.sites[id]
+            if site.at.syntax().kind == .Field {
+                add_field(mut local, tree, id)
+            } else if site.child is .Some(target) {
+                for bucket in groups[target].fields {
+                    for field in bucket {
+                        c.charge(tree.sites[field].at)?
+                        if seen[field] == set { continue }
+                        seen[field] = set
+                        add_field(mut local, tree, field)
+                    }
+                }
+            }
+        }
+        groups[set] = move local
+    }
+    move groups
+}
+
+// Value recursion is limited by the executable grammar. Re-index supplied
+// keys for this comparison only. Source order remains available to printing.
+priv fn same_members(move a: graphql.LocatedNode, move b: graphql.LocatedNode, role: graphql.Role,
+                     mut c: Checks) -> bool fails { Limit } {
+    let index = Map.new<str, u64>()
+    for i in 0..b.syntax().children.len() {
+        let item = b.indexed(i)
+        let r = item.syntax().role
+        if r == .Directives || r == .SelectionSet { break }
+        if r != role { continue }
+        c.charge(item)?
+        index.insert(name_at(item).syntax().value.clone(), i)
+    }
+    let count = 0u64
+    for i in 0..a.syntax().children.len() {
+        let item = a.indexed(i)
+        let r = item.syntax().role
+        if r == .Directives || r == .SelectionSet { break }
+        if r != role { continue }
+        c.charge(item)?
+        count += 1
+        let .Some(j) = index.lookup(name_at(item).syntax().value) else { return false }
+        let .Some(x) = item.child(.Value) else { return false }
+        let .Some(y) = b.indexed(j).child(.Value) else { return false }
+        if !same_value(x, y, mut c)? { return false }
+    }
+    count == index.len()
+}
+
+priv fn same_value(move a: graphql.LocatedNode, move b: graphql.LocatedNode, mut c: Checks) -> bool fails { Limit } {
+    c.charge(a)?
+    c.charge(b)?
+    let x: view graphql.Node = a.syntax()
+    let y: view graphql.Node = b.syntax()
+    if x.kind != y.kind { return false }
+    if x.kind == .Variable { return graphql.ast.name(x) == graphql.ast.name(y) }
+    if x.kind == .ObjectValue { return same_members(a, b, .Fields, mut c)? }
+    if x.kind == .ListValue {
+        if x.children.len() != y.children.len() { return false }
+        for i in 0..x.children.len() {
+            if !same_value(a.indexed(i), b.indexed(i), mut c)? { return false }
+        }
+        return true
+    }
+    // Strings are already decoded. Number tokens keep their exact spelling.
+    x.value == y.value
+}
+
+priv fn matching_wrappers(x: graphql.Node, y: graphql.Node) -> bool {
+    if x.kind != y.kind { return false }
+    if x.kind == .NamedType { return true }
+    let .Some(a) = graphql.ast.child(x, .Type) else { return false }
+    let .Some(b) = graphql.ast.child(y, .Type) else { return false }
+    matching_wrappers(a, b)
+}
+
+priv fn same_shape(a: graphql.schema.TypeRef, b: graphql.schema.TypeRef) -> bool {
+    if !matching_wrappers(a.syntax(), b.syntax()) { return false }
+    let x = a.definition()
+    let y = b.definition()
+    if x.is_leaf() || y.is_leaf() { return x.name() == y.name() }
+    x.is_composite() && y.is_composite()
+}
+
+priv fn exclusive(a: Selection, b: Selection) -> bool {
+    let .Some(x) = a.parent else { return false }
+    let .Some(y) = b.parent else { return false }
+    x.kind() == .ObjectTypeDefinition && y.kind() == .ObjectTypeDefinition && x.name() != y.name()
+}
+
+priv fn response_name(move at: graphql.LocatedNode) -> graphql.LocatedNode {
+    at.child(.Alias) ?? name_at(at)
+}
+
+@derive(Copy)
+priv struct Pair { a: u64, b: u64 }
+
+priv fn ordered(a: u64, b: u64) -> Pair {
+    if a < b { Pair { a, b } } else { Pair { a: b, b: a } }
+}
+
+priv fn pair_key(pair: Pair, shape: bool) -> str {
+    if shape { "s/${pair.a}/${pair.b}" } else { "f/${pair.a}/${pair.b}" }
+}
+
+@derive(Copy)
+priv struct MergeFrame {
+    sets: Pair
+    shape: bool = false
+    key: u64 = 0
+    target: Option<u64> = .None
+    left: u64 = 0
+    right: u64 = 0
+}
+
+// Yield one pair at a time. Internal groups need only the upper triangle.
+// Cross-set comparisons take the product for each shared response key.
+priv fn candidate(mut frame: MergeFrame, all: Vec<Groups>, tree: Selections, mut c: Checks) -> Option<Pair> fails { Limit } {
+    let a: view Groups = all[frame.sets.a]
+    let b: view Groups = all[frame.sets.b]
+    let same = frame.sets.a == frame.sets.b
+    while frame.key < a.keys.len() {
+        let k = frame.key
+        if frame.target.is_none() {
+            if same { frame.target = .Some(k) }
+            else {
+                c.charge(tree.sites[a.fields[k][0]].at)?
+                frame.target = b.names.lookup(a.keys[k])
+            }
+            frame.left = 0
+            frame.right = if same { 1 } else { 0 }
+        }
+        if frame.target is .Some(j) {
+            while frame.left < a.fields[k].len() {
+                if frame.right < b.fields[j].len() {
+                    let pair = ordered(a.fields[k][frame.left], b.fields[j][frame.right])
+                    frame.right += 1
+                    return .Some(pair)
+                }
+                frame.left += 1
+                frame.right = if same { frame.left + 1 } else { 0 }
+            }
+        }
+        frame.key += 1
+        frame.target = .None
+    }
+    .None
+}
+
+priv struct Comparisons {
+    fields: Map<str, bool> = Map.new<str, bool>()
+    sets: Map<str, bool> = Map.new<str, bool>()
+    conflicts: Map<str, bool> = Map.new<str, bool>()
+}
+
+priv fn conflict(pair: Pair, first: Selection, last: Selection, reason: str,
+                 mut cache: Comparisons, mut c: Checks) {
+    let tag = pair_key(pair, false)
+    if cache.conflicts.contains(tag) { return }
+    cache.conflicts.insert(move tag, true)
+    let later = last.at
+    let earlier = first.at
+    let key = response_name(later)
+    let issue = graphql.DocumentIssue {
+        code: "FIELD_CONFLICT", message: "Conflicting response key ${key.syntax().value}: $reason",
+        primary: key.origin(), related: [response_name(earlier).origin()]
+    }
+    if last.field is .Some(d) { issue.coordinate = d.coordinate() }
+    graphql.record_issue(mut c.log, move issue)
+}
+
+// A site fixes its declared parent. The inherited mode is the remaining
+// context needed to distinguish shape checks from full identity checks.
+priv fn compare_fields(tree: Selections, pair: Pair, inherited: bool,
+                       mut cache: Comparisons, mut c: Checks) -> Option<MergeFrame> fails { Limit } {
+    let a = tree.sites[pair.a]
+    let b = tree.sites[pair.b]
+    let at = response_name(b.at)
+    c.charge(at)?
+    if pair.a == pair.b { return .None }
+    let .Some(x) = a.field else { return .None }
+    let .Some(y) = b.field else { return .None }
+    let shape = inherited || exclusive(a, b)
+    let tag = pair_key(pair, shape)
+    if cache.fields.contains(tag) { return .None }
+    if c.pairs == 0 { c.exhausted(at, "Field comparison limit exceeded")? }
+    c.pairs -= 1
+    cache.fields.insert(move tag, true)
+    let .Some(left) = x.type_ref() else { return .None }
+    let .Some(right) = y.type_ref() else { return .None }
+    if !same_shape(left, right) {
+        conflict(pair, a, b, "incompatible types ${left.text()} and ${right.text()}", mut cache, mut c)
+        return .None
+    }
+    if !shape {
+        if x.name() != y.name() {
+            conflict(pair, a, b, "different fields ${x.name()} and ${y.name()}", mut cache, mut c)
+            return .None
+        }
+        if !same_members(a.at, b.at, .Arguments, mut c)? {
+            conflict(pair, a, b, "different arguments to ${x.name()}", mut cache, mut c)
+            return .None
+        }
+    }
+    if left.definition().is_composite() && a.child is .Some(i) && b.child is .Some(j) && i != j {
+        let sets = ordered(i, j)
+        if !cache.sets.contains(pair_key(sets, shape)) { return .Some(MergeFrame { sets, shape }) }
+    }
+    .None
+}
+
+priv fn merge_fields(tree: Selections, mut c: Checks) fails { Limit } {
+    let groups = group_fields(tree, mut c)?
+    let cache = Comparisons {}
+    let stack: Vec<MergeFrame> = []
+    for set in 0..groups.len() {
+        stack.push(MergeFrame { sets: Pair { a: set, b: set } })
+        while stack.try_pop() is .Some(frame) {
+            let .Some(pair) = candidate(mut frame, groups, tree, mut c)? else {
+                if frame.sets.a != frame.sets.b { cache.sets.insert(pair_key(frame.sets, frame.shape), true) }
+                continue
+            }
+            let shape = frame.shape
+            stack.push(frame)
+            if compare_fields(tree, pair, shape, mut cache, mut c)? is .Some(child) { stack.push(child) }
+        }
+    }
+}

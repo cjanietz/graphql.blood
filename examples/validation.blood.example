@@ -1,0 +1,154 @@
+namespace client
+
+// Both returned views borrow the caller's schema and executable syntax.
+priv fn validated(schema: view graphql.schema.Schema, move input: graphql.validate.Input)
+    -> Result<graphql.validate.ValidatedDocument, graphql.DocumentReport> {
+    graphql.validate.document(schema.view(), input, graphql.validate.Options {
+        max_work: 1000, max_spreads: 100, max_field_pairs: 100, max_issues: 5
+    })
+}
+
+priv fn operations(text: str) -> Result<graphql.DocumentIndex, graphql.DocumentReport> {
+    let files: Vec<graphql.SourceInput> = [graphql.SourceInput { name: "main.graphql", text: text.clone() }]
+    match move graphql.load_sources(files, graphql.Options {}, 5) {
+        .Ok(sources) => graphql.index_documents(move sources, 100, 5),
+        .Err(report) => .Err(move report)
+    }
+}
+
+test "consumer operation validation" {
+    let files: Vec<graphql.SourceInput> = [
+        graphql.SourceInput { name: "main.graphql", text:
+            "type Query { value(n: Int!): ID id: ID old: ID @deprecated(reason:\"use id\") find(key: Slug!): ID } scalar Slug" }
+    ]
+    let .Ok(sources) = graphql.load_sources(files, graphql.Options {}, 5) else { assert false
+        return }
+    let .Ok(s) = graphql.schema.compile(move sources, graphql.schema.CompileOptions {}) else { assert false
+        return }
+    let .Ok(index) = operations("{ id }") else { assert false
+        return }
+    let .Ok(a) = validated(s, .Indexed(index)) else { assert false
+        return }
+    let .Ok(t) = graphql.parse_with("{ id }", graphql.Options { locations: false }) else { assert false
+        return }
+    let .Ok(b) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    assert a.operation_count() == 1 && b.operation_count() == 1
+    let .Err(short) = graphql.validate.document(s.view(), .Indexed(index),
+        graphql.validate.Options { max_work: 3 }) else { assert false
+        return }
+    assert short.issues()[0].code == "VALIDATION_LIMIT" && short.excerpt(0) == .Some("id")
+
+    let .Ok(bad) = operations("{ value(n:         \"wrong\") }") else { assert false
+        return }
+    let .Err(r) = validated(s, .Indexed(bad)) else { assert false
+        return }
+    assert r.issues()[0].code == "INVALID_VALUE" && r.issues()[0].coordinate == .Some("Query.value(n:)")
+    assert r.issues()[0].primary == r.issues()[0].related[0]
+    assert r.excerpt(0) == .Some("\"wrong\"") && r.related_excerpt(0, 0) == .Some("n: Int!")
+
+    let .Ok(q) = operations("{ old find(key:\"abc\") }") else { assert false
+        return }
+    let .Ok(opaque) = graphql.validate.document(s.view(), .Indexed(q),
+        graphql.validate.Options { scalar_policy: .Opaque, max_issues: 0 }) else { assert false
+        return }
+    let used = opaque.deprecated_uses()[0]
+    assert used.at.original() == .Some("old") && used.declaration.coordinate() == .Some("Query.old")
+    assert used.declaration.deprecation_reason() == .Some("use id")
+    assert opaque.unchecked_literals()[0].scalar.name() == "Slug"
+    let strict = {
+        let expected = "abc"
+        graphql.validate.document_with(s.view(), .Indexed(q), graphql.validate.Options {}, |key, value| {
+            key == "Slug" && value.kind == .StringValue && value.value == expected
+        })
+    }
+    assert strict is .Ok(saved) && saved.unchecked_literals().is_empty() && saved.operation_count() == 1
+    profile_acceptance()
+}
+
+// The same operation can come from a DSL without parsing or copied spans.
+priv fn profile_name(value: str) -> graphql.Node {
+    graphql.Node { role: .Name, kind: .Name, value: value.clone() }
+}
+
+priv fn profile_var(name: str, role: graphql.Role) -> graphql.Node {
+    graphql.Node { role, kind: .Variable, children: [profile_name(name)] }
+}
+
+priv fn profile_def(name: str, typ: str) -> graphql.Node {
+    graphql.Node { role: .VariableDefinitions, kind: .VariableDefinition, children: [
+        profile_var(name, .Variable),
+        graphql.Node { role: .Type, kind: .NonNullType, children: [
+            graphql.Node { role: .Type, kind: .NamedType, children: [profile_name(typ)] }
+        ] }
+    ] }
+}
+
+priv fn profile_set(move fields: Vec<graphql.Node>) -> graphql.Node {
+    graphql.Node { role: .SelectionSet, kind: .SelectionSet, children: move fields }
+}
+
+priv fn profile_field(name: str) -> graphql.Node {
+    graphql.Node { role: .Selections, kind: .Field, children: [profile_name(name)] }
+}
+
+priv fn profile_arg(name: str) -> graphql.Node {
+    graphql.Node { role: .Arguments, kind: .Argument, children: [profile_name(name), profile_var(name, .Value)] }
+}
+
+priv fn profile_tree(complete: bool) -> graphql.Node {
+    let op = graphql.Node { role: .Definitions, kind: .OperationDefinition, value: "query",
+        children: [profile_name("Profile"), profile_def("id", "ID")] }
+    let posts = profile_field("posts")
+    let user = profile_field("user")
+    user.children.push(profile_arg("id"))
+    if complete {
+        op.children.push(profile_def("first", "Int"))
+        posts.children.push(profile_arg("first"))
+    }
+    posts.children.push(profile_set([profile_field("title")]))
+    if complete {
+        let nick = graphql.Node { role: .Selections, kind: .Field, children: [
+            graphql.Node { role: .Alias, kind: .Name, value: "label" }, profile_name("nickname")
+        ] }
+        user.children.push(profile_set([profile_field("name"), move nick, move posts]))
+    } else { user.children.push(profile_set([move posts])) }
+    op.children.push(profile_set([move user]))
+    graphql.Node { kind: .Document, children: [move op] }
+}
+
+priv fn profile_acceptance() needs { std.test.Asserts } {
+    let text = "query Profile($$id: ID!, $$first: Int!) { user(id: $$id) { name label: nickname posts(first: $$first) { title } } }"
+    let .Ok(index) = operations(text) else { assert false
+        return }
+    let root = profile_tree(true)
+    let short = profile_tree(false)
+    for reverse in [false, true] {
+        let files: Vec<graphql.SourceInput> = [
+            graphql.SourceInput { name: "root.graphqls", text: "type Query { user(id: ID!): User } type User { name: String! }" },
+            graphql.SourceInput { name: "posts.graphqls", text:
+                "extend type User { nickname: String posts(first: Int!): [Post!]! } type Post { title: String! }" }
+        ]
+        if reverse { files.reverse() }
+        let .Ok(src) = graphql.load_sources(files, graphql.Options {}, 5) else { assert false
+            return }
+        let .Ok(s) = graphql.schema.compile(move src, graphql.schema.CompileOptions {}) else { assert false
+            return }
+        assert validated(s, .Indexed(index)).is_ok() && validated(s, .Detached(root)).is_ok()
+        let opts = graphql.print.Options { max_bytes: 111 }
+        let .Ok(a) = graphql.print.operation(.Indexed(index), .Sole, opts) else { assert false
+            return }
+        let .Ok(b) = graphql.print.operation(.Detached(root), .Sole, opts) else { assert false
+            return }
+        assert graphql.print.format_version() == 1 && a.len() == 111 && a == text && b == a
+        let .Ok(t) = graphql.parse(b) else { assert false
+            return }
+        assert validated(s, .Detached(t.root)).is_ok()
+        let .Err(r) = validated(s, .Detached(short)) else { assert false
+            return }
+        assert r.issues().len() == 1 && !r.truncated() && r.issues()[0].code == "MISSING_ARGUMENT"
+        assert r.issues()[0].coordinate == .Some("User.posts(first:)") && r.issues()[0].primary == graphql.Origin.Synthetic
+        assert r.issues()[0].related[0] is .Source { name, .. } && name == "posts.graphqls"
+        assert r.related_excerpt(0, 0) == .Some("first: Int!")
+    }
+}

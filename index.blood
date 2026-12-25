@@ -110,8 +110,13 @@ pub fn Operation.definition(op: Operation) -> LocatedNode {
 }
 
 pub fn DocumentIndex.fragment(index: DocumentIndex, name: str) -> Option<LocatedNode> {
+    let .Some(id) = index.executable().fragment_id(name) else { return .None }
+    index.at(id)
+}
+
+fn ExecutableView.fragment_id(index: ExecutableView, name: str) -> Option<u64> {
     let .Some(binding) = index.graph.fragments.names.lookup(name) else { return .None }
-    index.at(binding.first)
+    .Some(binding.first)
 }
 
 pub fn DocumentIndex.fragment_at(index: DocumentIndex, i: u64) -> Option<LocatedNode> {

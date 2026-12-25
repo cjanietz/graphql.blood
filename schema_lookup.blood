@@ -1,5 +1,7 @@
 namespace graphql.schema
 
+fn SchemaView.sources(move v: SchemaView) -> view graphql.SourceSet { v.owner.data.sources }
+
 priv fn order_types(mut reg: Registry) {
     let ids: Vec<u64> = []
     let bound = 0u64
@@ -106,7 +108,7 @@ pub fn Declaration.interfaces(move d: Declaration) -> Declarations {
     Declarations { owner: d.owner, ids: d.owner.registry.entries[d.id].interfaces.order }
 }
 
-priv fn Declaration.member(move d: Declaration, name: str) -> Option<Declaration> {
+fn Declaration.member(move d: Declaration, name: str) -> Option<Declaration> {
     let .Some(id) = d.owner.registry.entries[d.id].members.names.lookup(name) else { return .None }
     .Some(Declaration { owner: d.owner, id, meta_parent: d.meta_parent })
 }
@@ -275,18 +277,26 @@ pub fn TypeRef.is_subtype_of(t: TypeRef, expected: TypeRef) -> bool {
 }
 
 pub fn SchemaView.overlaps(v: SchemaView, first: str, second: str) -> bool {
-    let .Some(a) = v.possible_types(first) else { return false }
-    if first == second { return true }
-    let .Some(b) = v.possible_types(second) else { return false }
+    let work = 18446744073709551615u64
+    v.bounded_overlap(first, second, mut work) ?? false
+}
+
+// Each nontrivial membership comparison consumes one validation work unit.
+fn SchemaView.bounded_overlap(v: SchemaView, first: str, second: str, mut work: u64) -> Option<bool> {
+    let .Some(a) = v.possible_types(first) else { return .Some(false) }
+    if first == second { return .Some(true) }
+    let .Some(b) = v.possible_types(second) else { return .Some(false) }
     let i = 0u64
     let j = 0u64
     while i < a.len() && j < b.len() {
+        if work == 0 { return .None }
+        work -= 1
         let left = a.ids[i]
         let right = b.ids[j]
-        if left == right { return true }
+        if left == right { return .Some(true) }
         if v.owner.registry.entries[left].name.cmp(v.owner.registry.entries[right].name) == .Less {
             i += 1
         } else { j += 1 }
     }
-    false
+    .Some(false)
 }

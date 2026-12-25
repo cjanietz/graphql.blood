@@ -1,0 +1,194 @@
+namespace graphql.validate
+
+// Preserve the exact use position. A list item has neither the enclosing
+// argument's default nor the enclosing OneOf field's additional constraint.
+priv struct Expected {
+    syntax: graphql.LocatedNode
+    target: graphql.schema.Declaration
+    declaration: Option<graphql.schema.Declaration> = .None
+    variable: Option<graphql.LocatedNode> = .None
+    defaulted: bool = false
+    one_of: bool = false
+}
+
+priv struct Usage {
+    at: graphql.LocatedNode
+    expected: Option<Expected>
+}
+
+/// A single source occurrence. The declaration supplies its coordinate,
+/// deprecation reason and original (possibly extension) location.
+@derive(Copy)
+pub struct DeprecatedUse {
+    pub at: graphql.LocatedNode
+    pub declaration: graphql.schema.Declaration
+}
+
+/// An opaque scalar literal, before coercion. A variable default can have
+/// no enclosing schema argument or input field.
+pub struct UncheckedLiteral {
+    pub at: graphql.LocatedNode
+    pub scalar: graphql.schema.Declaration
+    pub declaration: Option<graphql.schema.Declaration>
+    pub variable: Option<graphql.LocatedNode>
+}
+
+priv struct Inputs {
+    variables: Vec<Variable> = []
+    uses: Vec<Usage> = []
+    deprecated: Vec<DeprecatedUse> = []
+    unchecked: Vec<UncheckedLiteral> = []
+}
+
+priv fn note_use(move at: graphql.LocatedNode, move d: graphql.schema.Declaration, mut inputs: Inputs) {
+    if d.is_deprecated() { inputs.deprecated.push(DeprecatedUse { at, declaration: d }) }
+}
+
+priv fn position(move member: graphql.schema.Declaration, one_of: bool) -> Option<Expected> {
+    let .Some(t) = member.type_ref() else { return .None }
+    let .Some(syntax) = member.located().child(.Type) else { return .None }
+    .Some(Expected { syntax, target: t.definition(), declaration: .Some(member),
+                     defaulted: member.default_value().is_some(), one_of })
+}
+
+priv fn invalid_value(mut c: Checks, at: graphql.LocatedNode, expected: Expected, message: str) {
+    if expected.declaration is .Some(d) { c.at_declaration("INVALID_VALUE", message, at, d) }
+    else { c.error("INVALID_VALUE", message, at) }
+}
+
+priv fn input_value(move at: graphql.LocatedNode, move expected: Option<Expected>,
+                    mut inputs: Inputs, mut c: Checks) fails { Limit } {
+    let node: view graphql.Node = at.syntax()
+    if node.kind == .Variable {
+        inputs.uses.push(Usage { at, expected })
+        return
+    }
+    let .Some(p) = expected else {
+        untyped_children(at, mut inputs, mut c)?
+        return
+    }
+    if node.kind == .NullValue {
+        if p.syntax.syntax().kind == .NonNullType { invalid_value(mut c, at, p, "Expected a non-null value") }
+        return
+    }
+    if graphql.schema.literal_element(p.syntax, node) is .Some(item) {
+        let element = Expected { syntax: item, target: p.target, declaration: p.declaration, variable: p.variable }
+        for i in 0..node.children.len() {
+            input_value(at.indexed(i), .Some(element), mut inputs, mut c)?
+        }
+        return
+    }
+    let key: view str = p.target.name()
+    if p.target.kind() == .EnumTypeDefinition {
+        if node.kind == .EnumValue && p.target.member(node.value) is .Some(member) {
+            note_use(at, member, mut inputs)
+        } else { invalid_value(mut c, at, p, "Expected a member of $key") }
+    } else if p.target.kind() == .InputObjectTypeDefinition {
+        if node.kind == .ObjectValue {
+            supplied(at, .Some(p.target), true, mut inputs, mut c)?
+            return
+        }
+        invalid_value(mut c, at, p, "Expected an input object of type $key")
+    } else if graphql.schema.builtin_scalar(key) {
+        if !graphql.schema.scalar_constant(key, node) { invalid_value(mut c, at, p, "Invalid $key literal") }
+    } else {
+        inputs.unchecked.push(UncheckedLiteral { at, scalar: p.target, declaration: p.declaration, variable: p.variable })
+    }
+    untyped_children(at, mut inputs, mut c)?
+}
+
+// Preserve undefined/unused checks and field uniqueness even when a parent
+// is unknown or a custom scalar accepts structured syntax.
+priv fn untyped_children(move at: graphql.LocatedNode, mut inputs: Inputs, mut c: Checks) fails { Limit } {
+    if at.syntax().kind == .ObjectValue { supplied(at, .None, true, mut inputs, mut c)? }
+    else if at.syntax().kind == .ListValue {
+        for i in 0..at.syntax().children.len() { input_value(at.indexed(i), .None, mut inputs, mut c)? }
+    }
+}
+
+fn Checks.duplicate(mut c: Checks, code: str, message: str, at: graphql.LocatedNode, first: graphql.LocatedNode) {
+    graphql.record_issue(mut c.log, graphql.DocumentIssue {
+        code: code.clone(), message: message.clone(), primary: at.origin(), related: [first.origin()]
+    })
+}
+
+priv fn supplied(move at: graphql.LocatedNode, move owner: Option<graphql.schema.Declaration>,
+                 object: bool, mut inputs: Inputs, mut c: Checks) fails { Limit } {
+    let role = if object { graphql.Role.Fields } else { graphql.Role.Arguments }
+    let one_of = object && owner is .Some(typ) && typ.is_one_of()
+    if one_of && at.syntax().children.len() != 1 && owner is .Some(d) {
+        c.at_declaration("INVALID_ONE_OF", "OneOf requires exactly one field", at, d)
+    }
+    let seen = Map.new<str, u64>()
+    for i in 0..at.syntax().children.len() {
+        let arg = at.indexed(i)
+        if arg.syntax().role != role { continue }
+        let name = name_at(arg)
+        let key: view str = name.syntax().value
+        if seen.lookup(key) is .Some(first) {
+            let code = if object { "DUPLICATE_INPUT_FIELD" } else { "DUPLICATE_ARGUMENT" }
+            c.duplicate(code, "Repeated input $key", name, name_at(at.indexed(first)))
+        } else { seen.insert(key.to_owned(), i) }
+        let expected: Option<Expected> = .None
+        if owner is .Some(d) {
+            if d.member(key) is .Some(member) {
+                note_use(name, member, mut inputs)
+                expected = position(member, one_of)
+            } else {
+                let code = if object { "UNKNOWN_INPUT_FIELD" } else { "UNKNOWN_ARGUMENT" }
+                c.at_declaration(code, "Unknown input $key", name, d)
+            }
+        }
+        if arg.child(.Value) is .Some(value) {
+            if one_of && value.syntax().kind == .NullValue && expected is .Some(p) && p.declaration is .Some(member) {
+                c.at_declaration("INVALID_ONE_OF", "OneOf requires a non-null choice", value, member)
+            }
+            input_value(value, expected, mut inputs, mut c)?
+        }
+    }
+    let .Some(d) = owner else { return }
+    let args = d.members()
+    for i in 0..args.len() {
+        c.charge(at)?
+        if args.at(i) is .Some(member) && member.required() == .Some(true) && !seen.contains(member.name()) {
+            let code = if object { "MISSING_INPUT_FIELD" } else { "MISSING_ARGUMENT" }
+            c.at_declaration(code, "Missing required input ${member.name()}", at, member)
+        }
+    }
+}
+
+priv fn location(node: graphql.Node) -> str {
+    match node.kind {
+        .Field => "FIELD",
+        .FragmentDefinition => "FRAGMENT_DEFINITION",
+        .FragmentSpread => "FRAGMENT_SPREAD",
+        .InlineFragment => "INLINE_FRAGMENT",
+        .VariableDefinition => "VARIABLE_DEFINITION",
+        _ => if node.value == "mutation" { "MUTATION" } else if node.value == "subscription" { "SUBSCRIPTION" } else { "QUERY" }
+    }
+}
+
+priv fn directives(move schema: graphql.schema.SchemaView, move at: graphql.LocatedNode,
+                   mut inputs: Inputs, mut c: Checks) fails { Limit } {
+    let seen = Map.new<str, u64>()
+    for i in 0..at.syntax().children.len() {
+        let app = at.indexed(i)
+        if app.syntax().role != .Directives { continue }
+        let name = name_at(app)
+        let key: view str = name.syntax().value
+        let declared = schema.directive(key)
+        if declared is .Some(d) {
+            note_use(name, d, mut inputs)
+            let place = location(at.syntax())
+            if !d.allows(place) {
+                c.at_declaration("DIRECTIVE_LOCATION", "Directive @$key is not allowed at $place", name, d)
+            }
+            if !d.repeatable() {
+                if seen.lookup(key) is .Some(first) {
+                    c.duplicate("DUPLICATE_DIRECTIVE", "Repeated directive @$key", name, name_at(at.indexed(first)))
+                } else { seen.insert(key.to_owned(), i) }
+            }
+        } else { c.error("UNKNOWN_DIRECTIVE", "Unknown directive @$key", name) }
+        supplied(app, declared, false, mut inputs, mut c)?
+    }
+}

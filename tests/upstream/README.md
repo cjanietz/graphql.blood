@@ -192,3 +192,49 @@ The 60-second per-test budget covers the boundary triplets and 64 cycles
 of parsing and discarding a 128-definition schema and its malformed variant.
 For full memory and undefined-behavior checks run blood test --asan and
 blood test --ubsan separately with BLOOD_TEST_TIMEOUT_MS=60000.
+
+## Executable validation comparisons
+
+Use the pinned source checkout above and Node 22.24 or compatible. The
+[driver](validation-differential.mjs) verifies `SCHEMA_SHA256SUMS` and
+`VALIDATION_SHA256SUMS` before importing GraphQL.js. It runs the 27 rules
+in [the validation inventory](check.py) using `specifiedRules` minus
+`DeferStreamDirectiveOnRootField`, `DeferStreamDirectiveOnValidOperations`,
+`DeferStreamDirectiveLabel`, `StreamDirectiveOnListField` and
+`MaxIntrospectionDepth`. Each negative control also has to fail its named rule
+in isolation. The Blood driver uses a temporary package for host output.
+
+```sh
+node tests/upstream/validation-differential.mjs .blood/reference 1701
+node tests/upstream/validation-differential.mjs .blood/reference 1701 --inject
+node tests/upstream/validation-differential.mjs .blood/reference --replay build/validation-differential.json
+```
+
+The first command runs 100 cases. The native controls include the 29
+[server probes](https://github.com/cjanietz/graphql-server.blood/blob/b80c201eda2c75e2100c08a3eb8c5e5684352728/tests/reference/validation.cjs)
+from `graphql-server.blood`, copyright 2026 Christopher Janietz, under
+the same [MIT license](../../LICENSE). The other cases are 27 positive
+controls, six client regressions, three OneOf member variants, one block
+string comparison, two orders of a shared fragment and 32 generated
+argument pairs. Changing the unsigned 32-bit seed changes the numeric
+operands of those pairs. Native tests verify both input forms and the
+exact Blood diagnostics. The cross-implementation check compares acceptance
+and checks the expected Blood code on rejection.
+
+Two individual cases require acceptance here and rejection by the reference.
+
+- `oneof_default` follows the immediate default exception in the
+  [variable position algorithm](https://spec.graphql.org/September2026/#sec-All-Variable-Usages-Are-Allowed)
+  for a OneOf member. The nullable case without a default and the null
+  default case must fail on both sides.
+- `block_string` compares decoded text for equal quoted and block strings,
+  preserving validity through the version 1 printer.
+
+The injection command changes only the observed reference verdict for
+`seed_0` and must exit 1. Preserve `build/validation-differential.json`.
+It records the base revision, code hashes, runtime and reference versions,
+seed, enabled rules, options, named schema and operation texts, expectations
+and observations. The replay command reads those inputs directly, checks
+the versions and options, reapplies the saved injection flag, and succeeds
+only if it reproduces the saved failures exactly. Neither replay nor a clean
+comparison overwrites the last failure file.

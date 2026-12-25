@@ -1,0 +1,264 @@
+namespace graphql.validate
+
+priv fn compile_files(files: Vec<graphql.SourceInput>) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    match move graphql.load_sources(files, graphql.Options {}, 20) {
+        .Ok(sources) => graphql.schema.compile(move sources, graphql.schema.CompileOptions { max_issues: 20 }),
+        .Err(report) => .Err(move report)
+    }
+}
+
+priv fn schema_for(sdl: str) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    compile_files([file("schema.graphqls", sdl)])
+}
+
+priv fn validate_default(s: view graphql.schema.Schema, move input: Input) -> Result<ValidatedDocument, graphql.DocumentReport> {
+    document(s.view(), input, Options {})
+}
+
+priv fn id_tree() -> graphql.Node {
+    let field = graphql.Node { kind: .Field }
+    field.add(.Name, graphql.Node { kind: .Name, value: "id" })
+    let selections = graphql.Node { kind: .SelectionSet }
+    selections.add(.Selections, move field)
+    let query = graphql.Node { kind: .OperationDefinition, value: "query" }
+    query.add(.SelectionSet, move selections)
+    let doc = graphql.Node { kind: .Document }
+    doc.add(.Definitions, move query)
+    move doc
+}
+
+test "validation both input owners" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let .Ok(index) = indexed([file("operation", "{ id }")]) else { assert false
+        return }
+    let root = id_tree()
+    let .Ok(a) = validate_default(s, .Indexed(index)) else { assert false
+        return }
+    let .Ok(b) = validate_default(s, .Detached(root)) else { assert false
+        return }
+    assert a.operation_count() == 1 && b.operation_count() == 1
+}
+
+priv fn has_code(report: graphql.DocumentReport, code: str) -> bool {
+    for i in 0..report.issues().len() {
+        if report.issues()[i].code == code { return true }
+    }
+    false
+}
+
+priv fn snapshot(n: graphql.Node) -> str {
+    let text = ""
+    graphql.snapshot(n, mut text)
+    move text
+}
+
+priv fn malformed(s: graphql.schema.Schema, root: graphql.Node) needs { std.test.Asserts } {
+    let before = snapshot(root)
+    let .Err(r) = validate_default(s, .Detached(root)) else { assert false
+        return }
+    assert r.issues().len() == 1 && r.issues()[0].code == "INVALID_EXECUTABLE_SYNTAX"
+    assert r.issues()[0].primary == graphql.Origin.Synthetic && r.excerpt(0).is_none()
+    assert snapshot(root) == before
+    let .Err(p) = graphql.print.operation(.Detached(root), .Sole, graphql.print.Options {}) else { assert false
+        return }
+    assert p.issues()[0].code == "PRINT_INVALID_SYNTAX"
+}
+
+test "validation malformed detached input" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let root = id_tree()
+    root.role = .Name
+    malformed(s, root)
+    root.role = .Root
+    root.children[0].role = .Selections
+    malformed(s, root)
+    let .Ok(t) = graphql.parse("query A { ...Missing } query B { id }") else { assert false
+        return }
+    t.root.children[1].children[1].children[0].kind = .Argument
+    malformed(s, t.root)
+    let .Ok(u) = graphql.parse("query Q($$n: Int = 0) { id }") else { assert false
+        return }
+    u.root.children[0].children[1].children[2].value = "01"
+    malformed(s, u.root)
+    let .Ok(v) = graphql.parse_value("$$x") else { assert false
+        return }
+    v.root.role = .DefaultValue
+    u.root.children[0].children[1].children[2] = move v.root
+    malformed(s, u.root)
+}
+
+test "validation synthetic graph sites" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let .Ok(t) = graphql.parse("{ ...F } fragment F on Query { id }") else { assert false
+        return }
+    t.root.children[0].children[0].children[0].children[0].value = "Other"
+    let before = snapshot(t.root)
+    let .Err(r) = validate_default(s, .Detached(t.root)) else { assert false
+        return }
+    assert r.issues()[0].code == "UNKNOWN_FRAGMENT" && r.issues()[0].primary == graphql.Origin.Synthetic
+    assert r.position(0).is_none() && snapshot(t.root) == before
+}
+
+test "validation inclusive base work" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let .Ok(index) = indexed([file("query", "{ id }")]) else { assert false
+        return }
+    let root = id_tree()
+    let opts = Options { max_work: 3, max_spreads: 0, max_field_pairs: 0 }
+    let .Err(short) = document(s.view(), .Indexed(index), opts) else { assert false
+        return }
+    assert short.issues()[0].code == "VALIDATION_LIMIT" && short.excerpt(0) == .Some("id")
+    let .Err(bare) = document(s.view(), .Detached(root), opts) else { assert false
+        return }
+    assert bare.issues()[0].code == "VALIDATION_LIMIT" && bare.excerpt(0).is_none()
+    opts.max_issues = 0
+    let .Err(silent) = document(s.view(), .Indexed(index), opts) else { assert false
+        return }
+    assert silent.failed() && silent.truncated() && silent.issues().is_empty()
+    opts.max_work = 4
+    assert document(s.view(), .Indexed(index), opts).is_ok()
+    assert document(s.view(), .Detached(root), opts).is_ok()
+}
+
+priv fn nested(depth: u64) -> graphql.Node {
+    let set = graphql.Node { kind: .SelectionSet }
+    for _i in 1..depth {
+        let field = graphql.Node { kind: .Field }
+        field.add(.Name, graphql.Node { kind: .Name, value: "next" })
+        field.add(.SelectionSet, move set)
+        set = graphql.Node { kind: .SelectionSet }
+        set.add(.Selections, move field)
+    }
+    let op = graphql.Node { kind: .OperationDefinition, value: "query" }
+    op.add(.SelectionSet, move set)
+    let doc = graphql.Node { kind: .Document }
+    doc.add(.Definitions, move op)
+    move doc
+}
+
+test "validation detached depth ceiling" {
+    let .Ok(s) = schema_for("type Query { next: Query }") else { assert false
+        return }
+    let ok = nested(64)
+    let bad = nested(65)
+    assert validate_default(s, .Detached(ok)).is_ok()
+    let .Err(r) = validate_default(s, .Detached(bad)) else { assert false
+        return }
+    assert r.issues()[0].code == "VALIDATION_LIMIT"
+    let .Err(empty) = document(s.view(), .Detached(bad), Options { max_issues: 0 }) else { assert false
+        return }
+    assert empty.issues().is_empty() && empty.failed() && empty.truncated()
+}
+
+test "validation complete executable collection" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    for text in ["scalar Extra { id }", "{ id } extend type Query { name: String }", "query A { id } type T { id: ID } query B { id }"] {
+        both(s, text, "EXPECTED_EXECUTABLE")
+    }
+    let .Ok(mixed) = graphql.parse("{ id } type Extra { id: ID }") else { assert false
+        return }
+    // A rejected top-level SDL item costs one unit regardless of its children.
+    expect_result(document(s.view(), .Detached(mixed.root), Options { max_work: 5 }), "EXPECTED_EXECUTABLE")
+    expect_result(document(s.view(), .Detached(mixed.root), Options { max_work: 4 }), "VALIDATION_LIMIT")
+    let .Ok(index) = indexed([file("mixed", "scalar Extra { id }")]) else { assert false
+        return }
+    assert graphql.print.operation(.Indexed(index), .Sole, graphql.print.Options {}) is .Ok("{ id }")
+    let .Err(r) = validate_default(s, .Indexed(index)) else { assert false
+        return }
+    assert r.excerpt(0) == .Some("scalar Extra") && r.position(0) is .Some(p) && p.offset == 0
+    let .Ok(empty) = indexed([]) else { assert false
+        return }
+    let .Err(absent) = validate_default(s, .Indexed(empty)) else { assert false
+        return }
+    assert absent.issues()[0].code == "MISSING_OPERATION" && absent.issues()[0].primary == graphql.Origin.Synthetic
+    both(s, "fragment Only on Query { id }", "MISSING_OPERATION")
+}
+
+test "validation roots and anonymous siblings" {
+    let .Ok(s) = schema_for("schema { query: Read } type Read { id: ID } type Write { save: ID }
+        extend schema { mutation: Write } type Subscription { updates: ID }") else { assert false
+        return }
+    both(s, "query R { id } mutation W { save }", "")
+    both(s, "query F { ...F } fragment F on Read { id }", "")
+    both(s, "query { id } { id }", "LONE_ANONYMOUS_OPERATION")
+    let .Ok(missing) = indexed([file("bad", "subscription S { updates }")]) else { assert false
+        return }
+    let opts = Options { max_issues: 10 }
+    let .Err(r) = document(s.view(), .Indexed(missing), opts) else { assert false
+        return }
+    assert r.issues().len() == 1 && r.issues()[0].code == "MISSING_OPERATION_ROOT"
+    for other in ["{ id }", "query X { id }"] {
+        let .Ok(index) = indexed([file("a", "{ id }"), file("b", other)]) else { assert false
+            return }
+        let .Err(err) = document(s.view(), .Indexed(index), opts) else { assert false
+            return }
+        assert err.issues()[0].code == "LONE_ANONYMOUS_OPERATION"
+        assert err.issues()[0].primary is .Source { name, .. } && name == "a"
+    }
+}
+
+test "validation reachability allowances" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let body = "query A { ...F } query B { ...F } fragment F on Query { ...G } fragment G on Query { id }"
+    let .Ok(index) = indexed([file("a", body)]) else { assert false
+        return }
+    let .Ok(t) = graphql.parse(body) else { assert false
+        return }
+    let opts = Options { max_spreads: 3 }
+    let .Err(short) = document(s.view(), .Indexed(index), opts) else { assert false
+        return }
+    assert short.issues()[0].code == "SPREAD_LIMIT" && short.excerpt(0) == .Some("G")
+    let .Err(detached) = document(s.view(), .Detached(t.root), opts) else { assert false
+        return }
+    assert detached.issues()[0].code == "SPREAD_LIMIT" && detached.excerpt(0).is_none()
+    assert prepare(t.root, opts).is_ok()
+    opts.max_spreads = 2
+    assert prepare(t.root, opts).is_err()
+    opts.max_spreads = 4
+    let .Ok(result) = document(s.view(), .Indexed(index), opts) else { assert false
+        return }
+    assert result.facts.reached[0] == [2u64, 3u64] && result.facts.reached[1] == [2u64, 3u64]
+    assert document(s.view(), .Detached(t.root), opts).is_ok()
+    assert index.operation_at(0) is .Some(op) && op.reachable(2, 1).is_ok()
+}
+
+test "validation disconnected fragments" {
+    let text = "{ id } fragment A on Query { id } fragment B on Query { ...A }"
+    let .Ok(index) = indexed([file("library", text)]) else { assert false
+        return }
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 10 }) else { assert false
+        return }
+    assert r.issues().len() == 2 && r.excerpt(0) == .Some("A") && r.excerpt(1) == .Some("B")
+    both(s, "{ ...B @skip(if: true) } fragment A on Query { id } fragment B on Query { ...A }", "")
+    both(s, "{ missing } fragment A on Query { ...A }", "FRAGMENT_CYCLE")
+}
+
+test "validation ordered prefixes" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    for reverse in [false, true] {
+        let files: Vec<graphql.SourceInput> = [file("a", "fragment F on Query { id }"),
+            file("b", "mutation No { id }"), file("c", "scalar Extra")]
+        if reverse { files.reverse() }
+        let .Ok(index) = indexed(files) else { assert false
+            return }
+        let codes = ["UNUSED_FRAGMENT", "MISSING_OPERATION_ROOT", "EXPECTED_EXECUTABLE"]
+        for limit in [0u64, 1u64, 3u64] {
+            let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: limit }) else { assert false
+                return }
+            assert r.failed() && r.truncated() == (limit < 3) && r.issues().len() == limit
+            for i in 0..limit {
+                assert r.issues()[i].code == codes[i] && r.issues()[i].parser_kind.is_none()
+                assert r.issues()[i].severity == .Error && r.position(i).is_some()
+            }
+        }
+    }
+}

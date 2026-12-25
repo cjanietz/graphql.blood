@@ -1,0 +1,48 @@
+namespace graphql.validate
+
+priv fn events() -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    schema_for("type Query { id: ID name: String } type Mutation { a: ID b: ID }
+        interface Source { updates: Event } type Subscription implements Source { updates: Event second: ID }
+        type Other implements Source { updates: Event elsewhere: ID } type Event { id: ID name: String }")
+}
+
+test "validation applicable subscription roots" {
+    let compiled = events()
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    both(s, "subscription { updates { id name } }", "")
+    both(s, "subscription { updates { id } ...F } fragment F on Subscription { updates { name } }", "")
+    both(s, "subscription { ... { ...F } } fragment F on Source { ... on Subscription { updates { id } } }", "")
+    both(s, "subscription { ... on Source { updates { id } ... on Other { elsewhere } } }", "")
+    both(s, "subscription { ... on Source { ... on Other { elsewhere } } }", "SUBSCRIPTION_ROOT_COUNT")
+    both(s, "subscription {}", "SUBSCRIPTION_ROOT_COUNT")
+    both(s, "subscription { updates { id } other:updates { id } }", "SUBSCRIPTION_ROOT_COUNT")
+    both(s, "subscription { updates { id } ...F } fragment F on Subscription { second }", "SUBSCRIPTION_ROOT_COUNT")
+    both(s, "query R { id name @skip(if:true) } mutation W { a b @include(if:false) }", "")
+    exact_work(s, "subscription { second }", 5)
+    exact_work(s, "subscription { ...F ...F } fragment F on Subscription { second }", 20)
+}
+
+test "validation subscription aliases and conditions" {
+    let .Ok(s) = events() else { assert false
+        return }
+    both(s, "subscription { type: __typename }", "SUBSCRIPTION_INTROSPECTION")
+    both(s, "subscription { __typename: updates { id } }", "")
+    both(s, "subscription { updates { id @include(if:true) __typename } }", "")
+    both(s, "subscription S($$flag:Boolean!) { updates { ...F @skip(if:$$flag) } } fragment F on Event { id }", "")
+    for query in ["subscription S($$flag:Boolean!) { second @include(if:$$flag) }",
+                  "subscription { second @skip(if:false) }",
+                  "subscription { ... @skip(if:false) { second } }",
+                  "subscription S($$f:Boolean!) { ... on Subscription @include(if:$$f) { second } }",
+                  "subscription { ...F ...F @include(if:true) } fragment F on Subscription { second }",
+                  "subscription { ...F } fragment F on Subscription { second @skip(if:true) }",
+                  "subscription S($$f:Boolean!) { ...F @skip(if:$$f) } fragment F on Subscription { second }"] {
+        both(s, query, "CONDITIONAL_SUBSCRIPTION_ROOT")
+    }
+    let body = "subscription { ...F ...F @include(if:true) } fragment F on Subscription { second }"
+    let .Ok(index) = indexed([file("sub", body)]) else { assert false
+        return }
+    let .Err(r) = validate_default(s, .Indexed(index)) else { assert false
+        return }
+    assert r.issues()[0].code == "CONDITIONAL_SUBSCRIPTION_ROOT" && r.excerpt(0) == .Some("@include(if:true)")
+}

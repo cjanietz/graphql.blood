@@ -290,3 +290,109 @@ ranged from −2.11% to +1.98%. The two parsers allocated the same number
 of blocks and bytes in all 2,640 measured pairs. Maximum reported RSS
 in separate runs was 2.7 MiB. These checks found no reproducible
 material parser slowdown on this host.
+
+## Operation validation
+
+Compared the milestone 4 sources against the schema compiler revision
+`fca46aacfd425a35200c6e79dceb75e6338c8e40` on Darwin arm64, Apple M4 Max,
+Blood 0.0.20 (`9858feae`), Apple Clang 21.0.0. The measured candidate is
+identified by the [comparison driver's](../tests/upstream/validation-differential.mjs)
+library digest `7e4ca252af883fd2cc638d90b26866dfff746345e15e76cfb8bc62767945b09f`.
+It hashes the concatenated SHA-256 hex digests of the root Blood files
+in filename order.
+
+```sh
+export BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_TIMEOUT_MS=60000
+python3 -B tests/bench_validation.py
+python3 -B tests/bench_consumer.py fca46aa
+python3 -B tests/bench.py
+```
+
+### Indexed and detached inputs
+
+The [validation driver](../tests/bench_validation.py) compiles a schema,
+loads and indexes named inputs, and prepares location-free syntax before
+timing. It measures the validation call alone, including fresh detached
+grammar and graph checks or failure report construction. Printing, result
+inspection and destruction fall outside the interval. Each of five release
+processes discards ten calls and measures 100 per workload and input form.
+All 20 workload preflights passed. `--inject` failed the Profile preflight
+before timing. The table gives medians of process medians. Allocated bytes are
+cumulative traffic per call.
+
+| Fixture | Input | Time (µs) | Allocations | Allocated bytes |
+| --- | --- | ---: | ---: | ---: |
+| Profile | Indexed | 1.54 | 70 | 12,094 |
+| Profile | Detached | 1.79 | 80 | 13,191 |
+| Missing `first` | Indexed | 1.50 | 83 | 14,621 |
+| Missing `first` | Detached | 1.71 | 88 | 14,774 |
+| 64 diamonds | Indexed | 71.40 | 1,830 | 599,084 |
+| 64 diamonds | Detached | 95.54 | 2,079 | 692,622 |
+| 64 equal aliases | Indexed | 115.96 | 65 | 321,651 |
+| 64 equal aliases | Detached | 116.94 | 70 | 321,932 |
+
+Profile uses the 111-byte operation and two SDL files. The error fixture
+retains a real extension declaration for both forms. The diamonds visit
+257 spread edges. The repeated alias group compares all 2,016 distinct
+pairs, so the pair budget matters even on one shallow selection set.
+See [work accounting](api.md#choosing-validation-limits).
+
+An additional release preflight uses [two branches](../tests/validation_deep_tests.blood)
+of 1,000 levels each. It checks success at 26,026 units and 1,001 pairs,
+the two independent one-short failures and a conflict at the deepest
+leaf. This preflight has no timed samples.
+
+### Clean parser-only builds
+
+Three ten-pair runs of [the consumer driver](../tests/bench_consumer.py)
+alternated which revision built first. All 60 executables passed and
+measured **201,042 bytes**. Wall-clock medians were 389.1 ms before and
+423.4 ms with the validator. The median within-pair change was +15.45 ms,
+with individual times ranging from 343.8 ms to 831.0 ms.
+
+A further 30 alternating pairs using the same build function measured
+both elapsed time and child-process user plus system CPU time via Python's
+`resource.getrusage(RUSAGE_CHILDREN)`. Elapsed medians were 344.0 and
+349.1 ms with a median paired increase of 5.1 ms. CPU medians were 533.1
+and 544.8 ms with a median paired increase of 6.0 ms. The candidate adds
+six root source files. Allow for a small clean build cost and substantial
+timing variation. The parser-only binary size stayed constant in all 120
+builds.
+
+### Parser workloads with validation available
+
+The unchanged [parser driver](../tests/bench.py) ran six times per revision
+in order ABBA, BAAB, ABBA, with the baseline archive as A. All 264 release
+preflight checks passed. The table gives median nanoseconds per iteration
+across the six process medians. Positive changes indicate more time.
+
+| Workload | Locations | Before (ns) | With validator (ns) | Change |
+| --- | --- | ---: | ---: | ---: |
+| complex | off | 1186.7 | 1172.8 | -1.17% |
+| complex | on | 1188.9 | 1190.3 | +0.12% |
+| constant | off | 223.3 | 222.9 | -0.20% |
+| constant | on | 221.2 | 220.6 | -0.32% |
+| coordinate | off | 123.0 | 123.3 | +0.24% |
+| coordinate | on | 125.4 | 124.8 | -0.48% |
+| deep | off | 5628.1 | 5611.4 | -0.30% |
+| deep | on | 5601.4 | 5599.5 | -0.03% |
+| escaped | off | 3786.7 | 3730.8 | -1.48% |
+| escaped | on | 3778.2 | 3791.4 | +0.35% |
+| large | off | 62593.5 | 63218.5 | +1.00% |
+| large | on | 63531.5 | 63734.0 | +0.32% |
+| malformed | off | 321.2 | 323.6 | +0.72% |
+| malformed | on | 319.8 | 320.0 | +0.08% |
+| schema | off | 78361.0 | 78624.0 | +0.34% |
+| schema | on | 78652.0 | 78333.5 | -0.40% |
+| small | off | 222.2 | 226.4 | +1.91% |
+| small | on | 226.6 | 227.2 | +0.29% |
+| type | off | 224.6 | 223.0 | -0.71% |
+| type | on | 226.8 | 221.9 | -2.12% |
+| value | off | 251.7 | 249.5 | -0.87% |
+| value | on | 248.6 | 249.6 | +0.38% |
+
+The median change across workloads was +0.02%. The largest increase was
++1.91% on the small query without locations. Its six medians ranged from
+219.1 to 228.8 ns before and 221.7 to 228.9 ns with the validator. The
+overlap and the mixed direction across workloads provide little evidence
+of a systematic parser throughput change on this host.

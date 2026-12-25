@@ -1,0 +1,160 @@
+namespace graphql.validate
+
+priv fn abstract_schema() -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    schema_for("type Query { node: Node search: Search user: User }
+        interface Node { id: ID } type User implements Node { id: ID name: String }
+        extend type User { nickname: String } union Search = User")
+}
+
+test "validation declared field context" {
+    let .Ok(s) = abstract_schema() else { assert false
+        return }
+    both(s, "{ node { name } }", "UNKNOWN_FIELD")
+    both(s, "{ search { name } }", "UNKNOWN_FIELD")
+    both(s, "{ search { ... on User { name } } node { ... on User { label: nickname } } }", "")
+    both(s, "{ node { id: name } }", "UNKNOWN_FIELD")
+    both(s, "{ user { label: nickname name } }", "")
+    let .Ok(index) = indexed([file("good", "query Good { user { name } }"),
+        file("bad", "query Bad { missing }")]) else { assert false
+        return }
+    let .Err(r) = validate_default(s, .Indexed(index)) else { assert false
+        return }
+    assert r.excerpt(0) == .Some("missing") && r.issues()[0].coordinate == .Some("Query")
+    assert r.issues()[0].primary is .Source { name, .. } && name == "bad"
+    assert graphql.print.operation(.Indexed(index), .Named("Good"), graphql.print.Options {}) is .Ok("query Good { user { name } }")
+}
+
+test "validation detached live names" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let .Ok(t) = graphql.parse("{ id }") else { assert false
+        return }
+    t.root.children[0].children[0].children[0].children[0].value = "absent"
+    let before = snapshot(t.root)
+    let .Err(r) = validate_default(s, .Detached(t.root)) else { assert false
+        return }
+    assert r.issues()[0].code == "UNKNOWN_FIELD" && r.issues()[0].message == "Unknown field Query.absent"
+    assert r.issues()[0].primary == graphql.Origin.Synthetic && r.excerpt(0).is_none() && r.position(0).is_none()
+    assert r.related_excerpt(0, 0) == .Some("type Query { id: ID }") && snapshot(t.root) == before
+}
+
+test "validation wrapped output selections" {
+    let compiled = schema_for("type Query { users: [User!]! id: ID status: Status! }
+        type User { name: String } enum Status { READY }")
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    both(s, "{ users {} users { name } id status }", "")
+    both(s, "{ users }", "SELECTION_REQUIRED")
+    both(s, "{ id {} }", "SELECTION_FORBIDDEN")
+    both(s, "{ status { name } }", "SELECTION_FORBIDDEN")
+}
+
+test "validation implicit field contexts" {
+    let compiled = schema_for("schema { query: Read } type Read { ordinary: Query }
+        type Query { id: ID }")
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    both(s, "{ __schema { queryType { name } } __type(name: \"Read\") { name } }", "")
+    both(s, "{ ordinary { __schema { types { name } } } }", "UNKNOWN_FIELD")
+    both(s, "{ ordinary { __type(name: \"Query\") { name } } }", "UNKNOWN_FIELD")
+    both(s, "{ __type(name: \"Read\") }", "SELECTION_REQUIRED")
+    let .Ok(a) = abstract_schema() else { assert false
+        return }
+    both(a, "{ node { __typename } search { __typename } user { __typename } }", "")
+    both(a, "{ node { __typename {} } }", "SELECTION_FORBIDDEN")
+}
+
+test "validation fragment condition types" {
+    let .Ok(s) = schema_for("type Query { id: ID } enum Color { RED } input Filter { id: ID }") else {
+        assert false
+        return
+    }
+    for t in ["ID", "Color", "Filter"] {
+        both(s, "{ ... on $t { id } }", "NON_COMPOSITE_FRAGMENT")
+        both(s, "{ ...X } fragment X on $t { id }", "NON_COMPOSITE_FRAGMENT")
+    }
+    both(s, "{ ...X } fragment X on Missing { id }", "UNKNOWN_TYPE")
+    both(s, "{ ... on Unknown { id } }", "UNKNOWN_TYPE")
+    both(s, "{ ... @skip(if:true) { ...Card } } fragment Card on Query { id }", "")
+    let .Ok(index) = indexed([file("x", "{ id } fragment A on Query { missing } fragment B on Query { ...A }")]) else {
+        assert false
+        return
+    }
+    let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 5 }) else { assert false
+        return }
+    assert r.issues().len() == 3 && r.issues()[1].code == "UNKNOWN_FIELD"
+    assert r.excerpt(0) == .Some("A") && r.excerpt(1) == .Some("missing") && r.excerpt(2) == .Some("B")
+}
+
+test "validation applicability at each spread" {
+    let .Ok(s) = schema_for("type Query { search: Search user: User }
+        interface Resource { id: ID } type Post implements Resource { id: ID }
+        type User { id: ID } union Search = Post | User") else { assert false
+        return }
+    both(s, "{ search { ... on Resource { id } } }", "")
+    // Seventeen syntax nodes, two steps to find User after Post, two
+    // inherited edges, two field entries and one candidate. The second
+    // condition reuses the first membership check.
+    exact_work(s, "{ search { ... on User { id } ... on User { id } } }", 24)
+    both(s, "{ user { ... on Resource { id } } }", "IMPOSSIBLE_SPREAD")
+    for reverse in [false, true] {
+        let ops: Vec<graphql.SourceInput> = [
+            file("a", "{ search { ...F } user { ...F } }"), file("z", "fragment F on Resource { id }")
+        ]
+        if reverse { ops.reverse() }
+        let .Ok(index) = indexed(ops) else { assert false
+            return }
+        let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 5 }) else { assert false
+            return }
+        assert r.issues().len() == 1 && r.issues()[0].code == "IMPOSSIBLE_SPREAD"
+        assert r.excerpt(0) == .Some("F") && r.related_excerpt(0, 0) == .Some("Resource")
+        assert r.issues()[0].coordinate == .Some("User")
+    }
+    both(s, "{ user { ...F } search { ...F } } fragment F on Resource { id }", "IMPOSSIBLE_SPREAD")
+}
+
+test "validation individual selection facts" {
+    let .Ok(s) = abstract_schema() else { assert false
+        return }
+    let body = "query Q($$show: Boolean!) { user { id } user @include(if: $$show) { label: nickname ...F ...F } }
+        fragment F on User { name }"
+    let .Ok(t) = graphql.parse(body) else { assert false
+        return }
+    let before = snapshot(t.root)
+    let .Ok(v) = validate_default(s, .Detached(t.root)) else { assert false
+        return }
+    let tree = v.facts.selections
+    assert tree.sets[0] == [0u64, 2u64] && tree.sets[1] == [6u64]
+    assert tree.sites[0].at.child(.Directives).is_none() && tree.sites[2].at.child(.Directives).is_some()
+    assert tree.sites[0].child == .Some(2) && tree.sites[2].child == .Some(3)
+    assert tree.sets[2] == [1u64] && tree.sets[3] == [3u64, 4u64, 5u64]
+    assert tree.sites[4].child == .Some(1) && tree.sites[5].child == .Some(1)
+    assert tree.sites[3].parent is .Some(p) && p.name() == "User"
+    let .Some(field) = tree.sites[3].field else { assert false
+        return }
+    assert field.coordinate() == .Some("User.nickname") && field.type_ref() is .Some(ref) && ref.text() == "String"
+    assert graphql.ast.response_key(tree.sites[3].at.syntax()) == .Some("label")
+    let .Ok(other) = schema_for("type Query { user: User } type User { id: ID name: String }") else {
+        assert false
+        return
+    }
+    expect_result(validate_default(other, .Detached(t.root)), "UNKNOWN_FIELD")
+    assert snapshot(t.root) == before && v.operation_count() == 1
+}
+
+test "validation independent errors and positions" {
+    let .Ok(s) = schema_for("type Query { f(arg: String): ID }") else { assert false
+        return }
+    let .Ok(index) = indexed([file("query", "{\r\n  f(arg: \"😀\") missing\r\n}")]) else { assert false
+        return }
+    let .Err(r) = validate_default(s, .Indexed(index)) else { assert false
+        return }
+    assert r.excerpt(0) == .Some("missing")
+    assert r.position(0) == .Some(graphql.Position { offset: 20, line: 2, column: 15 })
+    assert r.issues()[0].primary is .Source { span, .. } && span.start == 20 && span.end == 27
+    let .Ok(bad) = indexed([file("two", "{ missing(bad: 1) { child } other }")]) else { assert false
+        return }
+    let .Err(two) = document(s.view(), .Indexed(bad), Options { max_issues: 10 }) else { assert false
+        return }
+    assert two.issues().len() == 2 && two.excerpt(0) == .Some("missing") && two.excerpt(1) == .Some("other")
+}

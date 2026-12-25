@@ -1,0 +1,158 @@
+namespace graphql.validate
+
+// Each site is unique even for synthetic syntax or coincident spans. The
+// underlying node retains aliases, arguments and conditional annotations.
+priv struct Selection {
+    at: graphql.LocatedNode
+    parent: Option<graphql.schema.Declaration>
+    field: Option<graphql.schema.Declaration> = .None
+    condition: Option<graphql.schema.Declaration> = .None
+    child: Option<u64> = .None
+}
+
+priv struct Selections {
+    inputs: Inputs = Inputs {}
+    sites: Vec<Selection> = []
+    // Set IDs start with one slot per definition, in graph order.
+    sets: Vec<Vec<u64>>
+}
+
+fn Checks.at_declaration(mut c: Checks, code: str, message: str, at: graphql.LocatedNode,
+                              declared: graphql.schema.Declaration) {
+    graphql.bound_issue(mut c.log, graphql.DocumentIssue {
+        code: code.clone(), message: message.clone(), primary: at.origin(),
+        coordinate: declared.coordinate(), related: [declared.origin()]
+    }, graphql.SchemaSites { related: [0] })
+}
+
+priv fn resolve_field(move schema: graphql.schema.SchemaView, move parent: Option<graphql.schema.Declaration>,
+                      move at: graphql.LocatedNode, mut c: Checks) -> Option<graphql.schema.Declaration> {
+    let .Some(owner) = parent else { return .None }
+    let name = name_at(at)
+    let key: view str = name.syntax().value
+    let .Some(field) = schema.field(owner.name(), key) else {
+        c.at_declaration("UNKNOWN_FIELD", "Unknown field ${owner.name()}.$key", name, owner)
+        return .None
+    }
+    if field.type_ref() is .Some(t) {
+        let present = at.child(.SelectionSet).is_some()
+        if t.definition().is_leaf() && present {
+            c.at_declaration("SELECTION_FORBIDDEN", "Leaf field $key cannot have a selection set", name, field)
+        } else if t.definition().is_composite() && !present {
+            c.at_declaration("SELECTION_REQUIRED", "Field $key requires a selection set", name, field)
+        }
+    }
+    .Some(field)
+}
+
+priv fn condition(move schema: graphql.schema.SchemaView, n: graphql.LocatedNode,
+                  move inherited: Option<graphql.schema.Declaration>, mut c: Checks) -> Option<graphql.schema.Declaration> {
+    let .Some(t) = n.child(.TypeCondition) else { return inherited }
+    let name = name_at(t)
+    let key: view str = name.syntax().value
+    let .Some(d) = schema.definition(key) else {
+        c.error("UNKNOWN_TYPE", "Unknown type $key", name)
+        return .None
+    }
+    if !d.is_composite() {
+        c.at_declaration("NON_COMPOSITE_FRAGMENT", "Expected a composite type, found $key", name, d)
+        return .None
+    }
+    .Some(d)
+}
+
+// Only direct syntax recurses. A named spread is linked to its original
+// definition's set after every definition has a registered condition.
+priv fn local_set(move schema: graphql.schema.SchemaView, move current: graphql.LocatedNode,
+                  move parent: Option<graphql.schema.Declaration>, set: u64,
+                  mut resolved: Selections, mut c: Checks) fails { Limit } {
+    let .Some(children) = current.child(.SelectionSet) else { return }
+    for i in 0..children.syntax().children.len() {
+        let at = children.indexed(i)
+        let site = Selection { at, parent }
+        let nested: Option<graphql.schema.Declaration> = .None
+        if at.syntax().kind == .Field {
+            let declared = resolve_field(schema, parent, at, mut c)
+            if declared is .Some(d) { note_use(name_at(at), d, mut resolved.inputs) }
+            supplied(at, declared, false, mut resolved.inputs, mut c)?
+            site.field = declared
+            if declared is .Some(field) && field.type_ref() is .Some(t) && t.definition().is_composite() {
+                nested = .Some(t.definition())
+            }
+        } else if at.syntax().kind == .InlineFragment {
+            nested = condition(schema, at, parent, mut c)
+            site.condition = nested
+        }
+        directives(schema, at, mut resolved.inputs, mut c)?
+        let id = resolved.sites.len()
+        resolved.sets[set].push(id)
+        if at.child(.SelectionSet).is_some() {
+            site.child = .Some(resolved.sets.len())
+            resolved.sets.push([])
+        }
+        let nested_set = site.child
+        resolved.sites.push(move site)
+        if nested_set is .Some(child) { local_set(schema, at, nested, child, mut resolved, mut c)? }
+    }
+}
+
+priv fn resolve_selections(move schema: graphql.schema.SchemaView, move input: Facts, mut c: Checks) -> Facts fails { Limit } {
+    let Facts { definitions, .. } = move input
+    let facts = Facts {}
+    facts.selections.sets = Vec.filled<Vec<u64>>(definitions.len(), [])
+    for def in move definitions {
+        let id = facts.definitions.len()
+        if def.at.syntax().kind == .FragmentDefinition {
+            def.parent = condition(schema, def.at, .None, mut c)
+        }
+        def.first_variable = facts.selections.inputs.variables.len()
+        variables(schema, def.at, mut facts.selections.inputs, mut c)?
+        def.end_variable = facts.selections.inputs.variables.len()
+        def.first_use = facts.selections.inputs.uses.len()
+        directives(schema, def.at, mut facts.selections.inputs, mut c)?
+        local_set(schema, def.at, def.parent, id, mut facts.selections, mut c)?
+        def.end_use = facts.selections.inputs.uses.len()
+        facts.definitions.push(move def)
+    }
+    move facts
+}
+
+fn Checks.overlap(mut c: Checks, schema: graphql.schema.SchemaView, a: str, b: str,
+                  at: graphql.LocatedNode) -> bool fails { Limit } {
+    if a == b { return true }
+    let key = if a.cmp(b) == .Less { "$a/$b" } else { "$b/$a" }
+    if c.overlaps.lookup(key) is .Some(result) { return result }
+    let .Some(result) = schema.bounded_overlap(a, b, mut c.work) else {
+        c.exhausted(at, "Fragment membership work limit exceeded")?
+        return false
+    }
+    c.overlaps.insert(move key, result)
+    result
+}
+
+priv fn check_spreads(schema: graphql.schema.SchemaView, facts: Facts, mut c: Checks) fails { Limit } {
+    for i in 0..facts.selections.sites.len() {
+        let site = facts.selections.sites[i]
+        let .Some(parent) = site.parent else { continue }
+        let named = site.at.syntax().kind == .FragmentSpread
+        if !named && site.at.syntax().kind != .InlineFragment { continue }
+        let target = site.condition
+        let definition = site.at
+        if named && site.child is .Some(id) {
+            target = facts.definitions[id].parent
+            definition = facts.definitions[id].at
+        }
+        let .Some(t) = target else { continue }
+        let .Some(condition) = definition.child(.TypeCondition) else { continue }
+        let at = if named { name_at(site.at) } else { name_at(condition) }
+        if !c.overlap(schema, parent.name(), t.name(), at)? {
+            let issue = graphql.DocumentIssue {
+                code: "IMPOSSIBLE_SPREAD", message: "Types ${parent.name()} and ${t.name()} cannot overlap",
+                primary: at.origin(), coordinate: .Some(parent.name().to_owned())
+            }
+            if named { issue.related.push(name_at(condition).origin()) }
+            else { issue.related.push(site.at.origin()) }
+            graphql.record_issue(mut c.log, move issue)
+        }
+    }
+}

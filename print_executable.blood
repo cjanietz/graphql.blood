@@ -181,7 +181,7 @@ priv fn sdl_definition(k: graphql.Kind) -> bool {
 // Validate every detached executable before the graph walk. Reuse the
 // grammar with output disabled and only the hard nesting ceiling in force.
 // The caller's byte and depth allowances apply to selected output.
-priv fn validate_document(root: graphql.Node) fails { Failed } {
+fn validate_document(root: graphql.Node) fails { Failed } {
     let w = Writer { options: Options {}, checking: true }
     w.branch(root, .Document)?
     check_syntax(root.role == .Root)?

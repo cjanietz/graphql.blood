@@ -62,22 +62,37 @@ priv fn check_cycles(index: ExecutableView, mut log: IssueLog) -> Vec<Option<Fra
 /// Return borrowed fragment definitions in depth-first order of first use.
 /// A repeated edge still costs one unit, but never expands its target twice.
 pub fn Operation.reachable(op: Operation, max_spreads: u64, max_issues: u64) -> Result<Vec<LocatedNode>, DocumentReport> {
-    let found: Vec<LocatedNode> = []
-    let visited: Set<u64> = []
-    let stack: Vec<Frame> = [Frame { id: op.id }]
     let remaining = max_spreads
-    while stack.try_pop() is .Some(frame) {
-        if frame.next == op.index.graph.links[frame.id].len() { continue }
-        let edge = op.index.graph.links[frame.id][frame.next]
-        if remaining == 0 {
-            let log = IssueLog { limit: max_issues }
-            record_issue(mut log, spread_limit(spread_origin(op.index, frame)))
-            return .Err(graph_report(op.index.documents, finish_report(move log)))
+    match move op.index.reach(op.id, mut remaining) {
+        .Ok(ids) => {
+            let found: Vec<LocatedNode> = []
+            for id in ids {
+                found.push(located_definition(op.index.documents, op.index.graph.definitions[id]))
+            }
+            .Ok(move found)
         }
+        .Err(issue) => {
+            let log = IssueLog { limit: max_issues }
+            record_issue(mut log, move issue)
+            .Err(graph_report(op.index.documents, finish_report(move log)))
+        }
+    }
+}
+
+// Each operation gets fresh visitation state. The caller decides whether
+// the allowance belongs to this operation or to the whole collection.
+fn ExecutableView.reach(index: ExecutableView, id: u64, mut remaining: u64) -> Result<Vec<u64>, DocumentIssue> {
+    let found: Vec<u64> = []
+    let visited: Set<u64> = []
+    let stack: Vec<Frame> = [Frame { id }]
+    while stack.try_pop() is .Some(frame) {
+        if frame.next == index.graph.links[frame.id].len() { continue }
+        let edge = index.graph.links[frame.id][frame.next]
+        if remaining == 0 { return .Err(spread_limit(spread_origin(index, frame))) }
         remaining -= 1
         stack.push(Frame { id: frame.id, next: frame.next + 1 })
         if !visited.insert(edge.target) { continue }
-        found.push(located_definition(op.index.documents, op.index.graph.definitions[edge.target]))
+        found.push(edge.target)
         stack.push(Frame { id: edge.target })
     }
     .Ok(move found)

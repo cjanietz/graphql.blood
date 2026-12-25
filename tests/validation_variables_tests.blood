@@ -1,0 +1,156 @@
+namespace graphql.validate
+
+test "validation independent variable declarations" {
+    let .Ok(s) = schema_for("interface Node { id: ID } type User implements Node { id: ID }
+        union Search = User enum State { OK } input Filter { id: ID }
+        type Query { f(id: ID! state: State filter: Filter): ID }") else {
+        assert false
+        return
+    }
+    let body = "query A($$id: String, $$id: ID!) { f(id:$$id) } query B($$id: ID!) { f(id:$$id) }"
+    let .Ok(index) = indexed([file("operations", body)]) else { assert false
+        return }
+    let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 10 }) else { assert false
+        return }
+    assert r.issues().len() == 1 && r.issues()[0].code == "DUPLICATE_VARIABLE"
+    assert r.excerpt(0) == .Some("$$id: ID!") && r.related_excerpt(0, 0) == .Some("$$id: String")
+    both(s, "query A($$id: ID! $$s: State $$f: Filter!) { f(id:$$id state:$$s filter:$$f) }", "")
+    both(s, "query A($$id: [Missing!]!) { f(id:$$id) }", "UNKNOWN_TYPE")
+    for typ in ["[User!]!", "Node", "Search"] {
+        both(s, "query A($$id: $typ) { f(id:$$id) }", "VARIABLE_NOT_INPUT")
+    }
+}
+
+test "validation constant variable inputs" {
+    let compiled = schema_for("directive @range(min: Int!) on VARIABLE_DEFINITION
+        input Page { size: Int! } type Query { feed(p: Page!): ID }")
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    both(s, "query A($$p: Page! = {size:1} @range(min:1)) { feed(p:$$p) }", "")
+    both(s, "query A($$p: Page! = {}) { feed(p:$$p) }", "MISSING_INPUT_FIELD")
+    both(s, "query A($$p: Page! = {size:true}) { feed(p:$$p) }", "INVALID_VALUE")
+    both(s, "query A($$p: Page! = null) { feed(p:$$p) }", "INVALID_VALUE")
+    both(s, "query A($$p: Page! @range(min:\"bad\")) { feed(p:$$p) }", "INVALID_VALUE")
+    both(s, "query A($$p: Page! @skip(if:true)) { feed(p:$$p) }", "DIRECTIVE_LOCATION")
+    for i in [2u64, 3u64] {
+        let .Ok(t) = graphql.parse("query A($$p: Page! = {size:1} @range(min:1)) { feed(p:$$p) }") else {
+            assert false
+            return
+        }
+        let .Ok(v) = graphql.parse_value("$$p") else { assert false
+            return }
+        v.root.role = .Value
+        let child = if i == 2 { 0u64 } else { 1u64 }
+        t.root.children[0].children[1].children[i].children[child].children[1] = move v.root
+        malformed(s, t.root)
+    }
+}
+
+test "validation variable reachability and join cost" {
+    let .Ok(s) = schema_for("input Filter { ids: [ID!] } type Query { f(id: ID): ID find(filter: Filter): ID }") else {
+        assert false
+        return
+    }
+    let body = "{ ...L @skip(if:true) ...R @include(if:$$show) }
+        fragment L on Query { ...F } fragment R on Query { ...F }
+        fragment F on Query { find(filter: {ids: [$$x]}) }"
+    let good = "query A($$show: Boolean! $$x: ID!) $body"
+    both(s, good, "")
+    let .Ok(t) = graphql.parse(good) else { assert false
+        return }
+    let .Ok(v) = validate_default(s, .Detached(t.root)) else { assert false
+        return }
+    assert v.facts.bindings.len() == 2 && v.facts.bindings[0].variable == 0 && v.facts.bindings[1].variable == 1
+    let .Ok(index) = indexed([file("q", "query A($$show: Boolean!) $body")]) else { assert false
+        return }
+    let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 10 }) else { assert false
+        return }
+    assert r.issues().len() == 1 && r.issues()[0].code == "UNDEFINED_VARIABLE"
+    assert r.excerpt(0) == .Some("$$x") && r.related_excerpt(0, 0) == .Some("A")
+    both(s, "{ f(id:$$x) @skip(if:true) }", "UNDEFINED_VARIABLE")
+    both(s, "{ find(filter: {bad: [$$x]}) }", "UNDEFINED_VARIABLE")
+    both(s, "query A($$id: ID) { f } query B($$id: ID) { f(id:$$id) } fragment F on Query { f(id:$$id) }", "UNUSED_VARIABLE")
+    for code in ["UNDEFINED_VARIABLE", "UNUSED_VARIABLE"] { both(s, "query A($$id: ID) { f(id:$$ID) }", code) }
+    // Fourteen nodes, one omission scan and one join.
+    exact_work(s, "query Q($$x: ID) { f(id:$$x) }", 16)
+}
+
+test "validation shared fragment operation positions" {
+    let .Ok(s) = schema_for("type Query { user(id: ID!): User } type User { name: String }") else { assert false
+        return }
+    let good = "query Good($$id: ID!) { ...Card }"
+    let card = "fragment Card on Query { user(id: $$id) { name } }"
+    both(s, "$good $card", "")
+    for reverse in [false, true] {
+        for missing in [false, true] {
+            let bad = if missing { "query Bad { ...Card }" } else { "query Bad($$id: ID) { ...Card }" }
+            let ops: Vec<graphql.SourceInput> = [file("good", good), file("card", card), file("bad", bad)]
+            if reverse { ops.reverse() }
+            let .Ok(index) = indexed(ops) else { assert false
+                return }
+            let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 10 }) else { assert false
+                return }
+            assert r.issues().len() == 1 && r.excerpt(0) == .Some("$$id")
+            assert r.issues()[0].primary is .Source { name, .. } && name == "card"
+            assert r.issues()[0].related[0] is .Source { name, .. } && name == "bad"
+            if missing {
+                assert r.issues()[0].code == "UNDEFINED_VARIABLE" && r.related_excerpt(0, 0) == .Some("Bad")
+            } else {
+                assert r.issues()[0].code == "VARIABLE_POSITION" && r.related_excerpt(0, 0) == .Some("$$id: ID")
+                assert r.issues()[0].coordinate == .Some("Query.user(id:)") && r.related_excerpt(0, 1) == .Some("id: ID!")
+            }
+        }
+    }
+}
+
+test "validation structural variable wrapper compatibility" {
+    let compiled = schema_for("type Query { strings(ids: [ID!]): ID f(ids: [ID!]! = []): ID g(ids: [ID!]!): ID }")
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    for typ in ["[ID!]!", "[ID!]"] { both(s, "query Q($$v: $typ) { strings(ids:$$v) }", "") }
+    for typ in ["ID!", "[ID]", "[String!]", "[[ID!]!]"] {
+        both(s, "query Q($$v: $typ) { strings(ids:$$v) }", "VARIABLE_POSITION")
+    }
+    both(s, "{ strings(ids:1) }", "")
+    both(s, "query Q($$v: [ID] = []) { g(ids:$$v) }", "VARIABLE_POSITION")
+    both(s, "query Q($$v: [ID!]) { f(ids:$$v) }", "")
+    both(s, "query Q($$v: ID!) { f(ids:[$$v]) }", "")
+    both(s, "query Q($$v: ID) { f(ids:[$$v]) }", "VARIABLE_POSITION")
+}
+
+test "validation immediate position defaults" {
+    let compiled = schema_for("directive @page(first: Int! = 10) on FIELD input Filter { first: Int! = 10 }
+        type Query { f(first: Int!): ID g(first: Int! = 10): ID h(input: Filter): ID }")
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    both(s, "query Q($$n: Int = 0) { f(first:$$n) }", "")
+    for typ in ["Int", "Int = null"] {
+        both(s, "query Q($$n: $typ) { f(first:$$n) }", "VARIABLE_POSITION")
+        both(s, "query Q($$n: $typ) { g(first:$$n) h(input:{first:$$n}) @page(first:$$n) }", "")
+        both(s, "query Q($$n: $typ) { g @page(first:$$n) }", "")
+    }
+    both(s, "query Q($$n: String = \"x\") { g(first:$$n) }", "VARIABLE_POSITION")
+}
+
+test "validation OneOf variable positions" {
+    let compiled = schema_for("input Choice @oneOf { id: ID name: String ids: [ID!] }
+        type Query { lookup(v: Choice): ID }")
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    for typ in ["ID", "ID = null", "String = \"fallback\""] {
+        both(s, "query Q($$key: $typ) { lookup(v:{id:$$key}) }", "VARIABLE_POSITION")
+    }
+    both(s, "query Q($$key: ID!) { lookup(v:{id:$$key}) }", "")
+    both(s, "query Q($$choice: Choice) { lookup(v:$$choice) }", "")
+    both(s, "query Q($$keys: [ID!]!) { lookup(v:{ids:$$keys}) }", "")
+    both(s, "query Q($$keys: [ID!] = []) { lookup(v:{ids:$$keys}) }", "")
+    both(s, "query Q($$keys: [ID] = []) { lookup(v:{ids:$$keys}) }", "VARIABLE_POSITION")
+    both(s, "query Q($$keys: [ID!]) { lookup(v:{ids:$$keys}) }", "VARIABLE_POSITION")
+}
+
+test "validation reviewed OneOf default exception" {
+    let compiled = schema_for("input Choice @oneOf { id: ID name: String } type Query { lookup(v: Choice): ID }")
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    both(s, "query Q($$key: ID = \"fallback\") { lookup(v:{id:$$key}) }", "")
+}

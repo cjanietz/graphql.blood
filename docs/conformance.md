@@ -199,3 +199,60 @@ or gcda files. Repeat this control when instrumentation becomes available
 and confirm that it identifies the initially missed return and branch
 before reporting percentages. Grammar examples cannot establish either
 metric.
+
+## Executable validation
+
+Both uncached debug and release audits passed 136 named validation tests.
+They run independently of the 392 applicable parser cases, 111 grammar
+productions, 21 SDL syntax families, 43 printer tests and 65 compiler tests.
+The [control inventory](../tests/upstream/check.py) requires a passing and a
+failing document for each of 27 specified executable rules, including the
+four graph rules. The [native fixtures](../tests/validation_rules_tests.blood)
+preserve all 29 server outcomes, comprising the 27 rejecting controls and
+two more accepted operations. The 27 positive controls are additional.
+
+Six named client cases cover nested aliases, compatible exclusive aliases,
+incompatible wrappers, aliased subscription introspection, conditional roots
+and a nullable OneOf member variable. The remaining 74 tests cover positions,
+declarations, scalar policy, ownership, tooling records, graph and comparison
+limits, Profile and the two reviewed reference differences. The schema audit
+owns the invalid OneOf declaration. The four experimental delivery rules,
+recommended introspection-depth policy and execution are outside this scope.
+
+Removing just `validation accepts KnownArgumentNames` in a disposable copy
+failed both debug and release audits with that single missing name. The
+[audit tests](../tests/upstream/test_check.py) also reject duplicate,
+skipped, cached, failed and unexecuted evidence for either control of every
+family. No upstream or sibling checkout is required to run the native suite.
+
+The [optional operation validation comparison](../tests/upstream/README.md#executable-validation-comparisons)
+ran 100 cases with seed 1701. The only expected differences were the
+OneOf member with a compatible non-null default and equal decoded block
+and quoted strings. The injected `seed_0` mismatch was detected and
+reproduced from its saved inputs.
+
+With Blood 0.0.20 (`9858feae`), debug, release, guarded, ASan and UBSan
+runs each passed 747 tests. A disposable package containing only root and
+test Blood files passed all 747 with no Node on PATH. The nine public
+examples passed in an independent client with empty grants. Both native
+parser fuzz tests passed 512 seeds and the VM completed 500 arbitrary UTF-8
+cases. The pinned checks also passed 256 parser, 12 printer and 20 schema
+cases, including the seven previously reviewed schema differences.
+
+Run these in addition to the [runtime checks](#runtime-evidence) and
+[compiler checks](#schema-compiler-verification).
+
+```sh
+blood test --guard
+blood test --engine vm -k 'validation '
+node tests/upstream/validation-differential.mjs .blood/reference 1701
+python3 -B tests/bench_validation.py
+```
+
+All 136 validation tests passed on the VM. It has a 64 MiB per-test
+allocation budget. The [chain tests](../tests/validation_limits_tests.blood)
+give each 1,000-fragment validation its own budget. Two parallel branches
+exercise 128 child comparisons plus the leaves in the ordinary suite.
+The [release preflight](../tests/bench_validation.py) runs the same
+success, conflict and two exhaustion checks at 1,000 levels on each
+branch, where parsing alone can exhaust a single VM test's budget.

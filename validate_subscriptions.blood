@@ -1,0 +1,60 @@
+namespace graphql.validate
+
+priv fn unconditional(at: graphql.LocatedNode, mut c: Checks) {
+    for i in 0..at.syntax().children.len() {
+        let app = at.indexed(i)
+        if app.syntax().role != .Directives { continue }
+        let name: view str = name_at(app).syntax().value
+        if name == "skip" || name == "include" {
+            c.error("CONDITIONAL_SUBSCRIPTION_ROOT", "Subscription root cannot use @$name", app)
+        }
+    }
+}
+
+// Root collection stops at each field. Use the actual root object to test
+// conditions, even under a fragment declared on a wider interface or union.
+priv fn subscription(schema: graphql.schema.SchemaView, facts: Facts, id: u64,
+                     root: graphql.schema.Declaration, mut c: Checks) fails { Limit } {
+    let keys = Map.new<str, bool>()
+    let visited = Map.new<u64, bool>()
+    let tree: view Selections = facts.selections
+    let stack: Vec<CollectFrame> = [CollectFrame { set: id }]
+    while stack.try_pop() is .Some(frame) {
+        if frame.next == tree.sets[frame.set].len() { continue }
+        let index = tree.sets[frame.set][frame.next]
+        let site = tree.sites[index]
+        c.charge(site.at)?
+        stack.push(CollectFrame { set: frame.set, next: frame.next + 1 })
+        unconditional(site.at, mut c)
+        if site.at.syntax().kind == .Field {
+            let name = name_at(site.at)
+            if name.syntax().value.starts_with("__") {
+                c.error("SUBSCRIPTION_INTROSPECTION", "Subscription root cannot select an introspection field", name)
+            }
+            if graphql.ast.response_key(site.at.syntax()) is .Some(key) { keys.insert(key.to_owned(), true) }
+            continue
+        }
+        let .Some(child) = site.child else { continue }
+        let target = site.condition
+        if site.at.syntax().kind == .FragmentSpread {
+            if visited.contains(child) { continue }
+            visited.insert(child, true)
+            target = facts.definitions[child].parent
+        }
+        if target is .Some(t) && c.overlap(schema, root.name(), t.name(), site.at)? {
+            stack.push(CollectFrame { set: child })
+        }
+    }
+    if keys.len() != 1 {
+        c.error("SUBSCRIPTION_ROOT_COUNT", "Subscription requires exactly one root response key", facts.definitions[id].at)
+    }
+}
+
+priv fn check_subscriptions(schema: graphql.schema.SchemaView, facts: Facts, mut c: Checks) fails { Limit } {
+    for i in 0..facts.definitions.len() {
+        let op = facts.definitions[i]
+        if op.at.syntax().kind == .OperationDefinition && op.at.syntax().value == "subscription" && op.parent is .Some(root) {
+            subscription(schema, facts, i, root, mut c)?
+        }
+    }
+}

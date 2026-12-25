@@ -35,7 +35,7 @@ priv fn invalid_value(reg: Registry, mut c: Checks, ctx: ValueContext,
     c.issue(code, message, value, reg.coordinate(ctx.owner), .None)
 }
 
-priv fn scalar_constant(key: str, node: graphql.Node) -> bool {
+fn scalar_constant(key: str, node: graphql.Node) -> bool {
     if key == "Int" {
         if node.kind != .IntValue { return false }
         let n = try { std.num.parse_i64(node.value)? } catch {
@@ -64,26 +64,33 @@ priv fn declared_value(data: Syntax, reg: Registry, mut c: Checks, mut ctx: Valu
     check_value(data, reg, mut c, mut ctx, target, t, value)?
 }
 
+// A non-list literal supplies a singleton through all surrounding lists.
+// Only an actual list at a list position descends into separate elements.
+fn literal_element(move declared: graphql.LocatedNode, value: graphql.Node) -> Option<graphql.LocatedNode> {
+    if value.kind != .ListValue { return .None }
+    let t = declared
+    if t.syntax().kind == .NonNullType && t.child(.Type) is .Some(inner) { t = inner }
+    if t.syntax().kind != .ListType { return .None }
+    t.child(.Type)
+}
+
 // Unwrap singleton coercion in place. Recursive calls consume actual syntax
 // children only, so the parser's value-depth bound also bounds the call stack.
 priv fn check_value(data: Syntax, reg: Registry, mut c: Checks, mut ctx: ValueContext,
-                    target: u64, declared: graphql.LocatedNode, value: graphql.LocatedNode) fails { Limit } {
+                    target: u64, move declared: graphql.LocatedNode, value: graphql.LocatedNode) fails { Limit } {
     let t = declared
     let node: view graphql.Node = value.syntax()
     if node.kind == .NullValue {
         if t.syntax().kind == .NonNullType { invalid_value(reg, mut c, ctx, value, "Expected a non-null value") }
         return
     }
-    while t.child(.Type) is .Some(inner) {
-        if t.syntax().kind == .ListType && node.kind == .ListValue {
-            for i in 0..node.children.len() {
-                ctx.path.push(i)
-                check_value(data, reg, mut c, mut ctx, target, inner, value.indexed(i))?
-                let _ = ctx.path.try_pop()
-            }
-            return
+    if literal_element(t, node) is .Some(inner) {
+        for i in 0..node.children.len() {
+            ctx.path.push(i)
+            check_value(data, reg, mut c, mut ctx, target, inner, value.indexed(i))?
+            let _ = ctx.path.try_pop()
         }
-        t = inner
+        return
     }
     let typ = reg.entries[target]
     if typ.kind == .EnumTypeDefinition {

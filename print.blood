@@ -12,10 +12,10 @@ pub struct Options {
 }
 
 @derive(Copy, Eq)
-priv enum Reason { Bytes, Depth, Syntax, Missing, Ambiguous }
+enum Reason { Bytes, Depth, Syntax, Missing, Ambiguous }
 
 @derive(Copy)
-priv struct Failed { reason: Reason }
+struct Failed { reason: Reason }
 
 // Each call owns its buffer. Only a successful call moves it out.
 struct Writer {

@@ -1,0 +1,161 @@
+namespace graphql.validate
+
+// Negative documents from graphql-server.blood b80c201, tests/reference/validation.cjs.
+// Each case has an independent positive control. See tests/upstream/README.md.
+priv fn file(name: str, text: str) -> graphql.SourceInput {
+    graphql.SourceInput { name: name.clone(), text: text.clone() }
+}
+
+priv fn indexed(files: Vec<graphql.SourceInput>) -> Result<graphql.DocumentIndex, graphql.DocumentReport> {
+    match move graphql.load_sources(files, graphql.Options {}, 20) {
+        .Ok(sources) => graphql.index_documents(move sources, 100000, 20),
+        .Err(report) => .Err(move report)
+    }
+}
+
+priv fn expect_result(result: Result<ValidatedDocument, graphql.DocumentReport>, code: str) needs { std.test.Asserts } {
+    match result {
+        .Ok(_) => { assert code.is_empty() }
+        .Err(r) => { assert !code.is_empty() && has_code(r, code) }
+    }
+}
+
+priv fn both(s: graphql.schema.Schema, query: str, code: str) needs { std.test.Asserts } {
+    let options = Options { max_issues: 20 }
+    match move indexed([file("query", query)]) {
+        .Ok(index) => expect_result(document(s.view(), .Indexed(index), options), code),
+        .Err(r) => { assert r.issues()[0].code == code }
+    }
+    let .Ok(t) = graphql.parse_with(query, graphql.Options { locations: false }) else { assert false
+        return }
+    expect_result(document(s.view(), .Detached(t.root), options), code)
+}
+
+priv fn rule(query: str, code: str) needs { std.test.Asserts } {
+    let .Ok(s) = schema_for("type Query { id: ID viewer(id: ID!): User search(filter: Filter): ID } type User { id: ID name: String } input Filter { id: ID } type Subscription { a: ID b: ID }") else {
+        assert false
+        return
+    }
+    both(s, query, code)
+}
+
+test "validation accepts UniqueOperationNames" { rule("query A { id } query B { id }", "") }
+test "validation rejects UniqueOperationNames" { rule("query A { id } query A { id }", "DUPLICATE_OPERATION") }
+
+test "validation accepts UniqueFragmentNames" { rule("query F { ...F } fragment F on Query { id }", "") }
+test "validation rejects UniqueFragmentNames" { rule("{ ...F } fragment F on Query { id } fragment F on Query { id }", "DUPLICATE_FRAGMENT") }
+
+test "validation accepts KnownFragmentNames" { rule("{ ...F } fragment F on Query { id }", "") }
+test "validation rejects KnownFragmentNames" { rule("{ ...Missing }", "UNKNOWN_FRAGMENT") }
+
+test "validation accepts NoFragmentCycles" { rule("query A { id } query B { ...F } fragment F on Query { id }", "") }
+test "validation rejects NoFragmentCycles" { rule("query A { id } query B { ...F } fragment F on Query { ...F }", "FRAGMENT_CYCLE") }
+
+test "validation accepts ExecutableDefinitions" { rule("query A { id }", "") }
+test "validation rejects ExecutableDefinitions" { rule("type Extra { id: ID }", "EXPECTED_EXECUTABLE") }
+
+test "validation accepts KnownOperationTypes" { rule("query { id }", "") }
+test "validation rejects KnownOperationTypes" { rule("mutation { id }", "MISSING_OPERATION_ROOT") }
+
+test "validation accepts LoneAnonymousOperation" { rule("{ ...F } fragment F on Query { id }", "") }
+test "validation rejects LoneAnonymousOperation" { rule("{ id } query A { id }", "LONE_ANONYMOUS_OPERATION") }
+
+test "validation accepts NoUnusedFragments" { rule("{ ...F @skip(if:true) } fragment F on Query { id }", "") }
+test "validation rejects NoUnusedFragments" { rule("{ id } fragment F on Query { id }", "UNUSED_FRAGMENT") }
+
+test "validation accepts FieldsOnCorrectType" { rule("{ viewer(id:1) { id name } }", "") }
+test "validation rejects FieldsOnCorrectType" { rule("{\n  nope\n}", "UNKNOWN_FIELD") }
+
+test "validation accepts ScalarLeafs" { rule("{ id viewer(id:1) {} }", "") }
+test "validation rejects ScalarLeafs" { rule("{ id { name } }", "SELECTION_FORBIDDEN") }
+
+test "validation accepts FragmentsOnCompositeTypes" { rule("{ ... on Query { id } }", "") }
+test "validation rejects FragmentsOnCompositeTypes" { rule("{ ... on ID { id } }", "NON_COMPOSITE_FRAGMENT") }
+
+test "validation accepts PossibleFragmentSpreads" { rule("{ viewer(id:1) { ... on User { name } } }", "") }
+test "validation rejects PossibleFragmentSpreads" { rule("{ ... on User { name } }", "IMPOSSIBLE_SPREAD") }
+
+test "validation accepts KnownArgumentNames" { rule("{ viewer(id:1){id} }", "") }
+test "validation rejects KnownArgumentNames" { rule("{ id(bad:1) }", "UNKNOWN_ARGUMENT") }
+
+test "validation accepts UniqueArgumentNames" { rule("{ viewer(id:1){id} other:viewer(id:2){id} }", "") }
+test "validation rejects UniqueArgumentNames" { rule("{ viewer(id:1,id:2){id} }", "DUPLICATE_ARGUMENT") }
+
+test "validation accepts ValuesOfCorrectType" { rule("{ viewer(id:\"two\"){id} }", "") }
+test "validation rejects ValuesOfCorrectType" { rule("{ viewer(id:true){id} }", "INVALID_VALUE") }
+
+test "validation accepts ProvidedRequiredArguments" { rule("{ viewer(id:0){id} }", "") }
+test "validation rejects ProvidedRequiredArguments" { rule("{ viewer { id } }", "MISSING_ARGUMENT") }
+
+test "validation accepts KnownDirectives" { rule("{ id @include(if:true) }", "") }
+test "validation rejects KnownDirectives" { rule("{ id @unknown }", "UNKNOWN_DIRECTIVE") }
+
+test "validation accepts UniqueDirectivesPerLocation" { rule("{ id @skip(if:true) id @skip(if:false) }", "") }
+test "validation rejects UniqueDirectivesPerLocation" { rule("{ id @skip(if:true) @skip(if:false) }", "DUPLICATE_DIRECTIVE") }
+
+test "validation accepts UniqueInputFieldNames" { rule("{ search(filter:{id:1}) }", "") }
+test "validation rejects UniqueInputFieldNames" { rule("{ search(filter:{id:1,id:2}) }", "DUPLICATE_INPUT_FIELD") }
+
+test "validation accepts KnownTypeNames" { rule("query Q($$x: ID!) { viewer(id:$$x) { id } }", "") }
+test "validation rejects KnownTypeNames" { rule("query Q($$x: Missing) { viewer(id:$$x) { id } }", "UNKNOWN_TYPE") }
+
+test "validation accepts VariablesAreInputTypes" { rule("query A($$x: Filter) { search(filter:$$x) }", "") }
+test "validation rejects VariablesAreInputTypes" { rule("query A($$x: User) { viewer(id:$$x) { id } }", "VARIABLE_NOT_INPUT") }
+
+test "validation accepts UniqueVariableNames" { rule("query A($$x: ID!) { viewer(id:$$x){id} } query B($$x: ID!) { viewer(id:$$x){id} }", "") }
+test "validation rejects UniqueVariableNames" { rule("query A($$x: ID!, $$x: ID!) { viewer(id:$$x){id} }", "DUPLICATE_VARIABLE") }
+
+test "validation accepts NoUndefinedVariables" { rule("query Q($$x: ID!) { viewer(id:$$x){id} }", "") }
+test "validation rejects NoUndefinedVariables" { rule("{ viewer(id:$$x){id} }", "UNDEFINED_VARIABLE") }
+
+test "validation accepts NoUnusedVariables" { rule("query A($$x: Boolean!) { id @include(if:$$x) }", "") }
+test "validation rejects NoUnusedVariables" { rule("query A($$x: ID) { id }", "UNUSED_VARIABLE") }
+
+test "validation accepts VariablesInAllowedPosition" { rule("query A($$x: ID = 0) { viewer(id:$$x){id} }", "") }
+test "validation rejects VariablesInAllowedPosition" { rule("query A($$x: ID) { viewer(id:$$x){id} }", "VARIABLE_POSITION") }
+
+test "validation accepts OverlappingFieldsCanBeMerged" { rule("{ x:viewer(id:1){id} x:viewer(id:1){name} }", "") }
+test "validation rejects OverlappingFieldsCanBeMerged" { rule("{ x:viewer(id:1){id} x:viewer(id:2){id} }", "FIELD_CONFLICT") }
+
+test "validation accepts SingleFieldSubscriptions" { rule("subscription { a a }", "") }
+test "validation rejects SingleFieldSubscriptions" { rule("subscription { a b }", "SUBSCRIPTION_ROOT_COUNT") }
+
+test "validation server Valid" { rule("query A($$x: ID!) { viewer(id:$$x){id ...F} } fragment F on User { id name }", "") }
+test "validation server ValidSubscription" { rule("subscription { a }", "") }
+
+// Keep the six client probes individually visible in both independent audits.
+priv fn regression(sdl: str, query: str, code: str) needs { std.test.Asserts } {
+    let .Ok(s) = schema_for(sdl) else { assert false
+        return }
+    both(s, query, code)
+}
+
+test "validation client nested aliases" {
+    regression("type Query { viewer: User } type User { name: String other: String }",
+               "{ viewer { label: name } viewer { label: other } }", "FIELD_CONFLICT")
+}
+
+test "validation client exclusive aliases" {
+    regression("type Query { pet: Pet } union Pet = Dog | Cat type Dog { bark: String } type Cat { meow: String }",
+               "{ pet { ... on Dog { sound: bark } ... on Cat { sound: meow } } }", "")
+}
+
+test "validation client exclusive wrappers" {
+    regression("type Query { pet: Pet } union Pet = Dog | Cat type Dog { bark: String } type Cat { bark: String! }",
+               "{ pet { ... on Dog { sound: bark } ... on Cat { sound: bark } } }", "FIELD_CONFLICT")
+}
+
+test "validation client aliased introspection" {
+    regression("type Query { id: ID } type Subscription { updates: ID }",
+               "subscription Sub { type: __typename }", "SUBSCRIPTION_INTROSPECTION")
+}
+
+test "validation client conditional root" {
+    regression("type Query { id: ID } type Subscription { updates: ID }",
+               "subscription Sub($$flag: Boolean!) { updates @include(if: $$flag) }", "CONDITIONAL_SUBSCRIPTION_ROOT")
+}
+
+test "validation client nullable OneOf member" {
+    regression("input Choice @oneOf { name: String id: ID } type Query { id(v: Choice): ID }",
+               "query Q($$key: ID) { id(v: {id: $$key}) }", "VARIABLE_POSITION")
+}

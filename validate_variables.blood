@@ -1,0 +1,141 @@
+namespace graphql.validate
+
+@derive(Copy)
+priv struct Variable {
+    at: graphql.LocatedNode
+    syntax: graphql.LocatedNode
+    valid: bool
+    non_null_default: bool
+    ambiguous: bool = false
+}
+
+priv fn variable_type(move schema: graphql.schema.SchemaView, move syntax: graphql.LocatedNode,
+                      move at: graphql.LocatedNode, mut c: Checks) -> Option<Expected> {
+    let n = syntax
+    while n.child(.Type) is .Some(inner) { n = inner }
+    let type_name = name_at(n)
+    let key: view str = type_name.syntax().value
+    let .Some(target) = schema.definition(key) else {
+        c.error("UNKNOWN_TYPE", "Unknown variable type $key", type_name)
+        return .None
+    }
+    if !target.is_input() {
+        c.at_declaration("VARIABLE_NOT_INPUT", "Variable type $key is not an input type", type_name, target)
+        return .None
+    }
+    .Some(Expected { syntax, target, variable: .Some(at) })
+}
+
+priv fn variables(move schema: graphql.schema.SchemaView, move op: graphql.LocatedNode,
+                  mut inputs: Inputs, mut c: Checks) fails { Limit } {
+    let names = Map.new<str, u64>()
+    for i in 0..op.syntax().children.len() {
+        let at = op.indexed(i)
+        if at.syntax().role != .VariableDefinitions { continue }
+        let .Some(v) = at.child(.Variable) else { continue }
+        let .Some(syntax) = at.child(.Type) else { continue }
+        let key: view str = name_at(v).syntax().value
+        let expected = variable_type(schema, syntax, at, mut c)
+        let valid = expected.is_some()
+        let non_null_default = false
+        if at.child(.DefaultValue) is .Some(value) {
+            non_null_default = value.syntax().kind != .NullValue
+            input_value(value, move expected, mut inputs, mut c)?
+        }
+        directives(schema, at, mut inputs, mut c)?
+        if names.lookup(key) is .Some(first) {
+            c.duplicate("DUPLICATE_VARIABLE", "Repeated variable $key", at, inputs.variables[first].at)
+            inputs.variables[first].ambiguous = true
+        } else {
+            names.insert(key.to_owned(), inputs.variables.len())
+            inputs.variables.push(Variable { at, syntax, valid, non_null_default })
+        }
+    }
+}
+
+// The outermost position alone can take the default exception. Once inside a
+// list, both sides must agree on every list level and on the named type.
+priv fn compatible(actual: graphql.Node, expected: graphql.Node, one_of: bool, exception: bool) -> bool {
+    if expected.kind == .NonNullType {
+        let .Some(inner) = graphql.ast.child(expected, .Type) else { return false }
+        if actual.kind == .NonNullType && graphql.ast.child(actual, .Type) is .Some(t) {
+            return compatible(t, inner, false, false)
+        }
+        return exception && compatible(actual, inner, false, false)
+    }
+    if actual.kind == .NonNullType && graphql.ast.child(actual, .Type) is .Some(t) {
+        return compatible(t, expected, false, false)
+    }
+    if one_of && !exception { return false }
+    if actual.kind != expected.kind { return false }
+    if actual.kind == .NamedType { return graphql.ast.name(actual) == graphql.ast.name(expected) }
+    let .Some(a) = graphql.ast.child(actual, .Type) else { return false }
+    let .Some(b) = graphql.ast.child(expected, .Type) else { return false }
+    compatible(a, b, false, false)
+}
+
+priv fn variable_position(mut c: Checks, use: Usage, v: Variable, key: str) {
+    let .Some(p) = use.expected else { return }
+    if compatible(v.syntax.syntax(), p.syntax.syntax(), p.one_of, p.defaulted || v.non_null_default) { return }
+    let issue = graphql.DocumentIssue {
+        code: "VARIABLE_POSITION", message: "Variable $key is incompatible with this input position",
+        primary: use.at.origin(), related: [v.at.origin()]
+    }
+    let sites = graphql.SchemaSites {}
+    if p.declaration is .Some(d) {
+        issue.coordinate = d.coordinate()
+        issue.related.push(d.origin())
+        sites.related.push(1)
+    }
+    graphql.bound_issue(mut c.log, move issue, move sites)
+}
+
+@derive(Copy)
+priv struct Binding { operation: u64, usage: u64, variable: u64 }
+
+priv fn join_uses(facts: Facts, operation: u64, source: u64, names: Map<str, u64>,
+                  mut used: Vec<bool>, mut bindings: Vec<Binding>, mut c: Checks) fails { Limit } {
+    let def = facts.definitions[source]
+    let inputs: view Inputs = facts.selections.inputs
+    for i in def.first_use..def.end_use {
+        let use = inputs.uses[i]
+        c.charge(use.at)?
+        let key: view str = name_at(use.at).syntax().value
+        let .Some(id) = names.lookup(key) else {
+            let at = facts.definitions[operation].at
+            graphql.record_issue(mut c.log, graphql.DocumentIssue {
+                code: "UNDEFINED_VARIABLE", message: "Undefined variable $key", primary: use.at.origin(),
+                related: [name_at(at).origin()]
+            })
+            continue
+        }
+        used[id] = true
+        let v = inputs.variables[id]
+        if v.ambiguous || !v.valid { continue }
+        variable_position(mut c, use, v, key)
+        bindings.push(Binding { operation, usage: i, variable: id })
+    }
+}
+
+priv fn bind_variables(facts: Facts, mut c: Checks) -> Vec<Binding> fails { Limit } {
+    let bindings: Vec<Binding> = []
+    let inputs: view Inputs = facts.selections.inputs
+    let used = Vec.filled<bool>(inputs.variables.len(), false)
+    for i in 0..facts.definitions.len() {
+        let op = facts.definitions[i]
+        if op.at.syntax().kind != .OperationDefinition { continue }
+        let names = Map.new<str, u64>()
+        for id in op.first_variable..op.end_variable {
+            if inputs.variables[id].at.child(.Variable) is .Some(v) {
+                names.insert(name_at(v).syntax().value.clone(), id)
+            }
+        }
+        join_uses(facts, i, i, names, mut used, mut bindings, mut c)?
+        for source in facts.reached[i] { join_uses(facts, i, source, names, mut used, mut bindings, mut c)? }
+        for id in op.first_variable..op.end_variable {
+            let v = inputs.variables[id]
+            if !used[id] && !v.ambiguous { c.error("UNUSED_VARIABLE", "Unused variable", v.at) }
+        }
+    }
+    move bindings
+}
