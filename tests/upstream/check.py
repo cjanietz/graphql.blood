@@ -1,4 +1,5 @@
 """Audit mapped tests against independent upstream and grammar inventories."""
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -69,6 +70,92 @@ def printer_evidence(passed):
             [f'printer: unlisted {name[len(prefix):]}' for name in sorted(actual - required)])
 
 
+COMPILER_CASES = (
+    'owned schema',
+    'report origins',
+    'inclusive budgets',
+    'separate namespaces',
+    'duplicate base declarations',
+    'extension permutations',
+    'all eight extension kinds',
+    'invalid extension targets',
+    'merged member conflicts',
+    'duplicate extension byte positions',
+    'root selection',
+    'invalid roots',
+    'ordered issue prefixes',
+    'standard scalar identities',
+    'reserved names',
+    'merged type categories',
+    'nested input and output types',
+    'independent unresolved references',
+    'ordered application lookups',
+    'structural input metadata',
+    'abstract declaration members',
+    'Profile in both file orders',
+    'Profile missing Post',
+    'standard directives',
+    'reconcile explicit standard directives',
+    'merged directive applications',
+    'directive use failures',
+    'directive cycle witnesses',
+    'directive cycles through referenced types',
+    'metadata and deprecations',
+    'required input deprecation',
+    'complete introspection schema',
+    'implicit field contexts',
+    'numeric constants',
+    'constant literal kinds',
+    'defaults and list coercion',
+    'input object keys and omissions',
+    'innermost constant sites',
+    'custom scalar checker',
+    'opaque scalar paths',
+    'OneOf declarations and extensions',
+    'OneOf constants',
+    'finite ordinary inputs',
+    'finite OneOf choices',
+    'omitted field defaults',
+    'default chains and shared values',
+    'explicit interface ancestors',
+    'interface cycle witnesses',
+    'merged interface fields and arguments',
+    'interface wrapper covariance',
+    'interface field deprecation',
+    'sorted possible objects and overlap',
+    'structural subtype across owners',
+    'thousand input dependencies',
+    'thousand input cycle',
+    'thousand default dependencies',
+    'thousand default cycle',
+    'shared input diamonds',
+    'shared default diamonds',
+    'thousand input limits',
+    'thousand default limits',
+    'thousand default limits reversed',
+    'interface comparison allowances',
+    'omission and dependency allowances',
+    'directive argument allowances',
+)
+
+
+def compiler_evidence(report):
+    prefix = 'graphql.schema.compiler '
+    expected = Counter(COMPILER_CASES)
+    observed = Counter(c['name'][len(prefix):] for c in report['choices']
+                       if c['name'].startswith(prefix))
+    passed = evidence(report)
+    errors = []
+    for name in sorted(expected.keys() | observed.keys()):
+        if not expected[name]:
+            errors.append(f'compiler: unlisted {name}')
+        elif expected[name] != 1 or observed[name] > 1:
+            errors.append(f'compiler: duplicate {name}')
+        elif prefix + name not in passed:
+            errors.append(f'compiler: missing or failed {name}')
+    return errors
+
+
 def schema_evidence(passed):
     # Local test names encode the family and assertion type independently of upstream IDs.
     return [f'{family}: missing or failed {case}'
@@ -115,7 +202,7 @@ def main():
         stdout=subprocess.PIPE)
     report = json.loads(run.stdout)
     passed = evidence(report)
-    missing = schema_evidence(passed) + printer_evidence(passed)
+    missing = schema_evidence(passed) + printer_evidence(passed) + compiler_evidence(report)
     if missing:
         sys.exit('\n'.join(missing))
     if run.returncode or not report['ok'] or report['skipped'] or len(passed) != report['passed']:
@@ -131,6 +218,7 @@ def main():
     excluded = sum(row['status']=='excluded' for row in rows)
     print(f'SDL families: {len(FAMILIES)}/21 with tree and rejection evidence')
     print(f'Printer cases: {len(PRINTER_CASES)}/{len(PRINTER_CASES)} passing')
+    print(f'Schema compiler cases: {len(COMPILER_CASES)}/{len(COMPILER_CASES)} passing')
     print(coverage(len(cases), excluded, len(grammar)))
 
 

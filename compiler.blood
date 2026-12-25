@@ -1,0 +1,207 @@
+namespace graphql.schema
+
+@derive(Copy, Eq)
+pub enum ScalarPolicy { Strict, Opaque }
+
+@derive(Copy)
+pub struct CompileOptions {
+    pub max_definitions: u64 = 18446744073709551615
+    pub max_work: u64 = 18446744073709551615
+    pub max_issues: u64 = 1
+    pub scalar_policy: ScalarPolicy = .Strict
+}
+
+// Only the owning schema contains syntax. Entries store paths into it.
+struct Syntax {
+    sources: graphql.SourceSet
+    catalog: Vec<graphql.Node> = []
+}
+
+@derive(Copy)
+struct Site {
+    file: Option<u64> = .None
+    top: u64
+    member: Option<u64> = .None
+    argument: Option<u64> = .None
+}
+
+fn Syntax.locate(data: Syntax, site: Site) -> graphql.LocatedNode {
+    let n = match site.file {
+        .Some(i) => data.sources.definition_at(i, site.top),
+        .None => graphql.LocatedNode.synthetic(data.catalog[site.top])
+    }
+    if site.member is .Some(i) { n = n.indexed(i) }
+    if site.argument is .Some(i) { n = n.indexed(i) }
+    n
+}
+
+@derive(Copy)
+priv struct Application { site: Site, child: u64 }
+
+priv struct Table {
+    names: Map<str, u64> = Map.new<str, u64>()
+    order: Vec<u64> = []
+}
+
+priv struct Entry {
+    site: Site
+    name: str
+    kind: graphql.Kind
+    ambiguous: bool = false
+    parent: u64 = 0
+    target: Option<u64> = .None
+    members: Table = Table {}
+    interfaces: Table = Table {}
+    extensions: Vec<Site> = []
+    applications: Vec<Application> = []
+    deprecation: Option<u64> = .None
+    specification: Option<u64> = .None
+    one_of: bool = false
+}
+
+struct Registry {
+    entries: Vec<Entry> = []
+    application_types: Vec<u64> = []
+    possible: Vec<Vec<u64>> = []
+    types: Map<str, u64> = Map.new<str, u64>()
+    directives: Map<str, u64> = Map.new<str, u64>()
+    directive_order: Vec<u64> = []
+    roots: Map<str, u64> = Map.new<str, u64>()
+    meta: Map<str, u64> = Map.new<str, u64>()
+}
+
+pub struct Schema {
+    priv data: Syntax
+    priv registry: Registry
+    priv unchecked: Vec<LiteralSite>
+}
+
+@derive(Copy)
+pub struct SchemaView { priv owner: view Schema }
+
+@derive(Copy)
+pub struct Declaration {
+    priv owner: view Schema
+    priv id: u64
+    priv meta_parent: Option<u64> = .None
+}
+
+pub fn Schema.view(s: Schema) -> SchemaView { SchemaView { owner: s } }
+
+pub fn SchemaView.root(move v: SchemaView, operation: str) -> Option<Declaration> {
+    let .Some(id) = v.owner.registry.roots.lookup(operation) else { return .None }
+    .Some(Declaration { owner: v.owner, id })
+}
+
+pub fn Declaration.name(move d: Declaration) -> view str { d.owner.registry.entries[d.id].name }
+
+pub fn Declaration.located(move d: Declaration) -> graphql.LocatedNode {
+    d.owner.data.locate(d.owner.registry.entries[d.id].site)
+}
+
+struct Checks {
+    log: graphql.IssueLog
+    traces: Vec<Mark> = []
+    custom: Vec<LiteralSite> = []
+    defaults: Vec<Vec<Edge>> = []
+    work: u64
+    definitions: u64
+}
+
+@derive(Copy)
+priv struct Limit {}
+
+priv fn Checks.exhausted(mut c: Checks, n: graphql.LocatedNode, message: str) fails { Limit } {
+    graphql.record_issue(mut c.log, graphql.DocumentIssue {
+        code: "SCHEMA_LIMIT", message: message.clone(), primary: n.origin()
+    })
+    fail Limit {}
+}
+
+fn Checks.charge(mut c: Checks, n: graphql.LocatedNode) fails { Limit } {
+    if c.work == 0 { c.exhausted(n, "Schema work limit exceeded")? }
+    c.work -= 1
+}
+
+// Recursion here follows only the parser-bounded syntax of one document.
+priv fn Checks.syntax(mut c: Checks, n: graphql.LocatedNode) fails { Limit } {
+    c.charge(n)?
+    for i in 0..n.syntax().children.len() { c.syntax(n.indexed(i))? }
+}
+
+priv fn collect(data: Syntax, mut reg: Registry, mut c: Checks) -> Vec<Site> fails { Limit } {
+    let extensions: Vec<Site> = []
+    // Schema declaration occupies slot zero, even when it is implicit.
+    reg.entries.push(Entry { site: Site { top: 0 }, kind: .SchemaDefinition, name: "" })
+    for f in 0..data.sources.len() {
+        let .Some(file) = data.sources.at(f) else { continue }
+        for i in 0..file.tree().root.children.len() {
+            let loc = file.root().indexed(i)
+            if c.definitions == 0 { c.exhausted(loc, "Schema definition limit exceeded")? }
+            c.definitions -= 1
+            c.syntax(loc)?
+            let node: view graphql.Node = loc.syntax()
+            if node.kind == .OperationDefinition || node.kind == .FragmentDefinition {
+                graphql.record_issue(mut c.log, graphql.DocumentIssue {
+                    code: "EXPECTED_SDL", message: "Expected a type system definition or extension",
+                    primary: loc.origin()
+                })
+                continue
+            }
+            let site = Site { file: .Some(f), top: i }
+            if definition_kind(node.kind) == node.kind {
+                register(data, mut reg, mut c, site)
+            } else { extensions.push(site) }
+        }
+    }
+    move extensions
+}
+
+priv fn assemble(data: Syntax, mut reg: Registry, mut c: Checks) fails { Limit } {
+    let extensions = collect(data, mut reg, mut c)?
+    install_catalog(data, mut reg, mut c)
+    compose(data, mut reg, mut c, extensions)
+    resolve_roots(data, mut reg, mut c)
+    resolve_types(data, mut reg, mut c)
+    check_directives(data, reg, mut c)?
+    check_directive_cycles(data, reg, mut c)
+    check_defaults(data, reg, mut c)?
+    check_finite_inputs(data, reg, mut c)
+    check_interfaces(data, reg, mut c)?
+    if c.log.count == 0 { order_types(mut reg) }
+}
+
+/// Compile a whole collection of already parsed, named SDL documents.
+pub fn compile(move sources: graphql.SourceSet, options: CompileOptions) -> Result<Schema, graphql.DocumentReport> {
+    compile_with(move sources, options, |_, _| { false })
+}
+
+/// A strict checker borrows each non-null custom literal for this call only.
+pub fn compile_with(move sources: graphql.SourceSet, options: CompileOptions,
+                    checker: |str, graphql.Node| -> bool) -> Result<Schema, graphql.DocumentReport> {
+    let data = Syntax { sources: move sources, catalog: catalog() }
+    let reg = Registry {}
+    let c = Checks { log: graphql.IssueLog { limit: options.max_issues },
+                     work: options.max_work, definitions: options.max_definitions }
+    try { assemble(data, mut reg, mut c)? } catch {
+        Limit {} => return .Err(schema_report(data, move c))
+    }
+    if options.scalar_policy == .Strict {
+        for item in c.custom {
+            let value = literal_node(data, item)
+            let key = reg.entries[item.scalar].name
+            if !checker(key, value.syntax()) {
+                let issue = graphql.DocumentIssue {
+                    code: "INVALID_CUSTOM_SCALAR", message: "Unchecked or rejected $key constant",
+                    primary: value.origin()
+                }
+                let coordinate = reg.coordinate(item.owner)
+                if !coordinate.is_empty() { issue.coordinate = .Some(move coordinate) }
+                graphql.record_issue(mut c.log, move issue)
+            }
+        }
+        c.custom.clear()
+    }
+    if c.log.count != 0 { return .Err(schema_report(data, move c)) }
+    .Ok(Schema { data: move data, registry: move reg, unchecked: move c.custom })
+}

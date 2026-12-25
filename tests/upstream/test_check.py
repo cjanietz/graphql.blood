@@ -1,9 +1,44 @@
 import unittest
 from check import (audit, evidence, coverage, schema_evidence, printer_evidence,
-                   FAMILIES, PRINTER_CASES)
+                   compiler_evidence, FAMILIES, PRINTER_CASES, COMPILER_CASES)
 
 
 class Audit(unittest.TestCase):
+    def test_compiler_evidence(self):
+        self.assertEqual(len(COMPILER_CASES), 65)
+        prefix = 'graphql.schema.compiler '
+        rows = [dict(name=prefix + name, cached=False, observation=dict(stop='Complete', ran=1))
+                for name in COMPILER_CASES]
+        self.assertEqual(compiler_evidence(dict(choices=rows)), [])
+        extra = dict(rows[0], name=prefix + 'extra')
+        self.assertEqual(compiler_evidence(dict(choices=rows + [extra])), ['compiler: unlisted extra'])
+        target = rows.pop(0)
+        name = target['name'][len(prefix):]
+        missing = [f'compiler: missing or failed {name}']
+        self.assertEqual(compiler_evidence(dict(choices=rows)), missing)
+        self.assertEqual(compiler_evidence(dict(choices=rows + [target, target])),
+                         [f'compiler: duplicate {name}'])
+        for stop, ran, cached in [('Skipped', 0, False), ('Failed', 1, False),
+                                  ('Complete', 1, True), ('Complete', 0, False)]:
+            with self.subTest(stop=stop, ran=ran, cached=cached):
+                result = dict(target, cached=cached, observation=dict(stop=stop, ran=ran))
+                self.assertEqual(compiler_evidence(dict(choices=rows + [result])), missing)
+
+    def test_syntax_evidence_cannot_replace_compiler_results(self):
+        ids = {'ref_1', 'Document'}
+        rows = [dict(id=key, status='ported', tests=['graphql.ref_1']) for key in ids]
+        names = {'graphql.ref_1'}
+        names.update(f'graphql.{family} {case}' for family in FAMILIES for case in ('tree', 'rejection'))
+        names.update('graphql.print.printer ' + case for case in PRINTER_CASES)
+        names.update('graphql.schema.compiler ' + case for case in COMPILER_CASES)
+        names.remove('graphql.schema.compiler Profile in both file orders')
+        report = dict(choices=[dict(name=name, cached=False, observation=dict(stop='Complete', ran=1))
+                               for name in names])
+        passed = evidence(report)
+        self.assertEqual(audit(ids, rows, passed), [])
+        self.assertEqual(schema_evidence(passed) + printer_evidence(passed), [])
+        self.assertEqual(compiler_evidence(report), ['compiler: missing or failed Profile in both file orders'])
+
     def test_parity_does_not_imply_source_coverage(self):
         report = coverage(458, 66, 111)
         self.assertIn('392/392', report)

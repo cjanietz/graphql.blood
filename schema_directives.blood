@@ -1,0 +1,126 @@
+namespace graphql.schema
+
+priv fn use_node(data: Syntax, app: Application) -> graphql.LocatedNode {
+    data.locate(app.site).indexed(app.child)
+}
+
+priv fn directive_location(reg: Registry, id: u64) -> view str {
+    let owner = reg.entries[id]
+    match owner.kind {
+        .SchemaDefinition => "SCHEMA",
+        .ScalarTypeDefinition => "SCALAR",
+        .ObjectTypeDefinition => "OBJECT",
+        .InterfaceTypeDefinition => "INTERFACE",
+        .UnionTypeDefinition => "UNION",
+        .EnumTypeDefinition => "ENUM",
+        .EnumValueDefinition => "ENUM_VALUE",
+        .FieldDefinition => "FIELD_DEFINITION",
+        .DirectiveDefinition => "DIRECTIVE_DEFINITION",
+        .InputObjectTypeDefinition => "INPUT_OBJECT",
+        .InputValueDefinition => if reg.entries[owner.parent].kind == .InputObjectTypeDefinition {
+            "INPUT_FIELD_DEFINITION"
+        } else { "ARGUMENT_DEFINITION" },
+        _ => ""
+    }
+}
+
+priv fn check_arguments(data: Syntax, reg: Registry, mut c: Checks, owner: u64,
+                        directive: u64, app: Application) fails { Limit } {
+    let loc = use_node(data, app)
+    let args = reg.entries[directive].members
+    let supplied = Map.new<str, u64>()
+    for i in 0..loc.syntax().children.len() {
+        let arg = loc.indexed(i)
+        if arg.syntax().role != .Arguments { continue }
+        let name = name_at(arg)
+        let key: view str = name.syntax().value
+        if supplied.lookup(key) is .Some(previous) {
+            c.issue("INVALID_DIRECTIVE_ARGUMENT", "Repeated directive argument $key", name, reg.coordinate(owner),
+                    .Some(name_at(loc.indexed(previous))))
+            continue
+        }
+        supplied.insert(key.to_owned(), i)
+        if args.names.lookup(key) is .Some(id) && child_index(arg, .Value) is .Some(j) {
+            let context = ValueContext { owner, application: true, site: app.site, path: [app.child,i,j] }
+            declared_value(data, reg, mut c, mut context, id, arg.indexed(j))?
+        } else {
+            c.issue("INVALID_DIRECTIVE_ARGUMENT", "Unknown directive argument $key", name, reg.coordinate(owner), .None)
+        }
+    }
+    for id in args.order {
+        c.charge(loc)?
+        let arg = reg.entries[id]
+        let declaration = data.locate(arg.site)
+        if !supplied.contains(arg.name) && graphql.ast.required(declaration.syntax()) == .Some(true) {
+            c.issue("INVALID_DIRECTIVE_ARGUMENT", "Missing directive argument ${arg.name}", name_at(loc),
+                    reg.coordinate(owner), .Some(name_at(declaration)))
+        }
+    }
+}
+
+priv fn check_directives(data: Syntax, reg: Registry, mut c: Checks) fails { Limit } {
+    for id in 0..reg.entries.len() {
+        let owner = reg.entries[id]
+        if owner.applications.is_empty() { continue }
+        let first = Map.new<u64, u64>()
+        let position = directive_location(reg, id)
+        for i in 0..owner.applications.len() {
+            let loc = use_node(data, owner.applications[i])
+            let name = name_at(loc)
+            let key: view str = name.syntax().value
+            let .Some(target) = reg.directives.lookup(key) else {
+                c.issue("UNKNOWN_DIRECTIVE", "Unknown directive @$key", name, reg.coordinate(id), .None)
+                continue
+            }
+            if reg.entries[target].ambiguous { continue }
+            let d = data.locate(reg.entries[target].site)
+            if !allows_location(d.syntax(), position) {
+                c.issue("INVALID_DIRECTIVE", "Directive @$key cannot apply at $position",
+                        name, reg.coordinate(id), .Some(name_at(d)))
+            } else if key == "deprecated" && graphql.ast.required(data.locate(owner.site).syntax()) == .Some(true) {
+                c.issue("INVALID_DIRECTIVE", "A required input cannot be deprecated", name, reg.coordinate(id), .None)
+            } else if key == "specifiedBy" && builtin_scalar(owner.name) {
+                c.issue("BUILTIN_CONFLICT", "A built-in scalar cannot have a specification URL",
+                        name, reg.coordinate(id), .None)
+            } else if key == "oneOf" && data.locate(owner.applications[i].site).syntax().kind == .InputObjectTypeExtension {
+                c.issue("INVALID_ONE_OF", "An extension cannot add @oneOf", name, reg.coordinate(id), .None)
+            }
+            if !d.syntax().repeatable {
+                if first.lookup(target) is .Some(j) {
+                    let prior = use_node(data, owner.applications[j])
+                    c.issue("INVALID_DIRECTIVE", "Directive @$key cannot be repeated",
+                            name, reg.coordinate(id), .Some(name_at(prior)))
+                } else { first.insert(target, i) }
+            }
+            check_arguments(data, reg, mut c, id, target, owner.applications[i])?
+        }
+    }
+}
+
+priv fn check_directive_cycles(data: Syntax, reg: Registry, mut c: Checks) {
+    let graph = edges(reg.entries.len())
+    for id in 1..reg.entries.len() {
+        let entry = reg.entries[id]
+        let owner = if entry.kind == .InputValueDefinition || entry.kind == .EnumValueDefinition {
+            entry.parent
+        } else { id }
+        let kind = reg.entries[owner].kind
+        if kind != .DirectiveDefinition && !input_type(kind) { continue }
+        if entry.kind == .InputValueDefinition && entry.target is .Some(target) {
+            let at = reference_name(data.locate(entry.site))
+            graph[owner].push(Edge { target, at: mark(entry.site, at) })
+        }
+        for app in entry.applications {
+            let name = name_at(use_node(data, app))
+            // A forbidden built-in URL already failed at the application.
+            // Other annotations on scalar extensions can close a real cycle.
+            if kind == .ScalarTypeDefinition && builtin_scalar(entry.name) && name.syntax().value == "specifiedBy" {
+                continue
+            }
+            if reg.directives.lookup(name.syntax().value) is .Some(target) && !reg.entries[target].ambiguous {
+                graph[owner].push(Edge { target, at: mark(app.site, name) })
+            }
+        }
+    }
+    let _ = check_cycles(data, reg, mut c, .Directive, graph)
+}

@@ -186,3 +186,107 @@ not recur in the paired check. Within pairs, the median change across
 workloads was −0.56%, ranging from −2.39% to +0.88%. Heap allocation
 counts and allocated bytes matched in every measured pair. These checks
 found no reproducible material parser slowdown on this host.
+
+## Schema compiler comparison
+
+Compared the milestone 3 working tree with its parent
+`2ea5b3a9ea41352bf232fabbfdf0cd536b7b89ef` on an Apple M4 Max running
+macOS 27.2.1, arm64, Apple Clang 21.0.0 and Blood 0.0.20 (#9858feae).
+These are release measurements on one machine. Timing results vary
+with host load.
+
+```sh
+export BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_TIMEOUT_MS=60000
+python3 -B tests/bench_schema.py
+python3 -B tests/bench_consumer.py 2ea5b3a9ea41352bf232fabbfdf0cd536b7b89ef
+python3 -B tests/bench.py
+```
+
+### Compilation and navigation
+
+The [schema driver](../tests/bench_schema.py) uses the two in-memory
+[Profile files](../examples/compiled_schema.blood.example). The expanded
+case adds `interface Node`, 128 objects implementing it and 128 extensions
+linking the objects in a ring. Preflight checks confirm the number of
+types, the extension field's original text and the result of navigation.
+Passing `--inject` changes both expected type counts. Both preflights
+failed and timing stopped as intended.
+
+For each compilation the driver loads the sources before starting the
+clock and consumes the returned schema after stopping it. This includes
+catalog construction, linking, validation and index creation. Source
+parsing and destruction of the completed schema are outside the interval.
+Each process discards ten warmups and measures 100 fresh compilations per
+fixture. The lookup loop borrows a single compiled schema and follows the
+query root, `Query.user`, its named type, `User.posts` and its `first`
+argument. It checks the return type, nullability and requiredness. It
+discards two warmup batches and times ten batches of 50,000 traversals.
+
+The table reports the median of five process medians, per compilation
+or per traversal. Allocated bytes are cumulative heap traffic during
+each measured operation. They do not measure retained schema size.
+
+| Fixture | Application types | Operation | Time | Allocations | Allocated bytes |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Profile | 3 | Compile | 15.6 µs | 484 | 282,298 |
+| Expanded | 132 | Compile | 94.7 µs | 2,313 | 1,541,158 |
+| Profile | 3 | Traverse | 87.9 ns | 0 | 0 |
+| Expanded | 132 | Traverse | 88.5 ns | 0 | 0 |
+
+All 100 timed traversal batches had zero heap allocations. Compilation
+medians ranged from 15.3 to 18.3 µs for Profile and 93.5 to 119.6 µs for
+the expanded fixture.
+
+### Parser-only consumer
+
+The unchanged [client driver](../tests/bench_consumer.py) ran three
+ten-pair batches, alternating the first revision in each pair. The
+60 fresh two-package builds all executed successfully with empty
+dependency grants. Every binary was **201,042 bytes**. Median build
+time was 359.8 ms before and 363.7 ms with the compiler sources. The
+median within-pair change was +3.45 ms, with individual builds spanning
+336.3 to 714.6 ms.
+
+### Parser timings with the compiler sources
+
+Ran the unchanged [parser workloads](../tests/bench.py) six times per
+revision using a Git archive for the baseline and a clean source copy for
+the candidate. All 12 sets of 22 preflights passed. Run order was ABBA,
+BAAB, ABBA with the baseline as A. The time columns are medians of the
+six process medians, in nanoseconds per iteration. A positive change
+means more time. The paired column repeats the [printer comparison](#parser-workload-comparison)
+method with the two parsers in one process. Three runs each retained
+40 alternating pairs per workload after two warmup pairs.
+
+| Workload | Locations | Before (ns) | With compiler (ns) | Separate runs | Paired check |
+| --- | --- | ---: | ---: | ---: | ---: |
+| complex | off | 1184.0 | 1186.8 | +0.23% | -2.11% |
+| complex | on | 1171.8 | 1162.2 | -0.82% | -1.23% |
+| constant | off | 220.6 | 220.8 | +0.07% | +0.39% |
+| constant | on | 221.1 | 218.4 | -1.20% | +0.19% |
+| coordinate | off | 124.4 | 126.8 | +1.89% | +0.84% |
+| coordinate | on | 124.2 | 125.5 | +1.09% | +0.86% |
+| deep | off | 5720.9 | 5834.7 | +1.99% | -0.47% |
+| deep | on | 5663.3 | 5710.9 | +0.84% | -0.37% |
+| escaped | off | 3839.1 | 3742.0 | -2.53% | +0.91% |
+| escaped | on | 3869.4 | 3908.7 | +1.02% | +1.98% |
+| large | off | 63833.5 | 66077.5 | +3.52% | +0.27% |
+| large | on | 63448.0 | 63728.0 | +0.44% | 0.00% |
+| malformed | off | 319.6 | 319.1 | -0.16% | +0.14% |
+| malformed | on | 319.7 | 315.9 | -1.20% | +0.75% |
+| schema | off | 78337.0 | 78334.0 | 0.00% | +0.99% |
+| schema | on | 78673.0 | 78884.5 | +0.27% | +1.16% |
+| small | off | 226.5 | 223.6 | -1.28% | +1.00% |
+| small | on | 225.9 | 224.8 | -0.51% | +1.10% |
+| type | off | 223.8 | 222.9 | -0.36% | +0.41% |
+| type | on | 222.8 | 222.1 | -0.36% | -0.14% |
+| value | off | 248.4 | 246.9 | -0.60% | +0.45% |
+| value | on | 247.2 | 247.5 | +0.14% | +0.26% |
+
+Across workloads the median change was +0.03% in separate runs and
++0.40% in paired runs. The largest separate increase, +3.52% on the
+large query without locations, was +0.27% in pairs. Paired medians
+ranged from −2.11% to +1.98%. The two parsers allocated the same number
+of blocks and bytes in all 2,640 measured pairs. Maximum reported RSS
+in separate runs was 2.7 MiB. These checks found no reproducible
+material parser slowdown on this host.

@@ -1,0 +1,172 @@
+namespace graphql.schema
+
+test "compiler explicit interface ancestors" {
+    let base = "type Query { id: ID } interface Node { id: ID }
+        interface Resource implements Node { id: ID }"
+    for kind in ["type","interface"] {
+        let post = "$kind Post implements Resource { id: ID }"
+        let .Err(report) = checked("$base $post") else { assert false
+            return }
+        assert report.issues().len() == 1 && report.issues()[0].code == "INVALID_INTERFACE"
+        assert report.issues()[0].coordinate == .Some("Post")
+        assert report.excerpt(0) == .Some("Resource") && report.related_excerpt(0,0) == .Some("Node")
+        assert checked("$base $post extend $kind Post implements Node").is_ok()
+    }
+    let diamond = "$base interface Tagged implements Node { id: ID }
+        interface Both implements Tagged & Resource & Node { id: ID }
+        type Post implements Both & Resource & Tagged & Node { id: ID }"
+    assert checked(diamond).is_ok()
+}
+
+test "compiler interface cycle witnesses" {
+    let q = "type Query { id: ID }"
+    let .Err(direct) = checked("$q interface A implements A { id: ID }") else { assert false
+        return }
+    assert direct.issues().len() == 1 && direct.issues()[0].code == "INTERFACE_CYCLE"
+    assert direct.excerpt(0) == .Some("A") && direct.related_excerpt(0,0) == .Some("A")
+    assert direct.issues()[0].primary != direct.issues()[0].related[0]
+    for reverse in [false,true] {
+        let files: Vec<graphql.SourceInput> = [
+            file("a", "$q interface A implements B { id: ID } interface B implements C { id: ID }"),
+            file("b", "interface C { id: ID } extend interface C implements A")
+        ]
+        if reverse { files.swap(0,1) }
+        let .Err(r) = compile_files(files, CompileOptions { max_issues: 10 }) else { assert false
+            return }
+        assert r.issues().len() == 1 && r.issues()[0].code == "INTERFACE_CYCLE"
+        assert r.issues()[0].coordinate == .Some("A") && r.excerpt(0) == .Some("A")
+        assert r.issues()[0].primary is .Source { name, .. } && name == "b"
+        assert r.issues()[0].related.len() == 2
+        for i in 0..2 { assert r.issues()[0].related[i] is .Source { name, .. } && name == "a" }
+        assert r.related_excerpt(0,0) == .Some("B") && r.related_excerpt(0,1) == .Some("C")
+    }
+}
+
+priv fn contract_error(sdl: str, coordinate: str, excerpt: str, related: str) needs { std.test.Asserts } {
+    let .Err(report) = checked(sdl) else { assert false
+        return }
+    assert report.issues().len() == 1 && report.issues()[0].code == "INVALID_INTERFACE"
+    assert report.issues()[0].coordinate == .Some(coordinate.clone())
+    assert report.excerpt(0) == .Some(excerpt.clone()) && report.related_excerpt(0,0) == .Some(related.clone())
+}
+
+test "compiler merged interface fields and arguments" {
+    let base = "interface Feed { items(n: Int): [Node] } interface Node { id: ID }
+        type Post implements Node { id: ID! } type Query implements Feed { id: ID }"
+    let extra = "extend type Query { items(n: Int, limit: Int! = 10): [Post!]! }"
+    let files: Vec<graphql.SourceInput> = [file("a",extra), file("b",base)]
+    assert compile_files(files, CompileOptions {}).is_ok()
+    files.push(file("c","extend interface Feed { title: String }"))
+    let .Err(r) = compile_files(files, CompileOptions {}) else { assert false
+        return }
+    assert r.excerpt(0) == .Some("Feed") && r.related_excerpt(0,0) == .Some("title")
+    assert r.issues()[0].primary is .Source { name, .. } && name == "b"
+    assert r.issues()[0].related[0] is .Source { name, .. } && name == "c"
+    let query = "$base extend type Query"
+    contract_error(base, "Query", "Feed", "items")
+    contract_error("$query { items: [Node] }", "Query.items", "items", "n")
+    for arg in ["Int!", "Float", "[Int]", "[Int!]!"] {
+        contract_error("$query { items(n: $arg): [Node] }", "Query.items(n:)", arg, "Int")
+    }
+    contract_error("$query { items(n: Int, limit: Int!): [Node] }", "Query.items(limit:)", "limit", "items")
+    assert checked("$query { items(n: Int = 1, limit: Int): [Node] }").is_ok()
+    let .Err(unknown) = checked("$query { items(n: Bad): Missing }") else { assert false
+        return }
+    assert unknown.issues().len() == 2 && !has_code(unknown,"INVALID_INTERFACE")
+}
+
+test "compiler interface wrapper covariance" {
+    let base = "interface Node { id: ID } interface Resource implements Node { id: ID }
+        type Post implements Resource & Node { id: ID } union Search = Post"
+    let q = "$base interface Feed { items: [[Node!]] } type Query implements Feed"
+    for valid in ["[[Post!]!]!", "[[Resource!]]", "[[Node!]]!"] {
+        assert checked("$q { items: $valid }").is_ok()
+    }
+    for invalid in ["[[Post]]", "[[ID!]]", "[Post!]", "[[[Post!]!]!]!", "Node"] {
+        contract_error("$q { items: $invalid }", "Query.items", invalid, "[[Node!]]")
+    }
+    let narrow = "$base interface Feed { items: [Post!]! } type Query implements Feed"
+    for invalid in ["[Post]","[Post!]","[Post]!","[Node!]!"] {
+        contract_error("$narrow { items: $invalid }", "Query.items", invalid, "[Post!]!")
+    }
+    let search = "$base interface Feed { item: Search } type Query implements Feed"
+    assert checked("$search { item: Post! }").is_ok()
+    contract_error("$search { item: Resource }", "Query.item", "Resource", "Search")
+}
+
+test "compiler interface field deprecation" {
+    let a = "interface Node { id: ID } type Query { id: ID }"
+    for kind in ["type","interface"] {
+        contract_error("$a $kind Post implements Node { id: ID @deprecated }", "Post.id", "deprecated", "id")
+        let b = "interface Node { id: ID @deprecated } type Query { id: ID } $kind Post implements Node"
+        assert checked("$b { id: ID }").is_ok()
+        assert checked("$b { id: ID @deprecated }").is_ok()
+    }
+}
+
+test "compiler sorted possible objects and overlap" {
+    let a = "interface Node { id: ID } interface Resource implements Node { id: ID }
+        interface Empty { name: String } type User implements Node { id: ID } union Search = User"
+    let b = "extend union Search = Post type Query { results: Search }
+        type Post implements Resource & Node { id: ID! }"
+    for reverse in [false,true] {
+        let files: Vec<graphql.SourceInput> = [file("a",a),file("b",b)]
+        if reverse { files.swap(0,1) }
+        let .Ok(s) = compile_files(files, CompileOptions {}) else { assert false
+            return }
+        let v = s.view()
+        for key in ["Node","Search"] {
+            let .Some(objects) = v.possible_types(key) else { assert false
+                return }
+            assert objects.len() == 2 && objects.at(2).is_none()
+            assert objects.at(0) is .Some(post) && post.name() == "Post" && post.kind() == .ObjectTypeDefinition
+            assert objects.at(1) is .Some(user) && user.name() == "User"
+        }
+        for key in ["Resource","Post"] {
+            let .Some(objects) = v.possible_types(key) else { assert false
+                return }
+            assert objects.len() == 1 && objects.at(0) is .Some(post) && post.name() == "Post"
+        }
+        assert v.is_subtype("Resource","Node") && v.is_subtype("Post","Search")
+        assert v.is_subtype("Post","Node") && v.is_subtype("Post","Resource")
+        assert v.is_subtype("ID","ID") && v.is_subtype("Node","Node")
+        assert !v.is_subtype("Resource","Search") && !v.is_subtype("Search","Node")
+        assert v.overlaps("Resource","Search") && v.overlaps("Search","Resource")
+        assert v.overlaps("Search","User") && v.overlaps("User","Node")
+        assert !v.overlaps("User","Resource") && !v.overlaps("Query","Node")
+        assert v.possible_types("Empty") is .Some(empty) && empty.len() == 0
+        assert v.overlaps("Empty","Empty") && !v.overlaps("Empty","Post")
+        assert v.possible_types("__Type") is .Some(builtin) && builtin.len() == 1
+        for key in ["Missing", "post", "ID"] {
+            assert v.possible_types(key).is_none() && !v.overlaps(key,key) && !v.overlaps(key,"Node")
+            assert !v.is_subtype(key,"Node") && !v.is_subtype("User",key)
+        }
+        assert !v.is_subtype("Missing","Missing")
+    }
+}
+
+priv fn field_type(move v: SchemaView, field: str) -> Option<TypeRef> {
+    let .Some(f) = v.field("Query",field) else { return .None }
+    f.type_ref()
+}
+
+test "compiler structural subtype across owners" {
+    let a = "type Query { a: [Post!]! b: [Node] } type Post implements Node { id: ID } interface Node { id: ID }"
+    let b = "interface Node { id: ID } type Other { id: ID } type Query { a: [Node] b: [Other] }"
+    let .Ok(left) = checked(a) else { assert false
+        return }
+    let .Ok(right) = checked(b) else { assert false
+        return }
+    let .Some(post) = field_type(left.view(),"a") else { assert false
+        return }
+    let .Some(node) = field_type(left.view(),"b") else { assert false
+        return }
+    let .Some(same) = field_type(right.view(),"a") else { assert false
+        return }
+    let .Some(unknown) = field_type(right.view(),"b") else { assert false
+        return }
+    assert post.is_subtype_of(node) && !node.is_subtype_of(post)
+    assert post.is_subtype_of(same) && node.is_subtype_of(same)
+    assert !post.is_subtype_of(unknown) && !unknown.is_subtype_of(post)
+    assert post.element_type() is .Some(element) && !element.is_subtype_of(node)
+}

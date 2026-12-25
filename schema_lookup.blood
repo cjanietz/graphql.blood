@@ -1,0 +1,292 @@
+namespace graphql.schema
+
+priv fn order_types(mut reg: Registry) {
+    let ids: Vec<u64> = []
+    let bound = 0u64
+    for key in reg.types.keys_view() {
+        if reg.types.lookup(key) is .Some(id) {
+            bound = std.num.max(bound, id + 1)
+            if reg.entries[id].site.file.is_some() { ids.push(id) }
+        }
+    }
+    ids.sort_by { a, b => reg.entries[a].name.cmp(reg.entries[b].name) }
+    reg.application_types = move ids
+    // Only top-level types need a set. Every membership has a unique
+    // explicit edge because implementers declare all their ancestors.
+    let possible = Vec.filled<Vec<u64>>(bound, [])
+    for id in 0..bound {
+        let entry = reg.entries[id]
+        if entry.kind == .ObjectTypeDefinition {
+            possible[id].push(id)
+            for item in entry.interfaces.order {
+                if reg.entries[item].target is .Some(parent) { possible[parent].push(id) }
+            }
+        } else if entry.kind == .UnionTypeDefinition {
+            for item in entry.members.order {
+                if reg.entries[item].target is .Some(member) { possible[id].push(member) }
+            }
+        }
+    }
+    for id in 0..bound {
+        if possible[id].len() > 1 {
+            possible[id].sort_by { a, b => reg.entries[a].name.cmp(reg.entries[b].name) }
+        }
+    }
+    reg.possible = move possible
+}
+
+@derive(Copy)
+pub struct Declarations {
+    priv owner: view Schema
+    priv ids: view Vec<u64>
+    priv meta_parent: Option<u64> = .None
+}
+
+pub fn Declarations.len(list: Declarations) -> u64 { list.ids.len() }
+
+pub fn Declarations.at(move list: Declarations, index: u64) -> Option<Declaration> {
+    let .Some(id) = list.ids.get_cloned(index) else { return .None }
+    .Some(Declaration { owner: list.owner, id, meta_parent: list.meta_parent })
+}
+
+pub fn SchemaView.types(move v: SchemaView) -> Declarations {
+    Declarations { owner: v.owner, ids: v.owner.registry.application_types }
+}
+
+pub fn SchemaView.schema(move v: SchemaView) -> Declaration {
+    Declaration { owner: v.owner, id: 0 }
+}
+
+pub fn SchemaView.definition(move v: SchemaView, name: str) -> Option<Declaration> {
+    let .Some(id) = v.owner.registry.types.lookup(name) else { return .None }
+    .Some(Declaration { owner: v.owner, id })
+}
+
+pub fn SchemaView.directive(move v: SchemaView, name: str) -> Option<Declaration> {
+    let .Some(id) = v.owner.registry.directives.lookup(name) else { return .None }
+    .Some(Declaration { owner: v.owner, id })
+}
+
+pub fn Declaration.kind(d: Declaration) -> graphql.Kind { d.owner.registry.entries[d.id].kind }
+
+pub fn Declaration.coordinate(d: Declaration) -> Option<str> {
+    if d.meta_parent is .Some(parent) {
+        let name = d.owner.registry.entries[parent].name
+        let e = d.owner.registry.entries[d.id]
+        if e.kind == .FieldDefinition { return .Some("$name.${e.name}") }
+        let field = d.owner.registry.entries[e.parent].name
+        return .Some("$name.$field(${e.name}:)")
+    }
+    let coordinate = d.owner.registry.coordinate(d.id)
+    if coordinate.is_empty() { return .None }
+    .Some(move coordinate)
+}
+
+pub fn Declaration.origin(d: Declaration) -> graphql.Origin { d.located().origin() }
+
+pub fn Declaration.description(move d: Declaration) -> Option<view str> {
+    let .Some(desc) = d.located().child(.Description) else { return .None }
+    let node: view graphql.Node = desc.syntax()
+    .Some(node.value)
+}
+
+pub fn Declaration.extension_count(d: Declaration) -> u64 { d.owner.registry.entries[d.id].extensions.len() }
+
+pub fn Declaration.extension_at(move d: Declaration, i: u64) -> Option<graphql.LocatedNode> {
+    let .Some(site) = d.owner.registry.entries[d.id].extensions.get_cloned(i) else { return .None }
+    .Some(d.owner.data.locate(site))
+}
+
+/// Fields, arguments, enum values, union references or root mappings in declaration order.
+pub fn Declaration.members(move d: Declaration) -> Declarations {
+    Declarations { owner: d.owner, ids: d.owner.registry.entries[d.id].members.order, meta_parent: d.meta_parent }
+}
+
+pub fn Declaration.interfaces(move d: Declaration) -> Declarations {
+    Declarations { owner: d.owner, ids: d.owner.registry.entries[d.id].interfaces.order }
+}
+
+priv fn Declaration.member(move d: Declaration, name: str) -> Option<Declaration> {
+    let .Some(id) = d.owner.registry.entries[d.id].members.names.lookup(name) else { return .None }
+    .Some(Declaration { owner: d.owner, id, meta_parent: d.meta_parent })
+}
+
+pub fn SchemaView.field(move v: SchemaView, parent: str, name: str) -> Option<Declaration> {
+    let .Some(d) = v.definition(parent) else { return .None }
+    if name.starts_with("__") && d.is_composite() {
+        let .Some(id) = v.owner.registry.meta.lookup(name) else { return .None }
+        if name != "__typename" && v.owner.registry.roots.lookup("query") != .Some(d.id) { return .None }
+        return .Some(Declaration { owner: v.owner, id, meta_parent: .Some(d.id) })
+    }
+    if d.kind() != .ObjectTypeDefinition && d.kind() != .InterfaceTypeDefinition { return .None }
+    d.member(name)
+}
+
+pub fn SchemaView.argument(move v: SchemaView, parent: str, field: str, name: str) -> Option<Declaration> {
+    let .Some(d) = v.field(parent, field) else { return .None }
+    d.member(name)
+}
+
+pub fn SchemaView.input_field(move v: SchemaView, parent: str, name: str) -> Option<Declaration> {
+    let .Some(d) = v.definition(parent) else { return .None }
+    if d.kind() != .InputObjectTypeDefinition { return .None }
+    d.member(name)
+}
+
+pub fn SchemaView.enum_value(move v: SchemaView, parent: str, name: str) -> Option<Declaration> {
+    let .Some(d) = v.definition(parent) else { return .None }
+    if d.kind() != .EnumTypeDefinition { return .None }
+    d.member(name)
+}
+
+pub fn SchemaView.directive_argument(move v: SchemaView, directive: str, name: str) -> Option<Declaration> {
+    let .Some(d) = v.directive(directive) else { return .None }
+    d.member(name)
+}
+
+pub fn Declaration.is_input(d: Declaration) -> bool { input_type(d.kind()) }
+pub fn Declaration.is_output(d: Declaration) -> bool { output_type(d.kind()) }
+pub fn Declaration.is_leaf(d: Declaration) -> bool { leaf(d.kind()) }
+pub fn Declaration.is_composite(d: Declaration) -> bool { composite(d.kind()) }
+
+pub fn Declaration.default_value(move d: Declaration) -> Option<graphql.LocatedNode> {
+    d.located().child(.DefaultValue)
+}
+
+pub fn Declaration.required(d: Declaration) -> Option<bool> { graphql.ast.required(d.located().syntax()) }
+
+/// Each wrapper borrows its original node and carries the resolved named type.
+@derive(Copy)
+pub struct TypeRef { priv node: view graphql.Node, priv target: Declaration }
+
+pub fn Declaration.type_ref(move d: Declaration) -> Option<TypeRef> {
+    let .Some(id) = d.owner.registry.entries[d.id].target else { return .None }
+    let .Some(node) = graphql.ast.type_ref(d.located().syntax()) else { return .None }
+    .Some(TypeRef { node, target: Declaration { owner: d.owner, id } })
+}
+
+pub fn TypeRef.definition(move t: TypeRef) -> Declaration { t.target }
+pub fn TypeRef.syntax(move t: TypeRef) -> view graphql.Node { t.node }
+pub fn TypeRef.nullable(t: TypeRef) -> bool { t.node.kind != .NonNullType }
+pub fn TypeRef.text(t: TypeRef) -> str { graphql.ast.type_text(t.node) ?? "" }
+
+pub fn TypeRef.element_type(move t: TypeRef) -> Option<TypeRef> {
+    let .Some(node) = graphql.ast.element_type(t.node) else { return .None }
+    .Some(TypeRef { node, target: t.target })
+}
+
+pub fn SchemaView.directives(move v: SchemaView) -> Declarations {
+    Declarations { owner: v.owner, ids: v.owner.registry.directive_order }
+}
+
+pub fn Declaration.repeatable(d: Declaration) -> bool { d.located().syntax().repeatable }
+
+pub fn Declaration.allows(d: Declaration, location: str) -> bool {
+    allows_location(d.located().syntax(), location)
+}
+
+pub fn Declaration.application_count(d: Declaration) -> u64 {
+    d.owner.registry.entries[d.id].applications.len()
+}
+
+pub fn Declaration.application_at(move d: Declaration, i: u64) -> Option<graphql.LocatedNode> {
+    let .Some(app) = d.owner.registry.entries[d.id].applications.get_cloned(i) else { return .None }
+    .Some(use_node(d.owner.data, app))
+}
+
+pub fn Declaration.location_at(move d: Declaration, index: u64) -> Option<graphql.LocatedNode> {
+    let n = d.located()
+    let count = 0u64
+    for i in 0..n.syntax().children.len() {
+        if n.syntax().children[i].role != .Locations { continue }
+        if count == index { return .Some(n.indexed(i)) }
+        count += 1
+    }
+    .None
+}
+
+pub fn Declaration.is_one_of(d: Declaration) -> bool { d.owner.registry.entries[d.id].one_of }
+pub fn Declaration.is_deprecated(d: Declaration) -> bool {
+    d.owner.registry.entries[d.id].deprecation.is_some()
+}
+
+priv fn argument_string(move d: Declaration, index: u64, name: str) -> Option<view str> {
+    let .Some(app) = d.application_at(index) else { return .None }
+    let .Some(arg) = app.member(.Arguments, name) else { return .None }
+    let .Some(literal) = arg.child(.Value) else { return .None }
+    let node: view graphql.Node = literal.syntax()
+    .Some(node.value)
+}
+
+pub fn Declaration.deprecation_reason(move d: Declaration) -> Option<view str> {
+    let .Some(index) = d.owner.registry.entries[d.id].deprecation else { return .None }
+    if argument_string(d, index, "reason") is .Some(reason) { return .Some(reason) }
+    .Some("No longer supported")
+}
+
+pub fn Declaration.specified_by_url(move d: Declaration) -> Option<view str> {
+    let .Some(index) = d.owner.registry.entries[d.id].specification else { return .None }
+    argument_string(d, index, "url")
+}
+
+@derive(Copy)
+pub struct UncheckedValue { priv schema: view Schema, priv index: u64 }
+
+pub fn SchemaView.unchecked_count(v: SchemaView) -> u64 { v.owner.unchecked.len() }
+
+pub fn SchemaView.unchecked_at(move v: SchemaView, i: u64) -> Option<UncheckedValue> {
+    if i >= v.owner.unchecked.len() { return .None }
+    .Some(UncheckedValue { schema: v.owner, index: i })
+}
+
+pub fn UncheckedValue.scalar(move u: UncheckedValue) -> view str {
+    u.schema.registry.entries[u.schema.unchecked[u.index].scalar].name
+}
+
+pub fn UncheckedValue.coordinate(u: UncheckedValue) -> Option<str> {
+    let coordinate = u.schema.registry.coordinate(u.schema.unchecked[u.index].owner)
+    if coordinate.is_empty() { return .None }
+    .Some(move coordinate)
+}
+
+pub fn UncheckedValue.literal(move u: UncheckedValue) -> graphql.LocatedNode {
+    literal_node(u.schema.data, u.schema.unchecked[u.index])
+}
+
+/// A known interface with no concrete implementations has a present empty list.
+pub fn SchemaView.possible_types(move v: SchemaView, name: str) -> Option<Declarations> {
+    let .Some(d) = v.definition(name) else { return .None }
+    if !d.is_composite() { return .None }
+    .Some(Declarations { owner: v.owner, ids: v.owner.registry.possible[d.id] })
+}
+
+pub fn SchemaView.is_subtype(v: SchemaView, candidate: str, expected: str) -> bool {
+    let reg = v.owner.registry
+    let .Some(a) = reg.types.lookup(candidate) else { return false }
+    let .Some(b) = reg.types.lookup(expected) else { return false }
+    named_subtype(reg, a, b)
+}
+
+/// Compare wrappers and resolve the expected name in the candidate's schema.
+pub fn TypeRef.is_subtype_of(t: TypeRef, expected: TypeRef) -> bool {
+    let reg = t.target.owner.registry
+    let .Some(b) = reg.types.lookup(expected.target.name()) else { return false }
+    compatible(reg, t.node, t.target.id, expected.node, b, false)
+}
+
+pub fn SchemaView.overlaps(v: SchemaView, first: str, second: str) -> bool {
+    let .Some(a) = v.possible_types(first) else { return false }
+    if first == second { return true }
+    let .Some(b) = v.possible_types(second) else { return false }
+    let i = 0u64
+    let j = 0u64
+    while i < a.len() && j < b.len() {
+        let left = a.ids[i]
+        let right = b.ids[j]
+        if left == right { return true }
+        if v.owner.registry.entries[left].name.cmp(v.owner.registry.entries[right].name) == .Less {
+            i += 1
+        } else { j += 1 }
+    }
+    false
+}

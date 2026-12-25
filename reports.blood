@@ -77,15 +77,20 @@ priv fn parser_issue(error: Diagnostic) -> DocumentIssue {
     }
 }
 
+// The producer resolves the endpoints only for retained paths. Fragment
+// walks use vertex IDs and schema checks use ranges of source sites.
+@derive(Copy)
+struct IssuePath { start: u64, end: u64 }
+
 // The maximum is the worst retained issue. A later pass may find an earlier
 // location, so cap by presentation order, not by discovery order.
 priv struct PendingIssue {
     issue: DocumentIssue
     order: u64
-    cycle: Option<Cycle>
+    cycle: Option<IssuePath>
 }
 
-priv struct IssueLog {
+struct IssueLog {
     limit: u64
     count: u64 = 0
     pending: std.BinaryHeap<PendingIssue> = std.BinaryHeap.new<PendingIssue>()
@@ -117,11 +122,11 @@ impl std.Ord for PendingIssue {
     }
 }
 
-priv fn record_issue(mut log: IssueLog, move issue: DocumentIssue) {
+fn record_issue(mut log: IssueLog, move issue: DocumentIssue) {
     queue_issue(mut log, move issue, .None)
 }
 
-priv fn queue_issue(mut log: IssueLog, move issue: DocumentIssue, cycle: Option<Cycle>) {
+fn queue_issue(mut log: IssueLog, move issue: DocumentIssue, cycle: Option<IssuePath>) {
     log.count += 1
     if log.limit == 0 { return }
     let entry = PendingIssue { issue: move issue, order: log.count, cycle }
@@ -136,7 +141,11 @@ priv fn finish_report(move log: IssueLog) -> DocumentReport {
     sorted_report(move log, |_| { [] })
 }
 
-priv fn sorted_report(move log: IssueLog, related: |Cycle| -> Vec<Origin>) -> DocumentReport {
+fn source_report(sources: SourceSet, move log: IssueLog, related: |IssuePath| -> Vec<Origin>) -> DocumentReport {
+    graph_report(.Files(sources), sorted_report(move log, related))
+}
+
+priv fn sorted_report(move log: IssueLog, related: |IssuePath| -> Vec<Origin>) -> DocumentReport {
     let report = DocumentReport { failed: log.count != 0, truncated: log.count > log.limit }
     let IssueLog { pending, .. } = move log
     let sorted = std.BinaryHeap.into_sorted_vec(move pending)

@@ -1,0 +1,51 @@
+namespace graphql.schema
+
+test "compiler merged type categories" {
+    let q = "type Query { id: ID }"
+    for extra in ["type Unused", "interface Unused", "union Unused", "enum Unused", "input Unused"] {
+        rejects("$q $extra", "EMPTY_TYPE")
+    }
+    let legal = "type Query { node: Node } type Node { self: Node children: [Node!]! }"
+    assert checked(legal).is_ok()
+    rejects("$q union U = ID", "INVALID_UNION_MEMBER")
+    rejects("$q interface Node { id: ID } union U = Node", "INVALID_UNION_MEMBER")
+    rejects("$q type User implements Query { id: ID }", "INVALID_INTERFACE")
+    rejects("$q interface User implements Missing { id: ID }", "UNKNOWN_TYPE")
+    rejects("type Query", "EMPTY_TYPE")
+}
+
+test "compiler nested input and output types" {
+    let narrow = "ID!"
+    let broad = "ID"
+    let value = "1"
+    for i in 0..64 {
+        narrow = "[$narrow]!"
+        broad = "[$broad]"
+        value = "[$value]"
+    }
+    let deep = "interface Deep { items: $broad } type Query implements Deep { items: $narrow arg(id: $narrow = $value): ID }"
+    assert checked(deep).is_ok()
+    let sdl = "input Filter { bad: [User!]! } type User { id: ID }
+        type Query { search(where: [User]): [Filter!]! }
+        directive @test(bad: User!) on OBJECT"
+    let .Err(report) = checked(sdl) else { assert false
+        return }
+    let coords = ["Filter.bad","Query.search(where:)","Query.search","@test(bad:)"]
+    let names = ["User","User","Filter","User"]
+    assert report.issues().len() == 4
+    for i in 0..4 {
+        assert report.issues()[i].code == "INVALID_TYPE_POSITION"
+        assert report.issues()[i].coordinate == .Some(coords[i].clone())
+        assert report.excerpt(i) == .Some(names[i].clone())
+        assert report.related_excerpt(i, 0) == report.excerpt(i)
+    }
+}
+
+test "compiler independent unresolved references" {
+    let .Err(report) = checked("type Query { a: [Missing!]! b: Other }") else { assert false
+        return }
+    assert report.issues().len() == 2 && !report.truncated()
+    assert report.issues()[0].code == "UNKNOWN_TYPE" && report.issues()[0].coordinate == .Some("Query.a")
+    assert report.issues()[1].code == "UNKNOWN_TYPE" && report.issues()[1].coordinate == .Some("Query.b")
+    assert report.excerpt(0) == .Some("Missing") && report.excerpt(1) == .Some("Other")
+}

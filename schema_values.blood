@@ -1,0 +1,176 @@
+namespace graphql.schema
+
+priv struct ValueContext {
+    owner: u64
+    site: Site
+    application: bool = false
+    path: Vec<u64>
+}
+
+// Only custom literals retain their path. The path always starts in a
+// specific contribution, including applications supplied by extensions.
+priv struct LiteralSite {
+    owner: u64
+    scalar: u64
+    site: Site
+    path: Vec<u64>
+}
+
+priv fn literal_node(data: Syntax, item: LiteralSite) -> graphql.LocatedNode {
+    let node = data.locate(item.site)
+    for i in item.path { node = node.indexed(i) }
+    node
+}
+
+priv fn child_index(node: graphql.LocatedNode, role: graphql.Role) -> Option<u64> {
+    for i in 0..node.syntax().children.len() {
+        if node.syntax().children[i].role == role { return .Some(i) }
+    }
+    .None
+}
+
+priv fn invalid_value(reg: Registry, mut c: Checks, ctx: ValueContext,
+                      value: graphql.LocatedNode, message: str) {
+    let code = if ctx.application { "INVALID_DIRECTIVE_ARGUMENT" } else { "INVALID_DEFAULT" }
+    c.issue(code, message, value, reg.coordinate(ctx.owner), .None)
+}
+
+priv fn scalar_constant(key: str, node: graphql.Node) -> bool {
+    if key == "Int" {
+        if node.kind != .IntValue { return false }
+        let n = try { std.num.parse_i64(node.value)? } catch {
+            std.Malformed { .. } | std.Overflow { .. } => return false
+        }
+        return n >= -2147483648 && n <= 2147483647
+    }
+    if key == "Float" {
+        if node.kind != .FloatValue && node.kind != .IntValue { return false }
+        let n = try { std.num.parse_f64(node.value)? } catch {
+            std.Malformed { .. } => return false
+        }
+        return std.f64.is_finite(n)
+    }
+    if key == "String" { return node.kind == .StringValue }
+    if key == "Boolean" { return node.kind == .BooleanValue }
+    if key == "ID" { return node.kind == .StringValue || node.kind == .IntValue }
+    false
+}
+
+priv fn declared_value(data: Syntax, reg: Registry, mut c: Checks, mut ctx: ValueContext,
+                       id: u64, value: graphql.LocatedNode) fails { Limit } {
+    let e = reg.entries[id]
+    let .Some(target) = e.target else { return }
+    let .Some(t) = data.locate(e.site).child(.Type) else { return }
+    check_value(data, reg, mut c, mut ctx, target, t, value)?
+}
+
+// Unwrap singleton coercion in place. Recursive calls consume actual syntax
+// children only, so the parser's value-depth bound also bounds the call stack.
+priv fn check_value(data: Syntax, reg: Registry, mut c: Checks, mut ctx: ValueContext,
+                    target: u64, declared: graphql.LocatedNode, value: graphql.LocatedNode) fails { Limit } {
+    let t = declared
+    let node: view graphql.Node = value.syntax()
+    if node.kind == .NullValue {
+        if t.syntax().kind == .NonNullType { invalid_value(reg, mut c, ctx, value, "Expected a non-null value") }
+        return
+    }
+    while t.child(.Type) is .Some(inner) {
+        if t.syntax().kind == .ListType && node.kind == .ListValue {
+            for i in 0..node.children.len() {
+                ctx.path.push(i)
+                check_value(data, reg, mut c, mut ctx, target, inner, value.indexed(i))?
+                let _ = ctx.path.try_pop()
+            }
+            return
+        }
+        t = inner
+    }
+    let typ = reg.entries[target]
+    if typ.kind == .EnumTypeDefinition {
+        if node.kind != .EnumValue || !typ.members.names.contains(node.value) {
+            invalid_value(reg, mut c, ctx, value, "Expected a member of ${typ.name}")
+        }
+    } else if typ.kind == .InputObjectTypeDefinition {
+        if node.kind != .ObjectValue { invalid_value(reg, mut c, ctx, value, "Expected an input object") }
+        else { object_value(data, reg, mut c, mut ctx, target, value)? }
+    } else if !builtin_scalar(typ.name) {
+        c.custom.push(LiteralSite { owner: ctx.owner, scalar: target, site: ctx.site, path: ctx.path.clone() })
+    } else if !scalar_constant(typ.name, node) {
+        invalid_value(reg, mut c, ctx, value, "Invalid ${typ.name} constant")
+    }
+}
+
+priv fn object_value(data: Syntax, reg: Registry, mut c: Checks, mut ctx: ValueContext,
+                     target: u64, value: graphql.LocatedNode) fails { Limit } {
+    let fields = reg.entries[target].members
+    let one_of = reg.entries[target].one_of
+    if one_of && value.syntax().children.len() != 1 {
+        invalid_value(reg, mut c, ctx, value, "OneOf requires exactly one field")
+        return
+    }
+    let seen = Map.new<str, u64>()
+    for i in 0..value.syntax().children.len() {
+        let pair = value.indexed(i)
+        let name = name_at(pair)
+        let key: view str = name.syntax().value
+        if seen.lookup(key) is .Some(previous) {
+            let code = if ctx.application { "INVALID_DIRECTIVE_ARGUMENT" } else { "INVALID_DEFAULT" }
+            c.issue(code, "Repeated input field $key", name, reg.coordinate(ctx.owner),
+                    .Some(name_at(value.indexed(previous))))
+            continue
+        }
+        seen.insert(key.to_owned(), i)
+        let .Some(id) = fields.names.lookup(key) else {
+            invalid_value(reg, mut c, ctx, name, "Unknown input field $key")
+            continue
+        }
+        if child_index(pair, .Value) is .Some(j) {
+            if one_of && pair.indexed(j).syntax().kind == .NullValue {
+                invalid_value(reg, mut c, ctx, pair.indexed(j), "OneOf requires a non-null choice")
+                continue
+            }
+            ctx.path.push(i)
+            ctx.path.push(j)
+            declared_value(data, reg, mut c, mut ctx, id, pair.indexed(j))?
+            let _ = ctx.path.try_pop()
+            let _ = ctx.path.try_pop()
+        }
+    }
+    for id in fields.order {
+        c.charge(value)?
+        let field = reg.entries[id]
+        if seen.contains(field.name) || field.target.is_none() { continue }
+        let loc = data.locate(field.site)
+        if graphql.ast.required(loc.syntax()) == .Some(true) {
+            invalid_value(reg, mut c, ctx, value, "Missing input field ${field.name}")
+        } else if !ctx.application && reg.entries[reg.entries[ctx.owner].parent].kind == .InputObjectTypeDefinition
+            && graphql.ast.default_value(loc.syntax()).is_some() {
+            // Only omitted fields activate defaults. Record the dependency
+            // at this actual object literal instead of expanding it here.
+            c.charge(value)?
+            if c.defaults.is_empty() { c.defaults = edges(reg.entries.len()) }
+            c.defaults[ctx.owner].push(Edge { target: id, at: mark(ctx.site, value) })
+        }
+    }
+}
+
+priv fn check_defaults(data: Syntax, reg: Registry, mut c: Checks) fails { Limit } {
+    for id in 0..reg.entries.len() {
+        let e = reg.entries[id]
+        if e.kind != .InputValueDefinition || e.site.file.is_none() { continue }
+        let loc = data.locate(e.site)
+        if reg.entries[e.parent].one_of && (graphql.ast.nullable(loc.syntax()) == .Some(false)
+            || graphql.ast.default_value(loc.syntax()).is_some()) {
+            c.issue("INVALID_ONE_OF", "OneOf fields must be nullable and have no default",
+                    name_at(loc), reg.coordinate(id), .None)
+        }
+        if child_index(loc, .DefaultValue) is .Some(i) {
+            let ctx = ValueContext { owner: id, site: e.site, path: [i] }
+            declared_value(data, reg, mut c, mut ctx, id, loc.indexed(i))?
+        }
+    }
+    if !c.defaults.is_empty() {
+        let graph = std.mem.replace(mut c.defaults, [])
+        let _ = check_cycles(data, reg, mut c, .Default, graph)
+    }
+}

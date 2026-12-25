@@ -1,0 +1,176 @@
+namespace graphql.schema
+
+test "compiler extension permutations" {
+    let a = "extend type User { nickname: String } extend type User { posts: [Post!]! }"
+    let b = "extend type User { handle: String } type Post { id: ID }"
+    let z = "type Query { user: User } type User { name: String! }"
+    for first in 0..3 {
+        for reverse in [false, true] {
+            let files: Vec<graphql.SourceInput> = [file("a", a), file("b", b), file("z", z)]
+            files.swap(0, first)
+            if reverse { files.swap(1, 2) }
+            let .Ok(s) = compile_files(files, CompileOptions {}) else { assert false
+                return }
+            let .Some(id) = s.registry.types.lookup("User") else { assert false
+                return }
+            let names = ["name", "nickname", "posts", "handle"]
+            let sources = ["z", "a", "a", "b"]
+            let user = s.registry.entries[id]
+            assert user.extensions.len() == 3 && user.members.order.len() == 4
+            for i in 0..4 {
+                let member = s.registry.entries[user.members.order[i]]
+                assert member.name == names[i]
+                assert s.data.locate(member.site).origin() is .Source { name, .. } && name == sources[i]
+            }
+        }
+    }
+}
+
+test "compiler all eight extension kinds" {
+    let base = "schema { query: Query } type Query type Write { save: ID }
+        directive @tag on DIRECTIVE_DEFINITION | SCALAR directive @old on OBJECT
+        scalar Date interface Node { id: ID } type User implements Node { id: ID }
+        union Search = User enum Color { RED } input Filter { name: String }"
+    let extra = "extend schema { mutation: Write } extend type Query { user: User }
+        extend scalar Date @tag extend directive @old @tag extend interface Node { label: String }
+        extend type User { label: String } extend union Search = Write
+        extend enum Color { GREEN } extend input Filter { limit: Int }"
+    let .Ok(s) = compile_files([file("z", base), file("a", extra)], CompileOptions {}) else { assert false
+        return }
+    let reg = s.registry
+    assert reg.entries[0].members.names.contains("mutation")
+    let .Some(old) = reg.directives.lookup("old") else { assert false
+        return }
+    assert reg.entries[old].applications.len() == 1
+    let names = ["Query","Date","Node","User","Search","Color","Filter"]
+    let members = ["user","","label","label","Write","GREEN","limit"]
+    for i in 0..names.len() {
+        let .Some(id) = reg.types.lookup(names[i]) else { assert false
+            return }
+        let e = reg.entries[id]
+        assert e.extensions.len() == 1
+        assert s.data.locate(e.extensions[0]).origin() is .Source { name, .. } && name == "a"
+        if i == 1 { assert e.applications.len() == 1 }
+        else { assert e.members.names.contains(members[i]) }
+    }
+}
+
+test "compiler invalid extension targets" {
+    let bad = "type Query { id: ID } extend type Missing { x: Int } extend enum Query { A }"
+    let .Err(report) = checked(bad) else { assert false
+        return }
+    assert report.issues().len() == 2
+    assert report.issues()[0].code == "INVALID_EXTENSION_TARGET" && report.issues()[0].related.is_empty()
+    assert report.excerpt(0) == .Some("Missing")
+    assert report.issues()[1].code == "INVALID_EXTENSION_TARGET" && report.excerpt(1) == .Some("Query")
+    assert report.related_excerpt(1, 0) == .Some("Query")
+    assert checked("type Query extend type Query { id: ID }").is_ok()
+}
+
+test "compiler merged member conflicts" {
+    let bad = "schema { query: Query } extend schema { query: Query }
+        type Query implements N & N { f(x: Int x: Int): Int id: ID }
+        interface N { id: ID } directive @d(y: String y: Int) on OBJECT
+        union Search = Query extend union Search = Query
+        input Filter { n: Int } extend input Filter { n: Int }
+        enum Color { RED } extend enum Color { RED }"
+    let .Err(report) = checked(bad) else { assert false
+        return }
+    assert report.issues().len() == 7
+    assert report.issues()[0].code == "DUPLICATE_ROOT"
+    let coords = ["Query","Query.f(x:)","@d(y:)","Search","Filter.n","Color.RED"]
+    for i in 0..coords.len() {
+        let issue = report.issues()[i + 1]
+        assert issue.code == "DUPLICATE_MEMBER" && issue.coordinate == .Some(coords[i].clone())
+        assert report.excerpt(i + 1) == report.related_excerpt(i + 1, 0)
+    }
+}
+
+test "compiler duplicate extension byte positions" {
+    for reversed in [false, true] {
+        let files: Vec<graphql.SourceInput> = [
+            file("root.graphqls", "type Query { u: User } type User { name: String }"),
+            file("posts.graphqls", "extend type User {\r\n  \"😀\" name: String }")
+        ]
+        if reversed { files.swap(0, 1) }
+        let .Err(report) = compile_files(files, CompileOptions {}) else { assert false
+            return }
+        assert !report.truncated() && report.issues().len() == 1
+        let issue = report.issues()[0]
+        assert issue.code == "DUPLICATE_MEMBER" && issue.coordinate == .Some("User.name")
+        assert issue.primary is .Source { name, span } && name == "posts.graphqls" && span.start == 29 && span.end == 33
+        assert report.position(0) is .Some(p) && p.line == 2 && p.column == 7
+        assert issue.related[0] is .Source { name, .. } && name == "root.graphqls"
+        assert report.excerpt(0) == .Some("name") && report.related_excerpt(0, 0) == .Some("name")
+        assert report.related_position(0, 0) is .Some(p) && p.line == 1 && p.column == 36
+    }
+}
+
+test "compiler root selection" {
+    let types = "type Query { id: ID } type Mutation { put: ID } type Subscription { event: ID }"
+    let .Ok(implicit) = checked(types) else { assert false
+        return }
+    assert implicit.view().root("query") is .Some(q) && q.name() == "Query"
+    assert implicit.view().root("mutation") is .Some(m) && m.name() == "Mutation"
+    assert implicit.view().root("subscription") is .Some(s) && s.name() == "Subscription"
+    let .Ok(explicit) = checked("schema { query: Read } type Read { id: ID } $types") else { assert false
+        return }
+    assert explicit.view().root("query") is .Some(r) && r.name() == "Read"
+    assert explicit.view().root("mutation").is_none() && explicit.view().root("subscription").is_none()
+    let extend = "type Query { id: ID } type Write { save: ID } extend schema { mutation: Write }"
+    let .Ok(s) = checked(extend) else { assert false
+        return }
+    assert s.view().root("query") is .Some(q) && q.name() == "Query"
+    assert s.view().root("mutation") is .Some(m) && m.name() == "Write"
+    assert s.view().root("subscription").is_none()
+    let mappings = s.view().schema().members()
+    assert mappings.len() == 1
+    let .Some(mapping) = mappings.at(0) else { assert false
+        return }
+    assert mapping.name() == "mutation" && mapping.located().original() == .Some("mutation: Write")
+    assert mapping.type_ref() is .Some(t) && t.definition().name() == "Write"
+}
+
+test "compiler invalid roots" {
+    let q = "type Query { id: ID }"
+    rejects("type Read { id: ID }", "MISSING_QUERY_ROOT")
+    rejects("$q schema { mutation: Query }", "MISSING_QUERY_ROOT")
+    rejects("$q schema { query: Query mutation: Query }", "INVALID_ROOT")
+    let .Err(r) = checked("$q schema { mutation: Query query: Query }") else { assert false
+        return }
+    assert r.issues().len() == 1 && r.issues()[0].code == "INVALID_ROOT"
+    assert r.position(0) is .Some(p) && r.related_position(0,0) is .Some(prior) && p.offset > prior.offset
+    rejects("$q extend schema { query: Query }", "DUPLICATE_ROOT")
+    rejects("$q schema { query: Query } extend schema { query: Query }", "DUPLICATE_ROOT")
+    rejects("enum Query { X }", "INVALID_ROOT")
+    rejects("schema { query: Search } union Search = Query $q", "INVALID_ROOT")
+    let .Err(report) = checked("$q schema { query: Missing }") else { assert false
+        return }
+    assert report.issues().len() == 1 && report.issues()[0].code == "UNKNOWN_TYPE"
+    assert report.excerpt(0) == .Some("Missing")
+}
+
+test "compiler ordered issue prefixes" {
+    for reversed in [false, true] {
+        let files: Vec<graphql.SourceInput> = [
+            file("a", "extend type Query { id: ID }"),
+            file("z", "type Query { id: ID } directive @d on OBJECT directive @d on OBJECT")
+        ]
+        if reversed { files.swap(0, 1) }
+        for limit in 0..3 {
+            let .Err(report) = compile_files(files, CompileOptions { max_issues: limit }) else { assert false
+                return }
+            assert report.failed() && report.truncated() == (limit < 2)
+            assert report.issues().len() == limit
+            if limit > 0 {
+                assert report.issues()[0].code == "DUPLICATE_MEMBER" && report.issues()[0].coordinate == .Some("Query.id")
+                assert report.issues()[0].primary is .Source { name, .. } && name == "a"
+                assert report.related_excerpt(0, 0) == .Some("id")
+            }
+            if limit > 1 {
+                assert report.issues()[1].code == "DUPLICATE_DIRECTIVE"
+                assert report.excerpt(1) == .Some("d")
+            }
+        }
+    }
+}

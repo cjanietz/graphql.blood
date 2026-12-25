@@ -1,0 +1,124 @@
+namespace graphql.schema
+
+test "compiler merged directive applications" {
+    let source = "directive @tag(n: Int!) repeatable on OBJECT | SCHEMA | DIRECTIVE_DEFINITION
+        schema @tag(n: 0) { query: Query } type Query @tag(n: 1) { id: ID } directive @old on OBJECT"
+    let extra = "extend type Query @tag(n: 2) @tag(n: 3) extend directive @old @tag(n: 4)"
+    let .Ok(s) = compile_files([file("a", extra),file("z", source)], CompileOptions {}) else {
+        assert false
+        return
+    }
+    let v = s.view()
+    let .Some(tag) = v.directive("tag") else { assert false
+        return }
+    assert tag.repeatable() && tag.allows("OBJECT")
+    assert tag.location_at(1) is .Some(loc) && loc.syntax().value == "SCHEMA"
+    assert tag.location_at(3).is_none()
+    assert v.schema().application_at(0) is .Some(a) && a.original() == .Some("@tag(n: 0)")
+    let .Some(old) = v.directive("old") else { assert false
+        return }
+    assert old.application_at(0) is .Some(a) && a.original() == .Some("@tag(n: 4)")
+    let .Some(q) = v.root("query") else { assert false
+        return }
+    assert q.application_count() == 3 && q.application_at(3).is_none()
+    for i in 0..3 {
+        let .Some(app) = q.application_at(i) else { assert false
+            return }
+        assert app.original() == .Some("@tag(n: ${i+1})")
+        let name = if i == 0 { "z" } else { "a" }
+        assert app.origin() is .Source { name: actual, .. } && name == actual
+    }
+    let .Err(conflict) = checked("directive @d on OBJECT type Query @d { a: Int } extend type Query @d") else {
+        assert false
+        return
+    }
+    assert conflict.issues()[0].code == "INVALID_DIRECTIVE" && conflict.issues()[0].coordinate == .Some("Query")
+    assert conflict.related_excerpt(0,0) == .Some("d")
+}
+
+test "compiler directive use failures" {
+    let d = "directive @size(n: Int!) on FIELD_DEFINITION"
+    rejects("$d type Query @size(n: 1) { f: ID }", "INVALID_DIRECTIVE")
+    for args in ["", "(n: 1 n: 2)", "(n: 1 x: 2)"] {
+        rejects("$d type Query { f: ID @size$args }", "INVALID_DIRECTIVE_ARGUMENT")
+    }
+    let .Err(report) = checked("type Query { f: ID @missing(x: 1 x: 2) }") else { assert false
+        return }
+    assert report.issues().len() == 1 && report.issues()[0].code == "UNKNOWN_DIRECTIVE"
+    assert report.issues()[0].coordinate == .Some("Query.f")
+    let a = "directive @a on ARGUMENT_DEFINITION"
+    let b = "directive @b on INPUT_FIELD_DEFINITION"
+    assert checked("$a $b input I { n: Int @b } type Query { q(i: I @a): ID }").is_ok()
+    rejects("$a input I { n: Int @a } type Query { q(i: I): ID }", "INVALID_DIRECTIVE")
+    rejects("$b type Query { q(i: Int @b): ID }", "INVALID_DIRECTIVE")
+}
+
+test "compiler directive cycle witnesses" {
+    let q = "type Query { id: ID }"
+    let direct = "directive @tag on DIRECTIVE_DEFINITION extend directive @tag @tag"
+    let .Err(loop_report) = checked("$q $direct") else { assert false
+        return }
+    assert loop_report.issues()[0].code == "DIRECTIVE_CYCLE"
+    assert loop_report.excerpt(0) == .Some("tag") && loop_report.related_excerpt(0,0) == .Some("tag")
+    rejects("$q directive @a(x: ID @a) on ARGUMENT_DEFINITION", "DIRECTIVE_CYCLE")
+    rejects("$q directive @a @b on DIRECTIVE_DEFINITION directive @b @a on DIRECTIVE_DEFINITION", "DIRECTIVE_CYCLE")
+    let d = "directive @mark(arg: Data) on INPUT_FIELD_DEFINITION"
+    let inputs = "input Data { nested: Nested } input Nested { data: Data id: ID @mark }"
+    for reverse in [false, true] {
+        let files: Vec<graphql.SourceInput> = [file("a", "$q $d"), file("b", inputs)]
+        if reverse { files.swap(0,1) }
+        let .Err(report) = compile_files(files, CompileOptions { max_issues: 5 }) else { assert false
+            return }
+        assert report.issues().len() == 1 && report.issues()[0].code == "DIRECTIVE_CYCLE"
+        assert report.issues()[0].coordinate == .Some("@mark")
+        assert report.excerpt(0) == .Some("mark")
+        assert report.related_excerpt(0,0) == .Some("Data")
+        assert report.related_excerpt(0,1) == .Some("Nested")
+    }
+    assert checked("$q $d input Data { self: Data id: ID }").is_ok()
+}
+
+test "compiler directive cycles through referenced types" {
+    let q = "type Query { id: ID }"
+    rejects("$q directive @a(x: Date) on SCALAR scalar Date @a", "DIRECTIVE_CYCLE")
+    rejects("$q directive @a(x: Int) on SCALAR extend scalar Int @a", "DIRECTIVE_CYCLE")
+    assert checked("$q directive @a(x: Int) on SCALAR extend scalar ID @a").is_ok()
+    rejects("$q directive @a(x: E) on ENUM_VALUE enum E { C @a }", "DIRECTIVE_CYCLE")
+    rejects("$q directive @a(x: D) on INPUT_OBJECT input D { id: ID } extend input D @a", "DIRECTIVE_CYCLE")
+    let two = "directive @a @a on DIRECTIVE_DEFINITION directive @b @b on DIRECTIVE_DEFINITION"
+    let .Err(report) = compile_files([file("a","$q $two")], CompileOptions {}) else { assert false
+        return }
+    assert report.truncated() && report.issues().len() == 1
+    assert report.issues()[0].coordinate == .Some("@a")
+}
+
+test "compiler metadata and deprecations" {
+    let source = "input Key @oneOf { id: ID } scalar Date extend scalar Date @specifiedBy(url: \"https://example.org/date\")
+        directive @old @deprecated(reason: \"use new\") on OBJECT enum Color { RED @deprecated(reason: \"\") }
+        type Query { old: String @deprecated current: Date }"
+    let .Ok(s) = checked(source) else { assert false
+        return }
+    let v = s.view()
+    assert v.definition("Key") is .Some(k) && k.is_one_of()
+    assert v.definition("Date") is .Some(d) && d.specified_by_url() is .Some(url) && url == "https://example.org/date"
+    assert v.directive("old") is .Some(old) && old.is_deprecated() && old.deprecation_reason() is .Some(r) && r == "use new"
+    assert v.enum_value("Color","RED") is .Some(red) && red.deprecation_reason() is .Some(r) && r.is_empty()
+    let .Some(f) = v.field("Query","old") else { assert false
+        return }
+    assert f.is_deprecated() && f.deprecation_reason() is .Some(r) && r == "No longer supported"
+    assert f.application_at(0) is .Some(n) && n.original() == .Some("@deprecated") && n.syntax().children.len() == 1
+    assert v.field("Query","current") is .Some(now) && !now.is_deprecated() && now.deprecation_reason().is_none()
+    assert v.definition("ID") is .Some(id) && id.specified_by_url().is_none()
+}
+
+test "compiler required input deprecation" {
+    for sdl in ["type Query { id(n: Int! @deprecated): ID }",
+                "type Query { id: ID } input I { n: Int! @deprecated }",
+                "type Query { id: ID } directive @d(n: Int! @deprecated) on OBJECT"] {
+        rejects(sdl, "INVALID_DIRECTIVE")
+        assert checked(sdl.replace("Int!", "Int! = 1")).is_ok()
+    }
+    rejects("type Query { id: ID @deprecated(reason: null) }", "INVALID_DIRECTIVE_ARGUMENT")
+    rejects("type Query { id: ID } extend scalar String @specifiedBy(url: \"bad\")", "BUILTIN_CONFLICT")
+    assert checked("type Query { id: ID } directive @old @deprecated on OBJECT").is_ok()
+}

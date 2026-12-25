@@ -266,3 +266,208 @@ format version and runtime bindings separate. The printer adds no BOM,
 trailing newline, comments or selections. Changing a token, alias or
 selection order can change the identifier. The [consumer example](../examples/printing.blood.example)
 prints the same text from a two-file index and a span-free document.
+
+## Schema compilation
+
+Load each named SDL file once with `graphql.load_sources`. Then call
+`graphql.schema.compile(move sources, options)`. It returns
+`Result<graphql.schema.Schema, graphql.DocumentReport>`. A failure
+returns [diagnostics](diagnostics.md#schema-compilation) and no schema.
+The loader and ordinary parsing continue to accept mixed documents.
+Compilation requires SDL alone. It uses no host capabilities.
+
+`graphql.schema.CompileOptions` applies to one compilation. The first
+two allowances default to the maximum unsigned 64-bit count.
+
+| Option | Inclusive allowance |
+| --- | --- |
+| `max_definitions` | Top-level source definitions, including extensions |
+| `max_work` | Source syntax nodes plus semantic comparisons and derived dependencies |
+| `max_issues` | Retained errors, default 1. Zero preserves failure and truncation. |
+
+Every source node under the document costs one unit in preorder.
+`type Query { id: ID }` fits one definition and six work units. Five
+units fail at `ID`. The compiler supplies its own fixed catalog.
+For untrusted input bound the number and total bytes of files before
+loading, set the loader's per-file [parser limits](#options) and supply
+finite compilation limits. Loading and compilation have separate issue
+allowances.
+
+### Compilation work
+
+The compiler visits files by exact name and nodes in source order. The
+definition allowance is checked before the first work unit on that
+definition. After the syntax pass, the following checks each cost one
+additional unit, in declaration and composition order.
+
+1. For a directive application, examine each declared argument for
+   omission, including arguments supplied explicitly. The site is the
+   application. This also applies to the signatures of standard directives.
+2. At an input object literal, examine each declared field for omission.
+   When an input field default activates another default through an
+   omission, record one extra dependency at that literal. Validate each
+   declared default once. These checks also apply inside nested constants.
+3. For each implementation, test each inherited ancestor at the written
+   interface name. Compare each contract field and each of its arguments
+   at their declared names. Check each extra argument at its own name.
+
+Applied argument values are checked during the application pass, before
+declared defaults. Interface checks come last. Explicit references,
+including union members and implemented interfaces, already pay their
+syntax cost. Reusing these edges and building an object's singleton set
+cost no additional units.
+
+| Complete SDL | Syntax | Extra work | Total | First excess with one less |
+| --- | ---: | ---: | ---: | --- |
+| `type Query { id: ID @deprecated }` | 8 | 1 argument | 9 | `@deprecated` |
+| `directive @d(x: Int y: Int) on OBJECT type Query @d(x: 1) { id: ID }` | 22 | 2 arguments | 24 | `@d(x: 1)` |
+| `type Query { id: ID } input X { a: Int b: Int = 0 } input Y { x: X = {} }` | 24 | 2 fields and 1 dependency | 27 | `{}` |
+| `interface N { f(x: Int): ID } interface R implements N { f(x: Int): ID } type Query implements R & N { f(x: Int y: Int! = 0): ID }` | 42 | 1 ancestor, 3 fields and 5 arguments | 51 | `y` |
+
+The first excess stops compilation with `SCHEMA_LIMIT`. The ordinary
+issue ordering and retention limit still apply. A new call gets fresh
+allowances. Sorting, token length and any custom checker work also
+affect run time. See the [budget and graph tests](../tests/compiler_stress_tests.blood)
+for the same boundaries with reordered files.
+
+### Combining schema files
+
+A type and a directive can share a name. The schema declaration has its
+own slot. All names are case-sensitive. Compilation finds the bases first,
+so an extension can be in an earlier file. Schema, scalar, object,
+interface, union, enum, input object and directive extensions contribute
+in exact logical filename and byte order after their base. Each member
+keeps its original file. A declaration completed by an extension is
+checked after merging.
+
+Without a `schema` declaration the compiler selects existing `Query`,
+`Mutation` and `Subscription` types as conventional roots. An explicit
+`schema { query: Read }` selects only `Read`, even if `Mutation` exists.
+An `extend schema` can add a missing mapping. Each operation has at most
+one mapping, the query root is mandatory and assigned roots must be
+distinct objects.
+
+### Borrowed schema lookups
+
+A successful `Schema` owns the parsed source trees. Keep it alive while
+using `schema.view()` and all borrowed results. The view and declarations
+are copyable read-only handles into that owner. Persist exact names or
+coordinates across compilations. Repeated lookups reuse the same indexes.
+
+| `SchemaView` call | Result |
+| --- | --- |
+| `schema()` | The schema declaration, synthetic if implicit |
+| `root("query")` | Optional root object for `query`, `mutation` or `subscription` |
+| `definition("User")`, `directive("tag")` | Optional type or directive by name, without `@` |
+| `field("User", "posts")`, `argument("User", "posts", "first")` | Optional output field or its argument |
+| `input_field("Filter", "limit")`, `enum_value("Color", "RED")` | Optional input field or enum value |
+| `directive_argument("tag", "value")` | Optional directive argument |
+| `types()` | Application types in case-sensitive name order, including unused types and custom scalars |
+
+Missing names and inapplicable member kinds return `None`. A `Declaration`
+exposes `name()`, `kind()`, `coordinate()`, `description()`, `origin()` and
+`located()`. A missing description differs from an empty string. Use
+`extension_count()` and `extension_at(i)` for extension syntax. A merged
+declaration’s `members()` lists its fields, arguments, enum values, union
+references or written root mappings. `interfaces()` lists implemented
+interface references separately. These lists and `types()` offer `len()`
+and zero-based `at(i)`. Out-of-range positions return `None`.
+
+`type_ref()` on a typed member returns a `TypeRef`. Inspect `syntax()`,
+`text()`, `nullable()` and `element_type()` for ordered wrappers. Follow
+`definition()` to the named type and use `is_input()`, `is_output()`,
+`is_leaf()` and `is_composite()` there. `default_value()` on a declaration
+returns optional located syntax, including explicit null and false.
+`required()` applies to input positions and is true for non-null inputs
+without a default. See the [two-file example](../examples/compiled_schema.blood.example)
+for `User.posts` returning `[Post!]!` and its required `first: Int!`.
+
+### Directive and introspection metadata
+
+Use `view.directives()` for all directive definitions. A declaration has
+`repeatable()`, `allows("OBJECT")` and zero-based `location_at(i)` for its
+declared locations. Iterate `application_count()` and `application_at(i)`
+for the original annotations, including those on extensions.
+Each application is a `LocatedNode`. Use `member(.Arguments, "reason")`
+to distinguish a supplied argument from an effective default.
+
+- `is_deprecated()` and `deprecation_reason()` distinguish a current
+  declaration from an empty reason and the default `No longer supported`.
+  For `directive @old @deprecated on OBJECT`, `view.directive("old")`
+  returns a deprecated declaration with that default reason.
+- `specified_by_url()` exposes the URL on a custom scalar. `is_one_of()`
+  identifies a OneOf input. Both reflect the checked declaration.
+- `definition` resolves the five standard scalars and all eight
+  [September 2026 introspection types](https://spec.graphql.org/September2026/#sec-Schema-Introspection.Schema-Introspection-Schema).
+  The five built-in directives are available without declarations. A
+  matching explicit definition retains its source. Synthetic metadata has
+  no file, excerpt or position. Inspect a synthetic default's `syntax()`.
+
+`field("N", "__typename")` on an interface and `field("U", "__typename")`
+on a union both resolve to `String!`. An object also supports this lookup.
+With `schema { query: Read }`, only `Read` supplies `__schema: __Schema!`
+and `__type(name: String!): __Type`. Implicit fields stay out of `members()`.
+Schema lookups describe types. Operation-context restrictions, introspection
+execution and server policy belong to the consumer.
+
+### Constants and custom scalars
+
+Compilation checks defaults on field and directive arguments, input
+fields and values supplied to SDL directives. It validates each list
+item and accepts a single compatible item in a list position. The
+original literal survives. `Int` has a signed 32-bit range, `Float` must
+be finite and `ID` accepts strings or integer literals independently of the
+`Int` range. Enum literals must be unquoted members of their type.
+
+A declared custom scalar needs no code until an input uses a non-null
+literal of that type. `CompileOptions.scalar_policy` defaults to `.Strict`.
+
+- `compile(move sources, options)` rejects a custom literal in strict mode.
+- `compile_with(move sources, options, checker)` takes a synchronous
+  `|str, graphql.Node| -> bool` checker. It borrows the scalar name and
+  original literal. Returning false rejects that value. The schema retains
+  no checker. See the [Date example](../examples/compiled_schema.blood.example).
+- `.Opaque` skips the checker and records every unverified literal.
+  Read `view.unchecked_count()` and `view.unchecked_at(i)`. Each result
+  exposes `scalar()`, `coordinate()` and `literal()`, including the original
+  nested syntax and file. GraphQL null, list and object checks still apply.
+
+Input objects admit recursive values when each required path has a
+finite choice. A nullable field or an empty list can terminate ordinary
+recursion. OneOf inputs require exactly one non-null selection. Fields
+must be nullable without defaults, including fields added by extensions.
+An extension cannot add `@oneOf`. The sole choice in `input A @oneOf { next: A }`
+can never terminate. Adding `id: ID` supplies a finite alternative.
+
+Default expansion is independent. In `input A { next: A = {} }` the
+omitted field reuses its own default. Supplying `{ next: null }` instead
+ends expansion. A default of `[{}]` on `children: [A!]` also recurs,
+while `[]` terminates.
+
+### Type relationships
+
+Suppose `Resource` implements `Node`, `Post` implements both, `User`
+implements `Node` and `union Search = User | Post`. The order of files
+and union members has no effect on these results.
+
+| Call | Result |
+| --- | --- |
+| `view.possible_types("Search")`, `view.possible_types("Node")` | `Post`, `User`, each once in name order |
+| `view.possible_types("Post")`, `view.possible_types("Resource")` | `Post` alone |
+| `view.is_subtype("Resource", "Node")`, `view.is_subtype("Post", "Search")` | True |
+| `view.overlaps("Resource", "Search")` | True since both allow `Post` |
+| `view.is_subtype("Resource", "Search")` | False since only objects are union members |
+| `view.overlaps("User", "Resource")` | False since the possible objects are disjoint |
+
+`possible_types` returns optional borrowed `Declarations`. A known
+interface with no objects has a present empty list and overlaps itself.
+Scalars and unknown names have no list and never overlap. A missing
+name makes `is_subtype` false even if both strings are identical.
+
+Pass the candidate first and the expected type second. For named types
+`is_subtype` accepts equality, explicit interface implementation and
+object membership in a union. Use `candidate.is_subtype_of(expected)`
+on two `TypeRef` values to include wrappers. `[Post!]!` satisfies `[Node]`
+and the reverse fails. Across owners the expected name is resolved in
+the candidate's schema. A missing name there returns false. See the
+[interface tests](../tests/compiler_interface_tests.blood).

@@ -3,9 +3,6 @@ namespace graphql
 @derive(Copy)
 priv struct Frame { id: u64, next: u64 = 0 }
 
-@derive(Copy)
-priv struct Cycle { closing: u64, ancestor: u64 }
-
 @derive(Copy, Eq)
 priv enum Visit { Unseen, Active, Done }
 
@@ -18,10 +15,10 @@ priv fn spread_origin(index: ExecutableView, frame: Frame) -> Origin {
 
 // Each fragment keeps its one incoming DFS edge. Walk backwards only for
 // retained back edges, stopping at the ancestor that starts this cycle.
-priv fn cycle_origins(index: ExecutableView, incoming: Vec<Option<Frame>>, path: Cycle) -> Vec<Origin> {
+priv fn cycle_origins(index: ExecutableView, incoming: Vec<Option<Frame>>, path: IssuePath) -> Vec<Origin> {
     let related: Vec<Origin> = []
-    let id = path.closing
-    while id != path.ancestor {
+    let id = path.end
+    while id != path.start {
         let .Some(parent) = incoming[id] else { break }
         related.push(spread_origin(index, parent))
         id = parent.id
@@ -47,7 +44,7 @@ priv fn check_cycles(index: ExecutableView, mut log: IssueLog) -> Vec<Option<Fra
             let target = index.graph.links[frame.id][frame.next].target
             if visited[target] == .Done { continue }
             if visited[target] == .Active {
-                let cycle = Cycle { closing: frame.id, ancestor: target }
+                let cycle = IssuePath { start: target, end: frame.id }
                 queue_issue(mut log, DocumentIssue {
                     code: "FRAGMENT_CYCLE", message: "Spread closes a fragment cycle",
                     primary: spread_origin(index, frame)

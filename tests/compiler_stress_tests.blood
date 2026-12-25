@@ -1,0 +1,193 @@
+namespace graphql.schema
+
+priv fn input_chain(defaults: bool, looped: bool) -> Vec<graphql.SourceInput> fails { std.Malformed } {
+    let files: Vec<graphql.SourceInput> = []
+    for part in 0..2 {
+        let out = std.bytes.Bytes.new()
+        if part == 0 { out.push_str("type Query { id: ID }\n") }
+        for i in 0..500 {
+            let id = part * 500 + i
+            let key = if id < 999 { "T${id + 1}" } else { if looped { "T0" } else { "Int" } }
+            let suffix = if defaults { if key == "Int" { " = 0" } else { " = {}" } } else { "!" }
+            out.push_str("input T$id { next: $key$suffix }\n")
+        }
+        let text = std.bytes.Bytes.into_str(move out)?
+        files.push(graphql.SourceInput { name: "chain$part", text: move text })
+    }
+    move files
+}
+
+priv fn work_short(files: Vec<graphql.SourceInput>, allowance: u64, source: str, line: u64, excerpt: str)
+        needs { std.test.Asserts } {
+    let .Err(short) = compile_files(files, CompileOptions { max_work: allowance }) else { assert false
+        return }
+    assert short.failed() && !short.truncated() && short.issues().len() == 1
+    assert short.issues()[0].code == "SCHEMA_LIMIT" && short.excerpt(0) == .Some(excerpt.clone())
+    assert short.issues()[0].primary is .Source { name, .. } && name == source
+    assert short.position(0) is .Some(pos) && pos.line == line
+}
+
+test "compiler thousand input dependencies" {
+    let files = input_chain(false,false)?
+    // Six query nodes and seven nodes for each single, non-null field input.
+    let .Ok(s) = compile_files(files, CompileOptions { max_work: 7006, max_definitions: 1001 }) else {
+        assert false
+        return
+    }
+    let v = s.view()
+    assert v.types().len() == 1001
+    for i in 0..1000 {
+        let .Some(field) = v.input_field("T$i","next") else { assert false
+            return }
+        assert field.required() == .Some(true)
+        assert field.origin() is .Source { name, .. } && name == "chain${i / 500}"
+        let key = if i == 999 { "Int" } else { "T${i + 1}" }
+        assert field.type_ref() is .Some(t) && t.definition().name() == key
+    }
+}
+
+test "compiler thousand input limits" {
+    let files = input_chain(false,false)?
+    for i in 0..2 {
+        work_short(files, 7005, "chain1", 500, "Int")
+        files.swap(0,1)
+    }
+}
+
+test "compiler thousand input cycle" {
+    let files = input_chain(false,true)?
+    let .Err(report) = compile_files(files, CompileOptions { max_work: 7006 }) else { assert false
+        return }
+    let issue = report.issues()[0]
+    assert !report.truncated() && issue.code == "INPUT_CYCLE" && issue.coordinate == .Some("T0")
+    assert issue.primary is .Source { name, .. } && name == "chain1"
+    assert report.position(0) is .Some(pos) && pos.line == 500
+    assert report.excerpt(0) == .Some("next") && issue.related.len() == 999
+    assert report.related_position(0,0) is .Some(first) && first.line == 2
+    assert issue.related[0] is .Source { name, .. } && name == "chain0"
+    assert report.related_excerpt(0,998) == .Some("next")
+}
+
+test "compiler thousand default dependencies" {
+    let files = input_chain(true,false)?
+    // Seven syntax nodes per input plus 999 omission checks and 999 derived edges.
+    assert compile_files(files, CompileOptions { max_work: 9004 }).is_ok()
+}
+
+test "compiler thousand default limits" {
+    let files = input_chain(true,false)?
+    work_short(files, 9003, "chain1", 499, "{}")
+}
+
+// Each 1,000-default parse and compilation uses its own VM allocation budget.
+test "compiler thousand default limits reversed" {
+    let files = input_chain(true,false)?
+    files.swap(0,1)
+    work_short(files, 9003, "chain1", 499, "{}")
+}
+
+test "compiler thousand default cycle" {
+    let files = input_chain(true,true)?
+    let .Err(report) = compile_files(files, CompileOptions { max_work: 9006 }) else { assert false
+        return }
+    let issue = report.issues()[0]
+    assert !report.truncated() && issue.code == "DEFAULT_CYCLE" && issue.coordinate == .Some("T0.next")
+    assert issue.primary is .Source { name, .. } && name == "chain1"
+    assert report.position(0) is .Some(pos) && pos.line == 500
+    assert report.excerpt(0) == .Some("{}") && issue.related.len() == 999
+    assert report.related_excerpt(0,0) == .Some("{}") && report.related_excerpt(0,998) == .Some("{}")
+}
+
+priv fn input_diamonds(defaults: bool) -> Vec<graphql.SourceInput> fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    let suffix = if defaults { " = {}" } else { "!" }
+    for i in 0..64 {
+        out.push_str("input T$i { a: L$i$suffix b: R$i$suffix }\n")
+        out.push_str("input L$i { next: T${i+1}$suffix }\n")
+        out.push_str("input R$i { next: T${i+1}$suffix }\n")
+    }
+    let tail = if defaults { "Int = 0" } else { "Int!" }
+    out.push_str("input T64 { end: $tail }")
+    let body = std.bytes.Bytes.into_str(move out)?
+    [file("a","type Query { id: ID }"),graphql.SourceInput { name: "b", text: move body }]
+}
+
+test "compiler shared input diamonds" {
+    let files = input_diamonds(false)?
+    // The branches converge again at each level, with 26 nodes per level.
+    for i in 0..2 {
+        work_short(files, 1676, "b", 193, "Int")
+        assert compile_files(files, CompileOptions { max_work: 1677 }).is_ok()
+        files.swap(0,1)
+    }
+}
+
+test "compiler shared default diamonds" {
+    let files = input_diamonds(true)?
+    // Each of the 382 activated defaults adds one check and one edge.
+    for i in 0..2 {
+        work_short(files, 2440, "b", 192, "{}")
+        assert compile_files(files, CompileOptions { max_work: 2441 }).is_ok()
+        files.swap(0,1)
+    }
+}
+
+priv fn exact_work(files: Vec<graphql.SourceInput>, cost: u64, source: str, line: u64, excerpt: str)
+        needs { std.test.Asserts } {
+    work_short(files, cost - 1, source, line, excerpt)
+    let .Err(none) = compile_files(files, CompileOptions { max_work: cost - 1, max_issues: 0 }) else {
+        assert false
+        return
+    }
+    assert none.failed() && none.truncated() && none.issues().is_empty()
+    assert compile_files(files, CompileOptions { max_work: cost, max_issues: 0 }).is_ok()
+}
+
+test "compiler interface comparison allowances" {
+    let a = "interface N { f(x: Int): ID }\ninterface R implements N { f(x: Int): ID }"
+    let b = "type Query implements R & N { f(x: Int y: Int! = 0): ID }"
+    let files: Vec<graphql.SourceInput> = [file("a",a),file("b",b)]
+    for i in 0..2 {
+        // After 42 nodes, R vs N costs two. Query vs R costs four,
+        // starting at the explicit ancestor. Query vs N costs three.
+        work_short(files, 42, "a", 1, "f")
+        work_short(files, 43, "a", 1, "x")
+        work_short(files, 44, "b", 1, "R")
+        work_short(files, 45, "a", 2, "f")
+        work_short(files, 46, "a", 2, "x")
+        work_short(files, 47, "b", 1, "y")
+        work_short(files, 48, "a", 1, "f")
+        work_short(files, 49, "a", 1, "x")
+        exact_work(files, 51, "b", 1, "y")
+        files.swap(0,1)
+    }
+    // A union membership is already explicit in the source.
+    let types = "type Query { id: ID } type Post { id: ID } union Search = Post"
+    exact_work([file("u",types)], 16, "u", 1, "Post")
+}
+
+test "compiler omission and dependency allowances" {
+    let base = "type Query { id: ID } input X { a: Int b: Int = 0 }"
+    let files: Vec<graphql.SourceInput> = [file("a",base),file("b","input Y { x: X = {} }")]
+    for i in 0..2 {
+        // Each declared field is examined, then the omitted b activates its default.
+        work_short(files, 24, "b", 1, "{}")
+        work_short(files, 25, "b", 1, "{}")
+        exact_work(files, 27, "b", 1, "{}")
+        files.swap(0,1)
+    }
+    // Supplying b adds three syntax nodes and removes the derived edge.
+    exact_work([file("a",base),file("b","input Y { x: X = {b: 1} }")], 29, "b", 1, "{b: 1}")
+}
+
+test "compiler directive argument allowances" {
+    let a = "directive @d(x: Int y: Int) on OBJECT"
+    let b = "type Query @d(x: 1) { id: ID }"
+    let files: Vec<graphql.SourceInput> = [file("a",a),file("b",b)]
+    for i in 0..2 {
+        work_short(files, 22, "b", 1, "@d(x: 1)")
+        exact_work(files, 24, "b", 1, "@d(x: 1)")
+        files.swap(0,1)
+    }
+    exact_work([file("q","type Query { id: ID @deprecated }")], 9, "q", 1, "@deprecated")
+}

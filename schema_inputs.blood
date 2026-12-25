@@ -1,0 +1,46 @@
+namespace graphql.schema
+
+// An ordinary object needs all its singular non-null dependencies. A OneOf
+// needs one successful alternative. Count edges, including different fields
+// with the same target, and propagate finite choices only once per object.
+priv fn check_finite_inputs(data: Syntax, reg: Registry, mut c: Checks) {
+    let count = reg.entries.len()
+    let graph = edges(count)
+    let parents = Vec.filled<Vec<u64>>(count, [])
+    let remaining = Vec.filled<u64>(count, 0)
+    let ready: Vec<u64> = []
+    for id in 0..count {
+        let input = reg.entries[id]
+        if input.kind != .InputObjectTypeDefinition { continue }
+        let terminal = false
+        for item in input.members.order {
+            let field = reg.entries[item]
+            let loc = data.locate(field.site)
+            if !input.one_of && graphql.ast.nullable(loc.syntax()) == .Some(true) { continue }
+            // An unknown target already has a diagnostic. Do not infer a
+            // cycle from the absence of an otherwise possible alternative.
+            let .Some(target) = field.target else {
+                terminal = true
+                continue
+            }
+            if reg.entries[target].kind != .InputObjectTypeDefinition || graphql.ast.element_type(loc.syntax()).is_some() {
+                terminal = true
+                continue
+            }
+            graph[id].push(Edge { target, at: mark(field.site, name_at(loc)) })
+            parents[target].push(id)
+        }
+        remaining[id] = graph[id].len()
+        if input.one_of && remaining[id] > 0 { remaining[id] = if terminal { 0 } else { 1 } }
+        if remaining[id] == 0 { ready.push(id) }
+    }
+    while ready.try_pop() is .Some(id) {
+        graph[id].clear()
+        for parent in parents[id] {
+            if remaining[parent] == 0 { continue }
+            remaining[parent] -= 1
+            if remaining[parent] == 0 { ready.push(parent) }
+        }
+    }
+    let _ = check_cycles(data, reg, mut c, .Input, graph)
+}

@@ -1,0 +1,232 @@
+namespace graphql.schema
+
+priv fn definition_kind(kind: graphql.Kind) -> graphql.Kind {
+    match kind {
+        .SchemaExtension => .SchemaDefinition,
+        .ScalarTypeExtension => .ScalarTypeDefinition,
+        .ObjectTypeExtension => .ObjectTypeDefinition,
+        .InterfaceTypeExtension => .InterfaceTypeDefinition,
+        .UnionTypeExtension => .UnionTypeDefinition,
+        .EnumTypeExtension => .EnumTypeDefinition,
+        .InputObjectTypeExtension => .InputObjectTypeDefinition,
+        .DirectiveExtension => .DirectiveDefinition,
+        _ => kind
+    }
+}
+
+priv fn name_at(move loc: graphql.LocatedNode) -> graphql.LocatedNode { loc.child(.Name) ?? loc }
+
+fn Checks.issue(mut c: Checks, code: str, message: str, n: graphql.LocatedNode,
+                     coordinate: str, related: Option<graphql.LocatedNode>) {
+    let issue = graphql.DocumentIssue { code: code.clone(), message: message.clone(), primary: n.origin() }
+    if !coordinate.is_empty() { issue.coordinate = .Some(coordinate.clone()) }
+    if related is .Some(other) { issue.related.push(other.origin()) }
+    graphql.record_issue(mut c.log, move issue)
+}
+
+priv fn Registry.find(reg: Registry, kind: graphql.Kind, key: str) -> Option<u64> {
+    if kind == .SchemaDefinition { return .Some(0) }
+    if kind == .DirectiveDefinition { return reg.directives.lookup(key) }
+    reg.types.lookup(key)
+}
+
+priv fn register(data: Syntax, mut reg: Registry, mut c: Checks, site: Site) {
+    let loc = data.locate(site)
+    let kind = loc.syntax().kind
+    let name = name_at(loc)
+    let key: view str = name.syntax().value
+    if site.file.is_some() {
+        if key.starts_with("__") {
+            let coordinate = if kind == .DirectiveDefinition { "@$key" } else { key.to_owned() }
+            c.issue("RESERVED_NAME", "Names starting with __ are reserved", name, coordinate, .None)
+            return
+        }
+        if kind != .DirectiveDefinition && builtin_scalar(key) {
+            c.issue("BUILTIN_CONFLICT", "The scalar $key is built in", name, key, .None)
+            return
+        }
+    }
+    if reg.find(kind, key) is .Some(id) {
+        if id == 0 && reg.entries[0].site.file.is_none() {
+            reg.entries[0].site = site
+            return
+        }
+        reg.entries[id].ambiguous = true
+        let first = name_at(data.locate(reg.entries[id].site))
+        let (code, coordinate) = match kind {
+            .SchemaDefinition => ("DUPLICATE_SCHEMA", ""),
+            .DirectiveDefinition => ("DUPLICATE_DIRECTIVE", "@$key"),
+            _ => ("DUPLICATE_TYPE", key.to_owned())
+        }
+        c.issue(code, "Duplicate schema declaration", name, coordinate, .Some(first))
+        return
+    }
+    let id = reg.entries.len()
+    reg.entries.push(Entry { site, name: key.to_owned(), kind })
+    if kind == .DirectiveDefinition {
+        reg.directives.insert(key.to_owned(), id)
+        reg.directive_order.push(id)
+    }
+    else { reg.types.insert(key.to_owned(), id) }
+}
+
+priv fn nested(site: Site, i: u64) -> Site {
+    if site.member.is_none() { return Site { file: site.file, top: site.top, member: .Some(i) } }
+    Site { file: site.file, top: site.top, member: site.member, argument: .Some(i) }
+}
+
+priv fn insert_member(mut table: Table, move key: str, id: u64) {
+    table.names.insert(move key, id)
+    table.order.push(id)
+}
+
+// Only construct coordinates on demand. A type name may be arbitrarily long.
+fn Registry.coordinate(reg: Registry, id: u64) -> str {
+    let e = reg.entries[id]
+    if e.kind == .SchemaDefinition || e.kind == .OperationTypeDefinition { return "" }
+    if e.kind == .DirectiveDefinition { return "@${e.name}" }
+    if e.parent == 0 { return e.name.clone() }
+    let owner = reg.entries[e.parent]
+    if e.kind == .NamedType { return owner.name.clone() }
+    if owner.kind == .DirectiveDefinition { return "@${owner.name}(${e.name}:)" }
+    if owner.kind == .FieldDefinition {
+        return "${reg.entries[owner.parent].name}.${owner.name}(${e.name}:)"
+    }
+    "${owner.name}.${e.name}"
+}
+
+// Only definitions, fields and their arguments are declaration containers.
+// The data and registry are disjoint, so growing the registry cannot move a node.
+priv fn contribute(data: Syntax, mut reg: Registry, mut c: Checks, owner: u64, site: Site) {
+    let n = data.locate(site)
+    for i in 0..n.syntax().children.len() {
+        let child = n.indexed(i)
+        let role = child.syntax().role
+        if role == .Directives {
+            let index = reg.entries[owner].applications.len()
+            let name = name_at(child)
+            let key: view str = name.syntax().value
+            if key == "deprecated" { reg.entries[owner].deprecation = .Some(index) }
+            if key == "specifiedBy" { reg.entries[owner].specification = .Some(index) }
+            if key == "oneOf" && n.syntax().kind == .InputObjectTypeDefinition {
+                reg.entries[owner].one_of = true
+            }
+            reg.entries[owner].applications.push(Application { site, child: i })
+            continue
+        }
+        if role != .Fields && role != .Arguments && role != .Types && role != .Values
+            && role != .Interfaces && role != .OperationTypes { continue }
+        let name = name_at(child)
+        let key: view str = name.syntax().value
+        let previous = if role == .Interfaces { reg.entries[owner].interfaces.names.lookup(key) }
+            else { reg.entries[owner].members.names.lookup(key) }
+        if previous is .Some(first) {
+            let original = name_at(data.locate(reg.entries[first].site))
+            let code = if role == .OperationTypes { "DUPLICATE_ROOT" } else { "DUPLICATE_MEMBER" }
+            c.issue(code, "Repeated declaration of $key", name, reg.coordinate(first), .Some(original))
+            reg.entries[first].ambiguous = true
+            continue
+        }
+        let child_site = nested(site, i)
+        let id = reg.entries.len()
+        reg.entries.push(Entry { name: key.to_owned(), kind: child.syntax().kind, parent: owner, site: child_site })
+        if site.file.is_some() && key.starts_with("__") && child.syntax().kind != .NamedType {
+            c.issue("RESERVED_NAME", "Names starting with __ are reserved", name, reg.coordinate(id), .None)
+        }
+        if role == .Interfaces { insert_member(mut reg.entries[owner].interfaces, key.to_owned(), id) }
+        else { insert_member(mut reg.entries[owner].members, key.to_owned(), id) }
+        contribute(data, mut reg, mut c, id, child_site)
+    }
+}
+
+priv fn compose(data: Syntax, mut reg: Registry, mut c: Checks, extensions: Vec<Site>) {
+    let bases = reg.entries.len()
+    for id in 0..bases {
+        let site = reg.entries[id].site
+        contribute(data, mut reg, mut c, id, site)
+    }
+    for site in extensions {
+        let loc = data.locate(site)
+        let name = name_at(loc)
+        let key: view str = name.syntax().value
+        let kind = definition_kind(loc.syntax().kind)
+        let coordinate = if kind == .DirectiveDefinition { "@$key" } else { key.to_owned() }
+        if key.starts_with("__") {
+            c.issue("RESERVED_NAME", "Cannot extend introspection declarations", name, coordinate, .None)
+            continue
+        }
+        let .Some(id) = reg.find(kind, key) else {
+            c.issue("INVALID_EXTENSION_TARGET", "Extension has no base declaration", name, coordinate, .None)
+            continue
+        }
+        if reg.entries[id].ambiguous { continue }
+        if reg.entries[id].kind != kind {
+            let first = name_at(data.locate(reg.entries[id].site))
+            c.issue("INVALID_EXTENSION_TARGET", "Extension kind differs from its base", name, coordinate, .Some(first))
+            continue
+        }
+        reg.entries[id].extensions.push(site)
+        contribute(data, mut reg, mut c, id, site)
+    }
+}
+
+priv fn root_name(data: Syntax, site: Site) -> graphql.LocatedNode {
+    let n = data.locate(site)
+    let target = n.child(.Type) ?? n
+    name_at(target)
+}
+
+priv fn resolve_roots(data: Syntax, mut reg: Registry, mut c: Checks) {
+    let schema = reg.entries[0]
+    let assigned = Map.new<str, Site>()
+    let order: Vec<str> = []
+    let targets = Map.new<u64, Site>()
+    if schema.site.file.is_none() {
+        let conventional = ["Query","Mutation","Subscription"]
+        let operations = ["query","mutation","subscription"]
+        for i in 0..3 {
+            if reg.types.lookup(conventional[i]) is .Some(id) {
+                assigned.insert(operations[i].clone(), reg.entries[id].site)
+                order.push(operations[i].clone())
+            }
+        }
+    }
+    for mapping in schema.members.order {
+        let entry = reg.entries[mapping]
+        if assigned.lookup(entry.name) is .Some(first) {
+            c.issue("DUPLICATE_ROOT", "Operation already has a conventional root",
+                    data.locate(entry.site), "", .Some(root_name(data, first)))
+            continue
+        }
+        assigned.insert(entry.name.clone(), entry.site)
+        order.push(entry.name.clone())
+    }
+    if !assigned.contains("query") {
+        c.issue("MISSING_QUERY_ROOT", "Schema requires a query root", data.locate(schema.site), "", .None)
+    }
+    // A written but invalid mapping already explains the unavailable root.
+    for op in order {
+        let .Some(site) = assigned.lookup(op) else { continue }
+        let name = root_name(data, site)
+        let key: view str = name.syntax().value
+        let .Some(id) = reg.types.lookup(key) else {
+            c.issue("UNKNOWN_TYPE", "Unknown $op root $key", name, "", .None)
+            continue
+        }
+        let target = reg.entries[id]
+        if target.ambiguous { continue }
+        if target.kind != .ObjectTypeDefinition {
+            c.issue("INVALID_ROOT", "The $op root must be an object", name, key, .None)
+            continue
+        }
+        if targets.lookup(id) is .Some(first) {
+            c.issue("INVALID_ROOT", "Root objects must be distinct", name, key, .Some(root_name(data, first)))
+            continue
+        }
+        targets.insert(id, site)
+        reg.roots.insert(op.clone(), id)
+        if reg.entries[0].members.names.lookup(op) is .Some(mapping) {
+            reg.entries[mapping].target = .Some(id)
+        }
+    }
+}

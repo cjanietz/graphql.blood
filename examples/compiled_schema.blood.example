@@ -1,0 +1,63 @@
+namespace client
+
+priv fn compiled(posts: str) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    let files: Vec<graphql.SourceInput> = [
+        graphql.SourceInput { name: "posts.graphqls", text: posts.clone() },
+        graphql.SourceInput { name: "root.graphqls",
+            text: "type Query { user(id: ID!): User }\ntype User { name: String! }" }
+    ]
+    match move graphql.load_sources(files, graphql.Options {}, 5) {
+        .Ok(sources) => graphql.schema.compile(move sources, graphql.schema.CompileOptions { max_issues: 5 }),
+        .Err(report) => .Err(move report)
+    }
+}
+
+priv fn dates(expected: str) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    let files: Vec<graphql.SourceInput> = [
+        graphql.SourceInput { name: "dates", text: "scalar Date type Query { day(on: Date = \"today\"): Date }" }
+    ]
+    match move graphql.load_sources(files, graphql.Options {}, 1) {
+        .Ok(sources) => graphql.schema.compile_with(move sources, graphql.schema.CompileOptions {}, |name, value| {
+            name == "Date" && value.kind == .StringValue && value.value == expected
+        }),
+        .Err(report) => .Err(move report)
+    }
+}
+
+test "consumer compiled schema" {
+    let .Ok(s) = compiled("extend type User { nickname: String posts(first: Int!): [Post!]! }
+        type Post { title: String! }") else { assert false
+        return }
+    let v = s.view()
+    let .Some(q) = v.root("query") else { assert false
+        return }
+    let .Some(user) = v.field(q.name(), "user") else { assert false
+        return }
+    let .Some(ref) = user.type_ref() else { assert false
+        return }
+    let .Some(posts) = v.field(ref.definition().name(), "posts") else { assert false
+        return }
+    assert posts.type_ref() is .Some(t) && t.text() == "[Post!]!"
+    assert v.possible_types("Post") is .Some(types) && types.len() == 1
+    assert v.is_subtype("Post","Post") && !v.overlaps("Post","User")
+    assert posts.type_ref() is .Some(t) && !t.is_subtype_of(ref)
+    assert posts.origin() is .Source { name, .. } && name == "posts.graphqls"
+    assert posts.located().original() == .Some("posts(first: Int!): [Post!]!")
+    let .Some(first) = v.argument("User", "posts", "first") else { assert false
+        return }
+    assert first.coordinate() == .Some("User.posts(first:)") && first.required() == .Some(true)
+    assert first.type_ref() is .Some(t) && t.text() == "Int!"
+
+    let .Err(report) = compiled("extend type User { name: String }") else { assert false
+        return }
+    let issue = report.issues()[0]
+    assert issue.code == "DUPLICATE_MEMBER" && issue.coordinate == .Some("User.name")
+    assert issue.primary is .Source { name, .. } && name == "posts.graphqls"
+    assert issue.related[0] is .Source { name, .. } && name == "root.graphqls"
+    assert report.excerpt(0) == .Some("name") && report.related_excerpt(0, 0) == .Some("name")
+
+    let .Ok(date_schema) = dates("today") else { assert false
+        return }
+    assert date_schema.view().unchecked_count() == 0
+    assert date_schema.view().definition("Date").is_some() && dates("tomorrow").is_err()
+}

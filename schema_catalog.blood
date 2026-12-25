@@ -1,0 +1,105 @@
+namespace graphql.schema
+
+priv fn builtin_scalar(key: str) -> bool {
+    key == "Int" || key == "Float" || key == "String" || key == "ID" || key == "Boolean"
+}
+
+priv fn named(kind: graphql.Kind, key: str) -> graphql.Node {
+    graphql.Node { kind, children: [graphql.Node { kind: .Name, role: .Name, value: key.clone() }] }
+}
+
+priv fn non_null(move t: graphql.Node) -> graphql.Node {
+    let node = graphql.Node { kind: .NonNullType }
+    node.add(.Type, move t)
+    move node
+}
+
+priv fn parameter(key: str, scalar: str) -> graphql.Node {
+    let arg = named(.InputValueDefinition, key)
+    arg.add(.Type, non_null(named(.NamedType, scalar)))
+    move arg
+}
+
+priv fn directive_node(key: str, locations: Vec<str>) -> graphql.Node {
+    let directive = named(.DirectiveDefinition, key)
+    if key == "include" || key == "skip" {
+        directive.add(.Arguments, parameter("if", "Boolean"))
+    } else if key == "specifiedBy" {
+        directive.add(.Arguments, parameter("url", "String"))
+    } else if key == "deprecated" {
+        let reason = parameter("reason", "String")
+        reason.add(.DefaultValue, graphql.Node { kind: .StringValue, value: "No longer supported" })
+        directive.add(.Arguments, move reason)
+    }
+    for location in locations {
+        directive.add(.Locations, graphql.Node { kind: .Name, value: location.clone() })
+    }
+    move directive
+}
+
+priv fn catalog() -> Vec<graphql.Node> {
+    let nodes: Vec<graphql.Node> = [graphql.Node { kind: .SchemaDefinition }]
+    for key in ["Int","Float","String","Boolean","ID"] {
+        nodes.push(named(.ScalarTypeDefinition, key))
+    }
+    for key in ["skip","include"] {
+        nodes.push(directive_node(key, ["FIELD","FRAGMENT_SPREAD","INLINE_FRAGMENT"]))
+    }
+    nodes.push(directive_node("deprecated", ["FIELD_DEFINITION","ARGUMENT_DEFINITION",
+        "INPUT_FIELD_DEFINITION","ENUM_VALUE","DIRECTIVE_DEFINITION"]))
+    nodes.push(directive_node("specifiedBy", ["SCALAR"]))
+    nodes.push(directive_node("oneOf", ["INPUT_OBJECT"]))
+    introspection(mut nodes)
+    move nodes
+}
+
+priv fn allows_location(directive: graphql.Node, location: str) -> bool {
+    for part in directive.children {
+        if part.role == .Locations && part.value == location { return true }
+    }
+    false
+}
+
+// Standard definitions have at most one argument and a single scalar default.
+priv fn same_signature(expected: graphql.Node, actual: graphql.Node) -> bool {
+    if actual.repeatable { return false }
+    for part in expected.children {
+        if part.role == .Locations && !allows_location(actual, part.value) { return false }
+    }
+    let count = 0u64
+    for part in actual.children {
+        if part.role == .Locations && !allows_location(expected, part.value) { return false }
+        if part.role != .Arguments { continue }
+        count += 1
+        let .Some(key) = graphql.ast.name(part) else { return false }
+        let .Some(arg) = graphql.ast.member(expected, .Arguments, key) else { return false }
+        if graphql.ast.type_text(arg) != graphql.ast.type_text(part) { return false }
+        let value = graphql.ast.default_value(part)
+        if graphql.ast.default_value(arg) is .Some(default_node) {
+            let .Some(given) = value else { return false }
+            if given.kind != default_node.kind || given.value != default_node.value { return false }
+        } else if value.is_some() { return false }
+    }
+    count == (if graphql.ast.child(expected, .Arguments).is_some() { 1 } else { 0 })
+}
+
+priv fn install_catalog(data: Syntax, mut reg: Registry, mut c: Checks) {
+    for i in 1..data.catalog.len() {
+        let node = data.catalog[i]
+        if node.kind == .FieldDefinition && graphql.ast.name(node) is .Some(name) {
+            reg.meta.insert(name.to_owned(), reg.entries.len())
+            reg.entries.push(Entry { kind: node.kind, name: name.to_owned(), site: Site { top: i } })
+            continue
+        }
+        if node.kind == .DirectiveDefinition && graphql.ast.name(node) is .Some(key)
+            && reg.directives.lookup(key) is .Some(id) {
+            let loc = data.locate(reg.entries[id].site)
+            if !same_signature(node, loc.syntax()) {
+                c.issue("BUILTIN_CONFLICT", "Incompatible standard directive @$key", name_at(loc), "@$key", .None)
+                reg.entries[id].ambiguous = true
+            }
+            continue
+        }
+        register(data, mut reg, mut c, Site { top: i })
+    }
+}

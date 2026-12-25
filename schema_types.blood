@@ -1,0 +1,51 @@
+namespace graphql.schema
+
+priv fn leaf(kind: graphql.Kind) -> bool {
+    kind == .ScalarTypeDefinition || kind == .EnumTypeDefinition
+}
+
+priv fn composite(kind: graphql.Kind) -> bool {
+    kind == .ObjectTypeDefinition || kind == .InterfaceTypeDefinition || kind == .UnionTypeDefinition
+}
+
+priv fn input_type(kind: graphql.Kind) -> bool { leaf(kind) || kind == .InputObjectTypeDefinition }
+priv fn output_type(kind: graphql.Kind) -> bool { leaf(kind) || composite(kind) }
+
+priv fn reference_name(move n: graphql.LocatedNode) -> graphql.LocatedNode {
+    let t = n
+    while t.child(.Type) is .Some(inner) { t = inner }
+    name_at(t)
+}
+
+priv fn resolve_types(data: Syntax, mut reg: Registry, mut c: Checks) {
+    for id in 0..reg.entries.len() {
+        let kind = reg.entries[id].kind
+        let loc = data.locate(reg.entries[id].site)
+        if composite(kind) || kind == .EnumTypeDefinition || kind == .InputObjectTypeDefinition {
+            if reg.entries[id].members.order.is_empty() {
+                c.issue("EMPTY_TYPE", "Type must define at least one member", name_at(loc), reg.coordinate(id), .None)
+            }
+        }
+        if kind != .FieldDefinition && kind != .InputValueDefinition && kind != .NamedType { continue }
+        let name = reference_name(loc)
+        let key: view str = name.syntax().value
+        let .Some(target) = reg.types.lookup(key) else {
+            c.issue("UNKNOWN_TYPE", "Unknown type $key", name, reg.coordinate(id), .None)
+            continue
+        }
+        if reg.entries[target].ambiguous { continue }
+        let actual = reg.entries[target].kind
+        let declaration = name_at(data.locate(reg.entries[target].site))
+        if kind == .FieldDefinition && !output_type(actual) {
+            c.issue("INVALID_TYPE_POSITION", "Expected an output type", name, reg.coordinate(id), .Some(declaration))
+        } else if kind == .InputValueDefinition && !input_type(actual) {
+            c.issue("INVALID_TYPE_POSITION", "Expected an input type", name, reg.coordinate(id), .Some(declaration))
+        } else if loc.syntax().role == .Types && actual != .ObjectTypeDefinition {
+            c.issue("INVALID_UNION_MEMBER", "Expected an object in a union", name, reg.coordinate(id), .Some(declaration))
+        } else if loc.syntax().role == .Interfaces && actual != .InterfaceTypeDefinition {
+            c.issue("INVALID_INTERFACE", "Expected an interface", name, reg.coordinate(id), .Some(declaration))
+        } else {
+            reg.entries[id].target = .Some(target)
+        }
+    }
+}

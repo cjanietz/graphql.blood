@@ -40,6 +40,15 @@ pub fn LocatedNode.at(loc: LocatedNode, i: u64) -> Option<LocatedNode> {
     .Some(LocatedNode { owner: loc.owner, node: n })
 }
 
+// Internal paths come from enumerating the same immutable tree.
+fn LocatedNode.indexed(loc: LocatedNode, i: u64) -> LocatedNode {
+    LocatedNode { owner: loc.owner, node: loc.node.children[i] }
+}
+
+fn SourceSet.definition_at(sources: SourceSet, file: u64, child: u64) -> LocatedNode {
+    sources.documents[file].root().indexed(child)
+}
+
 pub fn LocatedNode.child(loc: LocatedNode, role: Role) -> Option<LocatedNode> {
     let .Some(n) = graphql.ast.child(loc.node, role) else { return .None }
     .Some(LocatedNode { owner: loc.owner, node: n })

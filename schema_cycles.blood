@@ -1,0 +1,152 @@
+namespace graphql.schema
+
+// Compact spans defer filename copies and related-origin construction
+// until the issue heap has chosen which diagnostics to retain.
+@derive(Copy)
+priv struct Mark { file: Option<u64>, span: Option<graphql.Span> }
+
+priv fn mark(site: Site, at: graphql.LocatedNode) -> Mark {
+    Mark { file: site.file, span: at.syntax().span }
+}
+
+priv fn origin(data: Syntax, m: Mark) -> graphql.Origin {
+    if m.file is .Some(i) && data.sources.at(i) is .Some(source) && m.span is .Some(span) {
+        return .Source { name: source.name().to_owned(), span }
+    }
+    .Synthetic
+}
+
+priv fn schema_report(data: Syntax, move c: Checks) -> graphql.DocumentReport {
+    let Checks { log, traces, .. } = move c
+    graphql.source_report(data.sources, move log, |p| {
+        let sites: Vec<graphql.Origin> = []
+        for i in p.start..p.end { sites.push(origin(data, traces[i])) }
+        move sites
+    })
+}
+
+@derive(Copy)
+priv struct Edge { target: u64, at: Mark }
+
+@derive(Copy)
+priv struct Step { id: u64, next: u64 = 0 }
+
+priv fn edges(size: u64) -> Vec<Vec<Edge>> { Vec.filled<Vec<Edge>>(size, []) }
+
+// A stack of child cursors keeps graph depth independent of parser depth.
+priv fn finishing_order(graph: Vec<Vec<Edge>>) -> Vec<u64> {
+    let seen = Vec.filled<bool>(graph.len(), false)
+    let order: Vec<u64> = []
+    let stack: Vec<Step> = []
+    for id in 0..graph.len() {
+        if seen[id] || graph[id].is_empty() { continue }
+        seen[id] = true
+        stack.push(Step { id })
+        while stack.try_pop() is .Some(step) {
+            if step.next == graph[step.id].len() {
+                order.push(step.id)
+                continue
+            }
+            stack.push(Step { id: step.id, next: step.next + 1 })
+            let target = graph[step.id][step.next].target
+            if !seen[target] {
+                seen[target] = true
+                stack.push(Step { id: target })
+            }
+        }
+    }
+    order.reverse()
+    move order
+}
+
+@derive(Copy, Eq)
+priv enum CycleRule { Directive, Interface, Input, Default }
+
+priv fn cycle_issue(data: Syntax, reg: Registry, mut c: Checks, rule: CycleRule,
+                    root: u64, closing: Edge, path: Vec<Step>, graph: Vec<Vec<Edge>>) {
+    let (code, message) = match rule {
+        .Directive => ("DIRECTIVE_CYCLE", "Directive definition references itself"),
+        .Interface => ("INTERFACE_CYCLE", "Cyclic interface inheritance"),
+        .Input => ("INPUT_CYCLE", "Input object has no finite value"),
+        .Default => ("DEFAULT_CYCLE", "Input default expands recursively")
+    }
+    let start = c.traces.len()
+    if path.len() == 1 {
+        let site = reg.entries[root].site
+        c.traces.push(mark(site, name_at(data.locate(site))))
+    }
+    for i in 1..path.len() {
+        let step = path[i-1]
+        c.traces.push(graph[step.id][step.next-1].at)
+    }
+    let issue = graphql.DocumentIssue {
+        code: move code, message: move message, primary: origin(data, closing.at),
+        coordinate: .Some(reg.coordinate(root))
+    }
+    graphql.queue_issue(mut c.log, move issue, .Some(graphql.IssuePath { start, end: c.traces.len() }))
+}
+
+// Find one actual cycle through the chosen declaration in a strongly
+// connected component. A recursive input reachable from a directive need
+// not itself lead back to the directive.
+priv fn witness(data: Syntax, reg: Registry, mut c: Checks, rule: CycleRule,
+                root: u64, graph: Vec<Vec<Edge>>, component: Vec<u64>, mut seen: Vec<bool>) {
+    let path: Vec<Step> = [Step { id: root }]
+    seen[root] = true
+    while path.try_pop() is .Some(step) {
+        if step.next == graph[step.id].len() { continue }
+        path.push(Step { id: step.id, next: step.next + 1 })
+        let edge = graph[step.id][step.next]
+        if edge.target == root {
+            cycle_issue(data, reg, mut c, rule, root, edge, path, graph)
+            return
+        }
+        if component[edge.target] == component[root] && !seen[edge.target] {
+            seen[edge.target] = true
+            path.push(Step { id: edge.target })
+        }
+    }
+}
+
+// Return the members of diagnosed components so dependent checks can skip them.
+priv fn check_cycles(data: Syntax, reg: Registry, mut c: Checks, rule: CycleRule, graph: Vec<Vec<Edge>>) -> Vec<bool> {
+    let order = finishing_order(graph)
+    let seen = Vec.filled<bool>(graph.len(), false)
+    if order.is_empty() { return move seen }
+    let back = Vec.filled<Vec<u64>>(graph.len(), [])
+    for id in order {
+        for edge in graph[id] { back[edge.target].push(id) }
+    }
+    let component = Vec.filled<u64>(graph.len(), graph.len())
+    let stack: Vec<u64> = []
+    for start in order {
+        if component[start] != graph.len() { continue }
+        component[start] = start
+        stack.push(start)
+        let root = graph.len()
+        let count = 0u64
+        while stack.try_pop() is .Some(id) {
+            count += 1
+            if rule != .Directive || reg.entries[id].kind == .DirectiveDefinition {
+                root = std.num.min(root, id)
+            }
+            for parent in back[id] {
+                if component[parent] == graph.len() {
+                    component[parent] = start
+                    stack.push(parent)
+                }
+            }
+        }
+        if root == graph.len() { continue }
+        if count == 1 {
+            let looped = false
+            for edge in graph[root] { if edge.target == root { looped = true } }
+            if !looped { continue }
+        }
+        witness(data, reg, mut c, rule, root, graph, component, mut seen)
+        // The witness may visit only part of the component. Mark its representative.
+        seen[start] = true
+    }
+    for id in order { seen[id] = seen[component[id]] }
+    move seen
+}

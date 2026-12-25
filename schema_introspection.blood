@@ -1,0 +1,104 @@
+namespace graphql.schema
+
+// September 2026 schema introspection. These are constructed nodes with no
+// source or span. The regular linker resolves their return and argument types.
+@derive(Copy, Eq)
+priv enum Shape { Plain, Required, List, RequiredList }
+
+priv fn meta_field(key: str, target: str, shape: Shape) -> graphql.Node {
+    let field = named(.FieldDefinition, key)
+    if key == "__type" {
+        field.add(.Arguments, parameter("name", "String"))
+    } else if key == "directives" || key == "args" || key == "fields"
+        || key == "inputFields" || key == "enumValues" {
+        let include = parameter("includeDeprecated", "Boolean")
+        include.add(.DefaultValue, graphql.Node { kind: .BooleanValue, value: "false" })
+        field.add(.Arguments, move include)
+    }
+    let t = named(.NamedType, target)
+    if shape == .List || shape == .RequiredList {
+        let list = graphql.Node { kind: .ListType }
+        list.add(.Type, non_null(move t))
+        t = move list
+    }
+    if shape == .Required || shape == .RequiredList { t = non_null(move t) }
+    field.add(.Type, move t)
+    move field
+}
+
+priv fn meta_object(name: str, move fields: Vec<graphql.Node>) -> graphql.Node {
+    let object = named(.ObjectTypeDefinition, name)
+    for field in move fields { object.add(.Fields, move field) }
+    move object
+}
+
+priv fn meta_enum(name: str, values: Vec<str>) -> graphql.Node {
+    let enumeration = named(.EnumTypeDefinition, name)
+    for value in values { enumeration.add(.Values, named(.EnumValueDefinition, value)) }
+    move enumeration
+}
+
+priv fn introspection(mut nodes: Vec<graphql.Node>) {
+    nodes.push(meta_object("__Schema", [
+        meta_field("description", "String", .Plain),
+        meta_field("types", "__Type", .RequiredList),
+        meta_field("queryType", "__Type", .Required),
+        meta_field("mutationType", "__Type", .Plain),
+        meta_field("subscriptionType", "__Type", .Plain),
+        meta_field("directives", "__Directive", .RequiredList)
+    ]))
+    nodes.push(meta_object("__Type", [
+        meta_field("kind", "__TypeKind", .Required),
+        meta_field("name", "String", .Plain),
+        meta_field("description", "String", .Plain),
+        meta_field("specifiedByURL", "String", .Plain),
+        meta_field("fields", "__Field", .List),
+        meta_field("interfaces", "__Type", .List),
+        meta_field("possibleTypes", "__Type", .List),
+        meta_field("enumValues", "__EnumValue", .List),
+        meta_field("inputFields", "__InputValue", .List),
+        meta_field("ofType", "__Type", .Plain),
+        meta_field("isOneOf", "Boolean", .Plain)
+    ]))
+    nodes.push(meta_enum("__TypeKind", ["SCALAR","OBJECT","INTERFACE","UNION","ENUM","INPUT_OBJECT","LIST","NON_NULL"]))
+    nodes.push(meta_object("__Field", [
+        meta_field("name", "String", .Required),
+        meta_field("description", "String", .Plain),
+        meta_field("args", "__InputValue", .RequiredList),
+        meta_field("type", "__Type", .Required),
+        meta_field("isDeprecated", "Boolean", .Required),
+        meta_field("deprecationReason", "String", .Plain)
+    ]))
+    nodes.push(meta_object("__InputValue", [
+        meta_field("name", "String", .Required),
+        meta_field("description", "String", .Plain),
+        meta_field("type", "__Type", .Required),
+        meta_field("defaultValue", "String", .Plain),
+        meta_field("isDeprecated", "Boolean", .Required),
+        meta_field("deprecationReason", "String", .Plain)
+    ]))
+    nodes.push(meta_object("__EnumValue", [
+        meta_field("name", "String", .Required),
+        meta_field("description", "String", .Plain),
+        meta_field("isDeprecated", "Boolean", .Required),
+        meta_field("deprecationReason", "String", .Plain)
+    ]))
+    nodes.push(meta_object("__Directive", [
+        meta_field("name", "String", .Required),
+        meta_field("description", "String", .Plain),
+        meta_field("isRepeatable", "Boolean", .Required),
+        meta_field("locations", "__DirectiveLocation", .RequiredList),
+        meta_field("args", "__InputValue", .RequiredList),
+        meta_field("isDeprecated", "Boolean", .Required),
+        meta_field("deprecationReason", "String", .Plain)
+    ]))
+    nodes.push(meta_enum("__DirectiveLocation", [
+        "QUERY","MUTATION","SUBSCRIPTION","FIELD","FRAGMENT_DEFINITION","FRAGMENT_SPREAD",
+        "INLINE_FRAGMENT","VARIABLE_DEFINITION","SCHEMA","SCALAR","OBJECT","FIELD_DEFINITION",
+        "ARGUMENT_DEFINITION","INTERFACE","UNION","ENUM","ENUM_VALUE","INPUT_OBJECT",
+        "INPUT_FIELD_DEFINITION","DIRECTIVE_DEFINITION"
+    ]))
+    nodes.push(meta_field("__typename", "String", .Required))
+    nodes.push(meta_field("__schema", "__Schema", .Required))
+    nodes.push(meta_field("__type", "__Type", .Plain))
+}

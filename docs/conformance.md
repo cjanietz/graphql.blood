@@ -128,6 +128,64 @@ blood test --engine vm -k 'ast access' -k 'locations ' -k 'document report' \
 See the [printer comparison](performance.md#printer-comparison) for the
 clean client build times and parser workload measurements.
 
+## Schema compiler verification
+
+The [compiler inventory](../tests/upstream/check.py) requires 65 distinct,
+uncached native tests under `graphql.schema.compiler `. Both debug and
+release audits pass. The separate counts remain 392 applicable parser
+records, 111 grammar productions, 21 SDL syntax families and 43 printer
+tests. Removing the Profile result from the passing set fails only the
+compiler audit. Its [negative controls](../tests/upstream/test_check.py)
+also reject duplicated, unlisted, failed, skipped and cached results.
+
+| Native tests | Cases | Evidence |
+| --- | ---: | --- |
+| [Entry point](../tests/compiler_tests.blood) | 5 | Ownership, limits, reports and namespaces |
+| [Registry](../tests/compiler_registry_tests.blood) | 8 | All extension families, conflicts, roots and ordering |
+| [Type positions](../tests/compiler_type_tests.blood) | 3 | Categories, wrappers and unresolved names |
+| [Lookups](../tests/compiler_lookup_tests.blood) | 5 | Borrowed access and both Profile orders |
+| [Catalog](../tests/compiler_catalog_tests.blood) | 6 | Standard names, signatures, introspection and implicit fields |
+| [Directives](../tests/compiler_directive_tests.blood) | 6 | Merged uses, cycles, metadata and required inputs |
+| [Constants](../tests/compiler_value_tests.blood) | 9 | Scalar policies, coercion, objects and OneOf |
+| [Inputs](../tests/compiler_input_tests.blood) | 4 | Finite values and omitted default dependencies |
+| [Interfaces](../tests/compiler_interface_tests.blood) | 7 | Inheritance, covariance, subtype and overlap |
+| [Graph and limit tests](../tests/compiler_stress_tests.blood) | 12 | 1,000-type chains, 64 shared diamonds and exact work allowances |
+
+The chain ending in a scalar uses 7,006 units. With defaults it uses
+9,004 units. The diamonds cost 1,677 units for required edges and 2,441
+for defaults, including 382 omission checks and 382 activated dependencies.
+At one unit less the same file, line and excerpt fail in either input
+order. Closing a chain yields one report with 999 related sites. Each
+default-chain order runs in its own VM allocation budget. The parser
+depth ceiling remains 64.
+
+A fresh package containing only Blood sources, tests and examples passed
+610 native tests with no Node on PATH, no reference checkout and no server.
+All eight [standalone examples](../README.md#examples) passed with empty
+dependency grants. The [optional schema comparisons](../tests/upstream/README.md#compiled-schema-comparisons)
+cover 20 inputs including seven explicit differences from the pinned
+reference. Injecting a widened return type twice produced identical replay
+records for just `profile_root_first`.
+
+With Blood 0.0.20 (#9858feae) the full 610-test suite also passed debug,
+release, guarded, ASan and UBSan runs. The VM passed the existing 79
+document-tool and printer tests plus all 65 compiler tests. Each native
+parser fuzz test passed 512 seeds and the VM completed 500 arbitrary UTF-8
+cases. Node 22.24.0 reproduced the baseline 256 parser and 12 printer
+comparisons. The parser and printer negative controls isolated `diff_1`
+and `wire_0` respectively on two runs each.
+
+Run these commands alongside the [runtime checks](#runtime-evidence)
+and the [printer checks](#printer-verification).
+
+```sh
+blood test --engine vm -k 'compiler '
+node tests/upstream/schema-differential.mjs .blood/reference
+```
+
+See the [compiler measurements](performance.md#schema-compiler-comparison)
+for compilation, repeated lookups and parser-only costs.
+
 ## Source coverage
 
 - Production line coverage remains unmeasured.

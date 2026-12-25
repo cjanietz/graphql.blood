@@ -1,0 +1,124 @@
+namespace graphql.schema
+
+priv fn interface_cycles(data: Syntax, reg: Registry, mut c: Checks) -> Vec<bool> {
+    let graph = edges(reg.entries.len())
+    for id in 0..reg.entries.len() {
+        let entry = reg.entries[id]
+        if entry.kind != .InterfaceTypeDefinition || entry.ambiguous { continue }
+        for item in entry.interfaces.order {
+            let parent = reg.entries[item]
+            if parent.target is .Some(target) {
+                graph[id].push(Edge { target, at: mark(parent.site, name_at(data.locate(parent.site))) })
+            }
+        }
+    }
+    check_cycles(data, reg, mut c, .Interface, graph)
+}
+
+// Each direct parent must list all its own ancestors. Checking its list once
+// per implementation proves transitivity without enumerating inheritance paths.
+priv fn check_interfaces(data: Syntax, reg: Registry, mut c: Checks) fails { Limit } {
+    let cyclic = interface_cycles(data, reg, mut c)
+    for id in 0..reg.entries.len() {
+        let entry = reg.entries[id]
+        if cyclic[id] || entry.ambiguous { continue }
+        for item in entry.interfaces.order {
+            let parent = reg.entries[item]
+            let .Some(target) = parent.target else { continue }
+            if cyclic[target] || parent.ambiguous { continue }
+            let at = name_at(data.locate(parent.site))
+            for inherited in reg.entries[target].interfaces.order {
+                let ancestor = reg.entries[inherited]
+                let .Some(base) = ancestor.target else { continue }
+                if cyclic[base] { continue }
+                c.charge(at)?
+                if !entry.interfaces.names.contains(ancestor.name) {
+                    let via = name_at(data.locate(ancestor.site))
+                    c.issue("INVALID_INTERFACE", "Must explicitly implement ${ancestor.name} inherited through ${parent.name}",
+                            at, entry.name, .Some(via))
+                }
+            }
+            for field in reg.entries[target].members.order {
+                check_field(data, reg, mut c, id, at, field)?
+            }
+        }
+    }
+}
+
+// Subtyping is a declared relationship. Overlap alone cannot establish it.
+priv fn named_subtype(reg: Registry, candidate: u64, expected: u64) -> bool {
+    if candidate == expected { return true }
+    let a = reg.entries[candidate]
+    let b = reg.entries[expected]
+    if b.kind == .InterfaceTypeDefinition { return a.interfaces.names.contains(b.name) }
+    b.kind == .UnionTypeDefinition && a.kind == .ObjectTypeDefinition && b.members.names.contains(a.name)
+}
+
+// Both nodes are trusted, parser-bounded type references. Only output
+// positions may strengthen nullability or narrow the named type.
+priv fn compatible(reg: Registry, a: graphql.Node, candidate: u64, b: graphql.Node, expected: u64,
+                   invariant: bool) -> bool {
+    if !invariant && a.kind == .NonNullType && b.kind != .NonNullType {
+        return compatible(reg, a.children[0], candidate, b, expected, false)
+    }
+    if a.kind != b.kind { return false }
+    if a.kind == .NamedType {
+        return candidate == expected || (!invariant && named_subtype(reg, candidate, expected))
+    }
+    compatible(reg, a.children[0], candidate, b.children[0], expected, invariant)
+}
+
+priv fn compare_signature(data: Syntax, reg: Registry, mut c: Checks, actual: u64, required: u64) {
+    let .Some(candidate) = reg.entries[actual].target else { return }
+    let .Some(expected) = reg.entries[required].target else { return }
+    let .Some(a) = data.locate(reg.entries[actual].site).child(.Type) else { return }
+    let .Some(b) = data.locate(reg.entries[required].site).child(.Type) else { return }
+    let invariant = reg.entries[actual].kind == .InputValueDefinition
+    if !compatible(reg, a.syntax(), candidate, b.syntax(), expected, invariant) {
+        let message = if invariant { "Argument type must match the interface argument" }
+            else { "Field return type must be a subtype of the interface return type" }
+        c.issue("INVALID_INTERFACE", message, a, reg.coordinate(actual), .Some(b))
+    }
+}
+
+priv fn check_field(data: Syntax, reg: Registry, mut c: Checks, owner: u64,
+                    at: graphql.LocatedNode, required: u64) fails { Limit } {
+    let contract = reg.entries[required]
+    let field = name_at(data.locate(contract.site))
+    c.charge(field)?
+    if contract.ambiguous { return }
+    let .Some(id) = reg.entries[owner].members.names.lookup(contract.name) else {
+        c.issue("INVALID_INTERFACE", "Missing interface field ${contract.name}", at, reg.coordinate(owner), .Some(field))
+        return
+    }
+    let actual = reg.entries[id]
+    if actual.ambiguous { return }
+    compare_signature(data, reg, mut c, id, required)
+    if actual.deprecation is .Some(i) && contract.deprecation.is_none() {
+        let annotation = name_at(use_node(data, actual.applications[i]))
+        c.issue("INVALID_INTERFACE", "The interface field must also be deprecated", annotation,
+                reg.coordinate(id), .Some(field))
+    }
+    for arg in contract.members.order {
+        let expected = reg.entries[arg]
+        let name = name_at(data.locate(expected.site))
+        c.charge(name)?
+        if expected.ambiguous { continue }
+        if actual.members.names.lookup(expected.name) is .Some(item) {
+            if !reg.entries[item].ambiguous { compare_signature(data, reg, mut c, item, arg) }
+        } else {
+            c.issue("INVALID_INTERFACE", "Missing interface argument ${expected.name}", name_at(data.locate(actual.site)),
+                    reg.coordinate(id), .Some(name))
+        }
+    }
+    for arg in actual.members.order {
+        let extra = reg.entries[arg]
+        if contract.members.names.contains(extra.name) { continue }
+        let loc = data.locate(extra.site)
+        c.charge(name_at(loc))?
+        if graphql.ast.required(loc.syntax()) == .Some(true) {
+            c.issue("INVALID_INTERFACE", "Additional arguments must be optional", name_at(loc),
+                    reg.coordinate(arg), .Some(field))
+        }
+    }
+}

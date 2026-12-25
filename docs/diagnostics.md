@@ -85,3 +85,86 @@ location. A zero issue budget still records failure and truncation.
 Graph failures retain their [document codes](#document-reports), including
 `SPREAD_LIMIT`. Use the original index or tree to retry with different
 limits. No failure publishes a partial document.
+
+## Schema compilation
+
+A schema error returns a failed `DocumentReport`. Compilation uses the
+same [ordering and location rules](#document-reports) as source loading.
+Inspect `coordinate` when the issue concerns a named declaration.
+Only the loader can set `parser_kind`. Compilation retains each file
+needed for a reported primary or related location once.
+
+| Code | Meaning |
+| --- | --- |
+| `EXPECTED_SDL` | An operation or fragment occurs in the schema input. The primary range covers the executable definition. |
+| `MISSING_QUERY_ROOT` | No query root is available. Empty input has a synthetic origin with no position. |
+| `SCHEMA_LIMIT` | The first source definition or work item outside a [compilation allowance](api.md#schema-compilation). |
+| `DUPLICATE_TYPE`, `DUPLICATE_DIRECTIVE`, `DUPLICATE_SCHEMA` | Repeated base in one namespace, with the original declaration related. |
+| `INVALID_EXTENSION_TARGET` | Missing base or mismatched kind. A mismatched base is related. |
+| `DUPLICATE_MEMBER` | A repeated field, argument, enum value, union member or implemented interface. |
+| `DUPLICATE_ROOT` | A second mapping for an operation, including replacement of a conventional root. |
+| `INVALID_ROOT` | A non-object root or reuse of one object for multiple operations. |
+| `UNKNOWN_TYPE` | A named type reference cannot be resolved. |
+| `RESERVED_NAME` | A user declaration starts with two underscores. |
+| `BUILTIN_CONFLICT` | A declaration conflicts with a standard definition. |
+| `EMPTY_TYPE` | A merged type lacks required members. |
+| `INVALID_TYPE_POSITION` | An output was used as an input or the reverse. |
+| `INVALID_UNION_MEMBER` | A union member is not an object. |
+| `INVALID_INTERFACE` | A target is not an interface or an implementer violates its contract. |
+
+For a repeated `User.name`, the extension in `posts.graphqls` is primary
+even though the base in `root.graphqls` sorts later. Both `excerpt(0)`
+and `related_excerpt(0, 0)` recover `name`. The coordinate is `User.name`.
+An unknown `Post` inside `[Post!]!` on `User.posts` highlights just `Post`.
+There is no second error about its output category.
+
+### SDL directives
+
+| Code | Meaning |
+| --- | --- |
+| `UNKNOWN_DIRECTIVE` | No matching directive definition. Its arguments are skipped. |
+| `INVALID_DIRECTIVE` | The application is misplaced, repeated on a merged target, or deprecates a required input. |
+| `INVALID_DIRECTIVE_ARGUMENT` | Unknown, duplicate, missing or invalid application argument. |
+| `DIRECTIVE_CYCLE` | A definition or extension references the directive again, possibly through an argument type or annotation. Related locations trace the cycle. |
+
+`@deprecated` accepts a non-null reason with a default. Explicit null
+fails even though omission succeeds. A user-supplied standard directive
+with an incompatible signature produces `BUILTIN_CONFLICT`.
+
+### Schema inputs
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_DEFAULT` | An invalid constant in an input field or argument default. |
+| `INVALID_CUSTOM_SCALAR` | Strict mode lacked a checker or the checker rejected this literal. |
+| `INVALID_ONE_OF` | An extension introduced OneOf status or a OneOf field is non-null or has a default. |
+| `INPUT_CYCLE` | A required dependency or every OneOf choice prevents a finite value. |
+| `DEFAULT_CYCLE` | Expanding an omitted input field repeats a default. |
+
+For a nested mistake the primary range highlights the bad constant or
+key. A missing required key highlights its containing object. The
+coordinate names the declaration that owns the default or directive use.
+Applications use `INVALID_DIRECTIVE_ARGUMENT` for malformed ordinary
+constants. Cycle reports identify a closing dependency and retain the
+other sites of one witness per cyclic component. See the
+[input examples](api.md#constants-and-custom-scalars).
+
+### Interfaces
+
+`INTERFACE_CYCLE` identifies the reference closing an inheritance
+cycle, including one introduced by an extension. Related origins trace
+the path from the starting interface. A self-reference relates the
+original declaration.
+
+`INVALID_INTERFACE` identifies the implementation and relates the
+contract. If `Resource` implements `Node` and `Post` lists only `Resource`,
+the primary excerpt is `Resource` at coordinate `Post`. The related
+excerpt is `Node` on `Resource`. List both parents explicitly.
+
+For `items(n: Int): [Node]`, an implementation must include `n: Int`.
+Changing it to `n: Int!` highlights `Int!` at `Query.items(n:)` and
+relates `Int` on the interface. An extra `limit: Int! = 10` is optional.
+Removing its default reports `Query.items(limit:)`. The return type may
+narrow to `[Post!]!` when `Post` implements `Node`. Deprecating just the
+implementation field highlights `deprecated` and relates the current
+interface field. See [type relationships](api.md#type-relationships).

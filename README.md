@@ -3,14 +3,15 @@
 A dependency-free Blood parser for executable GraphQL documents, schema
 definitions and extensions, standalone values, type references and schema
 coordinates. It targets the [September 2026 grammar](https://spec.graphql.org/September2026/).
-Parsing checks syntax only. It does not resolve types, validate a schema,
-execute operations or enable experimental fragment arguments.
+Parsing checks syntax only. Compile SDL separately for type resolution and
+schema validation. Execution and experimental fragment arguments are unsupported.
 
 Use the optional [document tools](docs/api.md#named-source-sets) to load
 named files from memory, check fragment links across files and find the
 fragments used by one operation. Each location keeps its original source.
 The [versioned printer](docs/api.md#executable-printing) writes deterministic
-UTF-8 from parsed or constructed syntax.
+UTF-8 from parsed or constructed syntax. The [schema compiler](docs/api.md#schema-compilation)
+links named SDL files and provides read-only access to the resulting schema.
 
 ## Install from GitHub
 
@@ -30,8 +31,8 @@ git clone https://github.com/cjanietz/graphql.blood.git graphql
 ## Use a local checkout
 
 Use Blood 0.0.20 and Clang 16 or newer. From the repository root run
-`sh tests/consumer.sh` to compile the seven examples in a temporary workspace.
-The test runner expects seven passing checks and removes its workspace on exit.
+`sh tests/consumer.sh` to compile the eight examples in a temporary workspace.
+The test runner expects one passing check per example and removes its workspace on exit.
 
 For your own workspace, put this checkout in a directory named `graphql`
 beside your `client` package. At their common parent, set workspace.blood to
@@ -50,9 +51,11 @@ Copy any example into client as a file ending in `_tests.blood` and run
 - [Limit tokens and disable spans](examples/options.blood.example)
 - [Inspect types and follow a spread to a variable in another file](examples/documents.blood.example)
 - [Print GraphQL syntax and handle a byte limit](examples/printing.blood.example)
+- [Compile a schema and inspect a report](examples/compiled_schema.blood.example)
 
-These use the public `graphql`, `graphql.ast` and `graphql.print` namespaces. Helpers such as compare_locations
-in the library tests are internal. See the [API and limits](docs/api.md),
+These use the public `graphql`, `graphql.ast`, `graphql.print` and
+`graphql.schema` namespaces. Helpers such as `compare_locations` in the
+library tests are internal. See the [API and limits](docs/api.md),
 [tree guide](docs/ast.md) and [diagnostics](docs/diagnostics.md).
 
 ## Development
@@ -85,6 +88,7 @@ the MIT notice, reproducible fuzzing and differential testing.
 | Exclusions | 66 individually documented in [the manifest](tests/upstream/manifest.json) |
 | September 2026 Appendix C | 111 of 111 named productions have passing examples |
 | Version 1 printer | 43 [independent native cases](docs/conformance.md#printer-verification) |
+| Schema compiler | 65 [independent native cases](docs/conformance.md#schema-compiler-verification) |
 | Production lines and branches | Unmeasured with Blood 0.0.20 |
 
 The production checklist records example coverage. It cannot establish that

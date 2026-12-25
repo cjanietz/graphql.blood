@@ -1,0 +1,114 @@
+namespace graphql.schema
+
+priv fn compile_files(files: Vec<graphql.SourceInput>, options: CompileOptions) -> Result<Schema, graphql.DocumentReport> {
+    match move graphql.load_sources(files, graphql.Options {}, 10) {
+        .Ok(sources) => compile(move sources, options),
+        .Err(report) => .Err(move report)
+    }
+}
+
+priv fn file(name: str, text: str) -> graphql.SourceInput {
+    graphql.SourceInput { name: name.clone(), text: text.clone() }
+}
+
+priv fn checked(sdl: str) -> Result<Schema, graphql.DocumentReport> {
+    compile_files([file("schema.graphqls", sdl)], CompileOptions { max_issues: 20 })
+}
+
+test "compiler owned schema" {
+    let .Ok(s) = checked("type Query { id: ID }") else { assert false
+        return }
+    let v = s.view()
+    assert v.root("mutation").is_none()
+    let .Some(q) = v.root("query") else { assert false
+        return }
+    assert q.name() == "Query"
+    assert q.located().original() == .Some("type Query { id: ID }")
+    assert compile_files([], CompileOptions {}).is_err()
+}
+
+test "compiler report origins" {
+    let .Err(empty) = compile_files([], CompileOptions {}) else { assert false
+        return }
+    assert empty.issues()[0].code == "MISSING_QUERY_ROOT"
+    assert empty.issues()[0].primary == graphql.Origin.Synthetic
+    assert empty.position(0).is_none() && empty.excerpt(0).is_none()
+    let .Err(report) = checked("{ id } type Query { id: ID } fragment F on Query { id }") else {
+        assert false
+        return
+    }
+    assert report.issues().len() == 2 && !report.truncated()
+    for i in 0..report.issues().len() {
+        let issue = report.issues()[i]
+        assert issue.code == "EXPECTED_SDL" && issue.severity == .Error
+        assert issue.parser_kind.is_none() && issue.coordinate.is_none()
+    }
+    assert report.position(0) is .Some(p) && p.offset == 0
+    assert report.excerpt(0) == .Some("{ id }")
+    assert report.excerpt(1) == .Some("fragment F on Query { id }")
+}
+
+test "compiler inclusive budgets" {
+    let files: Vec<graphql.SourceInput> = [file("a", "type Query { id: ID }")]
+    assert compile_files(files, CompileOptions { max_definitions: 1, max_work: 6, max_issues: 0 }).is_ok()
+    let .Err(short) = compile_files(files, CompileOptions { max_work: 5 }) else { assert false
+        return }
+    assert short.issues()[0].code == "SCHEMA_LIMIT" && short.excerpt(0) == .Some("ID")
+    let .Err(none) = compile_files(files, CompileOptions { max_definitions: 0 }) else { assert false
+        return }
+    assert none.issues()[0].code == "SCHEMA_LIMIT" && none.position(0) is .Some(p) && p.offset == 0
+    files.push(file("b", "extend type Query { name: String }"))
+    let .Err(extra) = compile_files(files, CompileOptions { max_definitions: 1 }) else { assert false
+        return }
+    assert extra.excerpt(0) == .Some("extend type Query { name: String }")
+    let .Err(silent) = compile_files(files, CompileOptions { max_work: 0, max_issues: 0 }) else {
+        assert false
+        return
+    }
+    assert silent.failed() && silent.truncated() && silent.issues().is_empty()
+}
+
+priv fn has_code(report: graphql.DocumentReport, code: str) -> bool {
+    for i in 0..report.issues().len() {
+        if report.issues()[i].code == code { return true }
+    }
+    false
+}
+
+priv fn rejects(sdl: str, code: str) needs { std.test.Asserts } {
+    let .Err(report) = checked(sdl) else { assert false
+        return }
+    assert has_code(report, code)
+}
+
+test "compiler separate namespaces" {
+    let files: Vec<graphql.SourceInput> = [
+        file("a", "type Query { item: Item }"),
+        file("b", "directive @Item on OBJECT type Item @Item { next: Item } type item { id: ID }")
+    ]
+    let .Ok(s) = compile_files(files, CompileOptions {}) else { assert false
+        return }
+    assert s.registry.types.contains("Item") && s.registry.types.contains("item")
+    assert s.registry.directives.contains("Item") && !s.registry.directives.contains("item")
+    let mixed = "type Query { id: ID } query Q { id } fragment F on Query { id }"
+    assert graphql.parse(mixed).is_ok()
+    assert graphql.load_sources([file("mixed", mixed)], graphql.Options {}, 1).is_ok()
+    rejects(mixed, "EXPECTED_SDL")
+}
+
+test "compiler duplicate base declarations" {
+    let body = "schema { query: Query } type Query { id: ID } directive @d on OBJECT"
+    let .Err(report) = compile_files([file("z", body), file("a", body)], CompileOptions { max_issues: 5 }) else {
+        assert false
+        return
+    }
+    assert report.issues().len() == 3
+    assert report.issues()[0].code == "DUPLICATE_SCHEMA" && report.issues()[0].coordinate.is_none()
+    assert report.issues()[1].code == "DUPLICATE_TYPE" && report.issues()[1].coordinate == .Some("Query")
+    assert report.issues()[2].code == "DUPLICATE_DIRECTIVE" && report.issues()[2].coordinate == .Some("@d")
+    for i in 0..3 {
+        assert report.issues()[i].primary is .Source { name, .. } && name == "z"
+        assert report.issues()[i].related[0] is .Source { name, .. } && name == "a"
+        assert report.excerpt(i) == report.related_excerpt(i, 0)
+    }
+}

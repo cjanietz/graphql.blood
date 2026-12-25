@@ -1,0 +1,143 @@
+namespace graphql.schema
+
+test "compiler ordered application lookups" {
+    let extra = "extend type Query { b: ID }"
+    let base = "scalar Date type Query { z: String a: Date } enum Color { RED } scalar date"
+    let .Ok(s) = compile_files([file("z", base), file("a", extra)], CompileOptions {}) else {
+        assert false
+        return
+    }
+    let v = s.view()
+    let names = ["Color","Date","Query","date"]
+    let types = v.types()
+    assert types.len() == 4 && types.at(4).is_none()
+    for i in 0..4 { assert types.at(i) is .Some(d) && d.name() == names[i] }
+    let .Some(q) = v.definition("Query") else { assert false
+        return }
+    assert q.kind() == .ObjectTypeDefinition && q.extension_count() == 1
+    assert q.extension_at(0) is .Some(e) && e.original() == .Some(extra.clone())
+    assert q.extension_at(1).is_none()
+    assert q.members().len() == 3
+    for i in 0..3 {
+        let fields = ["z","a","b"]
+        assert q.members().at(i) is .Some(f) && f.name() == fields[i]
+    }
+    assert v.enum_value("Color", "RED") is .Some(red) && red.coordinate() == .Some("Color.RED")
+    assert v.definition("Color") is .Some(color) && color.is_leaf() && color.is_input() && color.is_output()
+    assert v.definition("ID") is .Some(id) && id.origin() == .Synthetic
+    assert v.definition("query").is_none() && v.definition("__Root").is_none()
+    assert v.input_field("Query","a").is_none() && v.field("Date","x").is_none()
+    assert v.argument("Query","a","x").is_none() && v.enum_value("Query","a").is_none()
+}
+
+test "compiler structural input metadata" {
+    let sdl = "\"Schema docs\" schema { query: Query } input Data { count: Int! = 2 }
+        directive @tag(tag: String!) on OBJECT
+        type Query { \"\" f(a: Int b: Int = null c: Boolean! = false d: ID!): [[DataOut!]!]! }
+        type DataOut { id: ID }"
+    let .Ok(s) = checked(sdl) else { assert false
+        return }
+    let v = s.view()
+    assert v.schema().description() is .Some(doc) && doc == "Schema docs"
+    assert v.definition("Query") is .Some(q) && q.description().is_none()
+    let .Some(f) = v.field("Query","f") else { assert false
+        return }
+    assert f.description() is .Some(empty) && empty.is_empty()
+    assert f.required().is_none()
+    let .Some(t) = f.type_ref() else { assert false
+        return }
+    assert t.syntax().kind == .NonNullType && !t.nullable() && t.text() == "[[DataOut!]!]!"
+    assert t.definition().is_composite() && t.definition().is_output() && !t.definition().is_input()
+    let .Some(inner) = t.element_type() else { assert false
+        return }
+    assert !inner.nullable() && inner.text() == "[DataOut!]!"
+    assert inner.element_type() is .Some(item) && !item.nullable() && item.definition().name() == "DataOut"
+    assert v.input_field("Data","count") is .Some(count) && count.required() == .Some(false)
+    assert v.directive_argument("tag","tag") is .Some(tag) && tag.coordinate() == .Some("@tag(tag:)") && tag.required() == .Some(true)
+    assert v.directive_argument("tag","unknown").is_none() && v.directive("Tag").is_none()
+    let names = ["a","b","c","d"]
+    for i in 0..4 {
+        let .Some(arg) = v.argument("Query","f",names[i]) else { assert false
+            return }
+        assert arg.required() == .Some(i == 3)
+        if i == 1 { assert arg.default_value() is .Some(n) && n.syntax().kind == .NullValue }
+        else if i == 2 { assert arg.default_value() is .Some(b) && b.original() == .Some("false") }
+        else { assert arg.default_value().is_none() }
+    }
+}
+
+test "compiler abstract declaration members" {
+    let .Ok(s) = checked("interface N { id: ID } type Query implements N { id: ID } union U = Query") else {
+        assert false
+        return
+    }
+    let v = s.view()
+    assert v.field("U","Query").is_none() && v.field("N","id").is_some()
+    let .Some(u) = v.definition("U") else { assert false
+        return }
+    assert u.members().at(0) is .Some(item) && item.type_ref() is .Some(obj) && obj.definition().name() == "Query"
+    let .Some(q) = v.root("query") else { assert false
+        return }
+    assert q.interfaces().at(0) is .Some(n) && n.type_ref() is .Some(t) && t.definition().name() == "N"
+}
+
+priv fn profile(reverse: bool, missing: bool) -> Result<Schema, graphql.DocumentReport> {
+    let root = "type Query { user(id: ID!): User }\ntype User { name: String! }"
+    let posts = "extend type User { nickname: String posts(first: Int!): [Post!]! }"
+    if !missing { posts.push("\ntype Post { title: String! }") }
+    let files: Vec<graphql.SourceInput> = [file("root.graphqls", root), file("posts.graphqls", posts)]
+    if reverse { files.swap(0, 1) }
+    compile_files(files, CompileOptions { max_issues: 10 })
+}
+
+priv fn check_signature(found: Option<Declaration>, source: str, expected: str) needs { std.test.Asserts } {
+    let .Some(d) = found else { assert false
+        return }
+    assert d.origin() is .Source { name, .. } && name == source
+    assert d.type_ref() is .Some(t) && t.text() == expected
+}
+
+test "compiler Profile in both file orders" {
+    for reverse in [false, true] {
+        let .Ok(s) = profile(reverse, false) else { assert false
+            return }
+        let v = s.view()
+        assert v.root("query") is .Some(q) && q.name() == "Query"
+        check_signature(v.field("Query","user"), "root.graphqls", "User")
+        check_signature(v.argument("Query","user","id"), "root.graphqls", "ID!")
+        assert v.argument("Query","user","id") is .Some(id) && id.required() == .Some(true)
+        let .Some(user) = v.definition("User") else { assert false
+            return }
+        assert user.origin() is .Source { name, .. } && name == "root.graphqls"
+        let fields = ["name","nickname","posts"]
+        let types = ["String!","String","[Post!]!"]
+        assert user.members().len() == 3
+        for i in 0..3 {
+            assert user.members().at(i) is .Some(f) && f.name() == fields[i]
+            let source = if i == 0 { "root.graphqls" } else { "posts.graphqls" }
+            check_signature(v.field("User", fields[i]), source, types[i])
+        }
+        let .Some(posts) = v.field("User","posts") else { assert false
+            return }
+        assert posts.located().original() == .Some("posts(first: Int!): [Post!]!")
+        assert posts.type_ref() is .Some(t) && t.definition().name() == "Post" && !t.nullable()
+        let .Some(first) = v.argument("User","posts","first") else { assert false
+            return }
+        check_signature(.Some(first), "posts.graphqls", "Int!")
+        assert first.coordinate() == .Some("User.posts(first:)") && first.required() == .Some(true)
+        assert first.located().original() == .Some("first: Int!")
+        check_signature(v.field("Post","title"), "posts.graphqls", "String!")
+    }
+}
+
+test "compiler Profile missing Post" {
+    for reverse in [false, true] {
+        let .Err(report) = profile(reverse, true) else { assert false
+            return }
+        assert report.issues().len() == 1
+        let issue = report.issues()[0]
+        assert issue.code == "UNKNOWN_TYPE" && issue.coordinate == .Some("User.posts")
+        assert issue.primary is .Source { name, .. } && name == "posts.graphqls"
+        assert report.excerpt(0) == .Some("Post")
+    }
+}

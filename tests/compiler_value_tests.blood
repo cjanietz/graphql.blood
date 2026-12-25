@@ -1,0 +1,161 @@
+namespace graphql.schema
+
+priv fn constant_case(typ: str, literal: str, valid: bool) needs { std.test.Asserts } {
+    let source = "type Query { id(v: $typ = $literal): ID }"
+    if valid { assert checked(source).is_ok() }
+    else { rejects(source, "INVALID_DEFAULT") }
+}
+
+test "compiler numeric constants" {
+    for number in ["-2147483648","2147483647","0","-0"] {
+        constant_case("Int", number, true)
+        constant_case("Float", number, true)
+    }
+    for number in ["-2147483649","2147483648","1.0","1e10","1234567890123456789012345"] {
+        constant_case("Int", number, false)
+        constant_case("Float", number, true)
+    }
+    constant_case("Float", "1e9999", false)
+    constant_case("Float", "\"42\"", false)
+    constant_case("ID", "1234567890123456789012345", true)
+    constant_case("ID", "1.0", false)
+}
+
+test "compiler constant literal kinds" {
+    constant_case("String", "\"true\"", true)
+    constant_case("String", "true", false)
+    constant_case("Boolean", "false", true)
+    constant_case("Boolean", "\"false\"", false)
+    constant_case("ID!", "\"x\"", true)
+    constant_case("ID", "true", false)
+    constant_case("Int", "null", true)
+    constant_case("Int!", "null", false)
+    let e = "enum State { OPEN CLOSED }"
+    assert checked("$e type Query { q(v: State = OPEN): ID }").is_ok()
+    for value in ["OTHER","\"OPEN\"","true"] {
+        rejects("$e type Query { q(v: State = $value): ID }", "INVALID_DEFAULT")
+    }
+}
+
+test "compiler defaults and list coercion" {
+    for value in ["1","[1,2]","[[1],[2,3]]","[]","[[1],2]"] {
+        constant_case("[[Int!]!]!", value, true)
+    }
+    for value in ["null","[null]","[[null]]","[[1],\"2\"]"] {
+        constant_case("[[Int!]!]!", value, false)
+    }
+    constant_case("[Int]", "[null]", true)
+    constant_case("Int", "[1]", false)
+    rejects("type Query { id: ID } input I { n: Int = false }","INVALID_DEFAULT")
+    rejects("type Query { id: ID } directive @d(n: Int = false) on OBJECT","INVALID_DEFAULT")
+    let d = "directive @size(n: Int!) on FIELD_DEFINITION"
+    let .Err(bad) = checked("$d type Query { f: ID @size(n: \"3\") }") else { assert false
+        return }
+    assert bad.issues().len() == 1 && bad.issues()[0].code == "INVALID_DIRECTIVE_ARGUMENT"
+    assert bad.excerpt(0) == .Some("\"3\"") && bad.issues()[0].coordinate == .Some("Query.f")
+}
+
+test "compiler input object keys and omissions" {
+    let page = "input Page { limit: Int! = 10 tags: [String!]! }"
+    let prefix = "$page type Query { search(p: Page = "
+    for good in ["{tags: \"news\"}","{tags: [] limit: 3}","null"] {
+        assert checked("$prefix$good): ID }").is_ok()
+    }
+    for bad in ["{}","{tags: [null]}","{tags: [] limit: null}","{tags: [] extra: 0}","true"] {
+        rejects("$prefix$bad): ID }", "INVALID_DEFAULT")
+    }
+    let .Err(report) = checked("$prefix{tags: [] tags: []}): ID }") else { assert false
+        return }
+    assert report.issues().len() == 1
+    assert report.excerpt(0) == .Some("tags") && report.related_excerpt(0,0) == .Some("tags")
+    assert report.issues()[0].coordinate == .Some("Query.search(p:)")
+}
+
+test "compiler innermost constant sites" {
+    let page = "input Page { filter: Filter! } input Filter { ids: [ID!]! }"
+    let d = "directive @d(p: Page) on OBJECT"
+    let value = "{filter: {ids: [1, false]}}"
+    let .Err(report) = checked("$page $d type Query @d(p: $value) { search(p: Page = $value): ID }") else {
+        assert false
+        return
+    }
+    assert report.issues().len() == 2
+    assert report.issues()[0].code == "INVALID_DIRECTIVE_ARGUMENT" && report.issues()[0].coordinate == .Some("Query")
+    assert report.issues()[1].code == "INVALID_DEFAULT" && report.issues()[1].coordinate == .Some("Query.search(p:)")
+    assert report.excerpt(0) == .Some("false") && report.excerpt(1) == .Some("false")
+    let .Err(missing) = checked("$page type Query { search(p: Page = {filter: {}}): ID }") else { assert false
+        return }
+    assert missing.excerpt(0) == .Some("{}")
+}
+
+priv fn with_date(expected: str) -> Result<Schema, graphql.DocumentReport> {
+    let source = "scalar Date type Query { date(d: Date = \"today\"): Date }"
+    let files: Vec<graphql.SourceInput> = [file("a", source)]
+    match move graphql.load_sources(files, graphql.Options {}, 1) {
+        .Ok(sources) => compile_with(move sources, CompileOptions {}, |name, node| {
+            name == "Date" && node.kind == .StringValue && node.value == expected
+        }),
+        .Err(report) => .Err(move report)
+    }
+}
+
+test "compiler custom scalar checker" {
+    let prefix = "scalar Date type Query { date(d: Date"
+    assert checked("$prefix): Date }").is_ok()
+    assert checked("$prefix = null): Date }").is_ok()
+    rejects("$prefix = \"today\"): Date }", "INVALID_CUSTOM_SCALAR")
+    let .Ok(s) = with_date("today") else { assert false
+        return }
+    assert s.view().unchecked_count() == 0 && s.view().unchecked_at(0).is_none()
+    let .Err(bad) = with_date("tomorrow") else { assert false
+        return }
+    assert bad.issues()[0].coordinate == .Some("Query.date(d:)") && bad.excerpt(0) == .Some("\"today\"")
+    assert bad.issues()[0].code == "INVALID_CUSTOM_SCALAR"
+}
+
+test "compiler opaque scalar paths" {
+    let base = "scalar Date input Filter { dates: [Date!] } directive @d(n: Date) on OBJECT type Query { id: ID }"
+    let extra = "extend type Query @d(n: 10) { find(f: Filter = {dates: [\"now\",\"later\"]}): Int }"
+    let opts = CompileOptions { scalar_policy: .Opaque }
+    let .Ok(s) = compile_files([file("root",base),file("extra",extra)], opts) else { assert false
+        return }
+    let v = s.view()
+    assert v.unchecked_count() == 3 && v.unchecked_at(3).is_none()
+    let raw = ["10","\"now\"","\"later\""]
+    for i in 0..3 {
+        let .Some(item) = v.unchecked_at(i) else { assert false
+            return }
+        assert item.scalar() == "Date"
+        assert item.coordinate() == .Some(if i == 0 { "Query" } else { "Query.find(f:)" })
+        assert item.literal().original() == .Some(raw[i].clone())
+        assert item.literal().origin() is .Source { name, .. } && name == "extra"
+    }
+    let .Err(report) = compile_files([file("root",base),file("extra",extra.replace("\"now\"","null"))], opts) else {
+        assert false
+        return
+    }
+    assert report.issues()[0].code == "INVALID_DEFAULT" && report.excerpt(0) == .Some("null")
+}
+
+test "compiler OneOf declarations and extensions" {
+    let q = "type Query { id: ID }"
+    let one = "input Key @oneOf { id: ID }"
+    rejects("$q input Key @oneOf { id: ID! }", "INVALID_ONE_OF")
+    rejects("$q input Key @oneOf { id: ID = null }", "INVALID_ONE_OF")
+    rejects("$q input Key { id: ID } extend input Key @oneOf", "INVALID_ONE_OF")
+    rejects("$q $one extend input Key { x: Int = 0 }", "INVALID_ONE_OF")
+    rejects("$q $one extend input Key { x: Int! }", "INVALID_ONE_OF")
+    assert checked("$q $one extend input Key { x: Int }").is_ok()
+}
+
+test "compiler OneOf constants" {
+    let k = "input Key @oneOf { id: ID slug: String }"
+    let q = "$k type Query { search(k: Key = "
+    assert checked("$q{id: 1}): ID }").is_ok()
+    assert checked("$q null): ID }").is_ok()
+    for bad in ["{}","{ id: null }","{ id: 1 slug: \"s\" }","{ no: 2 }"] {
+        rejects("$q$bad): ID }", "INVALID_DEFAULT")
+    }
+    let use_key = "$k directive @d(k: Key) on OBJECT type Query @d(k: {slug: null}) { id: ID }"
+    rejects(use_key, "INVALID_DIRECTIVE_ARGUMENT")
+}

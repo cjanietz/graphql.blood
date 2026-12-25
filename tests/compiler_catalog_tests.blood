@@ -1,0 +1,173 @@
+namespace graphql.schema
+
+test "compiler standard scalar identities" {
+    let .Ok(s) = checked("type Query { i: Int b: Boolean s: String n: Float id: ID }") else {
+        assert false
+        return
+    }
+    for key in ["Int","Float","Boolean","String","ID"] {
+        let .Some(id) = s.registry.types.lookup(key) else { assert false
+            return }
+        let loc = s.data.locate(s.registry.entries[id].site)
+        assert loc.syntax().kind == .ScalarTypeDefinition && loc.origin() == .Synthetic
+        assert loc.original().is_none() && loc.position().is_none()
+    }
+    rejects("type Query { x: ID } scalar String", "BUILTIN_CONFLICT")
+    rejects("type Query { x: ID } type Int { y: ID }", "BUILTIN_CONFLICT")
+}
+
+test "compiler reserved names" {
+    let q = "type Query { id: ID }"
+    for extra in ["type __Type { x: Int }", "directive @__d on OBJECT", "extend type Query { __f: ID }",
+                  "extend type Query { f(__x: String): ID }", "directive @d(__v: Int) on OBJECT",
+                  "input I { __x: ID }", "enum E { __V }", "interface A { __f: ID }"] {
+        rejects("$q $extra", "RESERVED_NAME")
+    }
+    assert checked("$q type _User { _id: ID } directive @Int on OBJECT").is_ok()
+}
+
+test "compiler standard directives" {
+    let .Ok(s) = checked("type Query { id: ID }") else { assert false
+        return }
+    let v = s.view()
+    assert v.directives().len() == 5
+    for name in ["skip","include"] {
+        let .Some(d) = v.directive(name) else { assert false
+            return }
+        assert d.origin() == .Synthetic && !d.repeatable() && d.members().len() == 1
+        assert d.allows("FIELD") && d.allows("FRAGMENT_SPREAD") && d.allows("INLINE_FRAGMENT")
+        assert !d.allows("FIELD_DEFINITION")
+        let .Some(arg) = v.directive_argument(name, "if") else { assert false
+            return }
+        assert arg.required() == .Some(true) && arg.type_ref() is .Some(t) && t.text() == "Boolean!"
+    }
+    assert v.directive("specifiedBy") is .Some(d) && d.allows("SCALAR")
+    assert v.directive_argument("specifiedBy","url") is .Some(u) && u.type_ref() is .Some(t) && t.text() == "String!"
+    assert v.directive("oneOf") is .Some(one) && one.allows("INPUT_OBJECT") && one.members().len() == 0
+    assert v.directive("deprecated") is .Some(d) && d.allows("DIRECTIVE_DEFINITION")
+    let .Some(reason) = v.directive_argument("deprecated","reason") else { assert false
+        return }
+    assert reason.type_ref() is .Some(t) && t.text() == "String!"
+    assert reason.required() == .Some(false)
+    assert reason.default_value() is .Some(n) && n.syntax().value == "No longer supported" && n.origin() == .Synthetic
+}
+
+test "compiler reconcile explicit standard directives" {
+    let q = "type Query { id: ID }"
+    let skip = "directive @skip(if: Boolean!) on FIELD | INLINE_FRAGMENT | FRAGMENT_SPREAD"
+    let .Ok(s) = checked("$q $skip") else { assert false
+        return }
+    assert s.view().directives().len() == 5
+    assert s.view().directive("skip") is .Some(d) && d.located().original() == .Some(skip.clone())
+    let loc = "FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE | DIRECTIVE_DEFINITION"
+    let prefix = "directive @deprecated(reason: String! ="
+    assert checked("$q $prefix \"No longer supported\") on $loc").is_ok()
+    rejects("$q $prefix \"other\") on $loc", "BUILTIN_CONFLICT")
+    rejects("$q directive @skip(if: Boolean) on FIELD | INLINE_FRAGMENT | FRAGMENT_SPREAD", "BUILTIN_CONFLICT")
+    rejects("$q directive @include(if: Boolean!) on FIELD", "BUILTIN_CONFLICT")
+    rejects("$q directive @oneOf repeatable on INPUT_OBJECT", "BUILTIN_CONFLICT")
+    rejects("$q directive @specifiedBy on SCALAR", "BUILTIN_CONFLICT")
+}
+
+// Separate SDL fixture for the September 2026 introspection schema. Read with
+// the grammar alone so mismatches in the catalog builder cannot mask errors.
+priv fn introspection_fixture() -> str {
+    "type __Schema {
+        description: String types: [__Type!]! queryType: __Type! mutationType: __Type subscriptionType: __Type
+        directives(includeDeprecated: Boolean! = false): [__Directive!]!
+    }
+    type __Type {
+        kind: __TypeKind! name: String description: String specifiedByURL: String
+        fields(includeDeprecated: Boolean! = false): [__Field!] interfaces: [__Type!] possibleTypes: [__Type!]
+        enumValues(includeDeprecated: Boolean! = false): [__EnumValue!]
+        inputFields(includeDeprecated: Boolean! = false): [__InputValue!] ofType: __Type isOneOf: Boolean
+    }
+    enum __TypeKind { SCALAR OBJECT INTERFACE UNION ENUM INPUT_OBJECT LIST NON_NULL }
+    type __Field {
+        name: String! description: String args(includeDeprecated: Boolean! = false): [__InputValue!]!
+        type: __Type! isDeprecated: Boolean! deprecationReason: String
+    }
+    type __InputValue {
+        name: String! description: String type: __Type! defaultValue: String isDeprecated: Boolean! deprecationReason: String
+    }
+    type __EnumValue { name: String! description: String isDeprecated: Boolean! deprecationReason: String }
+    type __Directive {
+        name: String! description: String isRepeatable: Boolean! locations: [__DirectiveLocation!]!
+        args(includeDeprecated: Boolean! = false): [__InputValue!]! isDeprecated: Boolean! deprecationReason: String
+    }
+    enum __DirectiveLocation {
+        QUERY MUTATION SUBSCRIPTION FIELD FRAGMENT_DEFINITION FRAGMENT_SPREAD INLINE_FRAGMENT VARIABLE_DEFINITION
+        SCHEMA SCALAR OBJECT FIELD_DEFINITION ARGUMENT_DEFINITION INTERFACE UNION ENUM ENUM_VALUE
+        INPUT_OBJECT INPUT_FIELD_DEFINITION DIRECTIVE_DEFINITION
+    }"
+}
+
+test "compiler complete introspection schema" {
+    let .Ok(t) = graphql.parse(introspection_fixture()) else { assert false
+        return }
+    let .Ok(s) = checked("type Query { id: ID }") else { assert false
+        return }
+    let v = s.view()
+    assert t.root.children.len() == 8 && v.types().len() == 1
+    let filters = 0u64
+    for node in t.root.children {
+        let .Some(key) = graphql.ast.name(node) else { assert false
+            return }
+        let .Some(d) = v.definition(key) else { assert false
+            return }
+        assert d.kind() == node.kind && d.origin() == .Synthetic && d.located().position().is_none()
+        assert d.members().len() + 1 == node.children.len()
+        for i in 1..node.children.len() {
+            let item = node.children[i]
+            let .Some(m) = d.members().at(i-1) else { assert false
+                return }
+            assert graphql.ast.name(item) is .Some(k) && m.name() == k
+            assert m.kind() == item.kind && m.origin() == .Synthetic
+            if item.kind == .EnumValueDefinition {
+                assert v.enum_value(key,m.name()).is_some()
+                continue
+            }
+            assert m.type_ref() is .Some(typ) && graphql.ast.type_text(item) == .Some(typ.text())
+            let filter = graphql.ast.member(item,.Arguments,"includeDeprecated")
+            if filter is .Some(arg) {
+                filters += 1
+                assert m.members().len() == 1
+                let .Some(a) = v.argument(key,m.name(),"includeDeprecated") else { assert false
+                    return }
+                assert a.required() == .Some(false) && a.type_ref() is .Some(r) && graphql.ast.type_text(arg) == .Some(r.text())
+                let .Some(value) = a.default_value() else { assert false
+                    return }
+                assert value.syntax().kind == .BooleanValue && value.syntax().value == "false"
+                assert value.origin() == .Synthetic && value.original().is_none() && value.position().is_none()
+            } else { assert m.members().len() == 0 }
+        }
+    }
+    assert filters == 6 && v.enum_value("__DirectiveLocation","FRAGMENT_VARIABLE_DEFINITION").is_none()
+}
+
+test "compiler implicit field contexts" {
+    let .Ok(s) = checked("schema { query: Read } type Query { id: ID } type Read { id: ID }
+        interface N { id: ID } union U = Query input I { n: Int } enum E { X }") else { assert false
+        return }
+    let v = s.view()
+    for parent in ["Query","Read","N","U","__Type"] {
+        let .Some(meta) = v.field(parent,"__typename") else { assert false
+            return }
+        assert meta.type_ref() is .Some(t) && t.text() == "String!"
+        assert meta.coordinate() == .Some("$parent.__typename") && meta.origin() == .Synthetic
+        if parent != "Read" {
+            assert v.field(parent,"__type").is_none() && v.field(parent,"__schema").is_none()
+        }
+    }
+    for parent in ["ID","E","I","Missing"] { assert v.field(parent,"__typename").is_none() }
+    assert v.field("U","id").is_none() && v.definition("__Root").is_none()
+    assert v.definition("Read") is .Some(d) && d.members().len() == 1
+    assert v.field("Read","__schema") is .Some(f) && f.type_ref() is .Some(t) && t.text() == "__Schema!"
+    assert v.field("Read","__type") is .Some(f) && f.type_ref() is .Some(t) && t.text() == "__Type"
+    let .Some(arg) = v.argument("Read","__type","name") else { assert false
+        return }
+    assert arg.coordinate() == .Some("Read.__type(name:)") && arg.required() == .Some(true)
+    assert arg.type_ref() is .Some(t) && t.text() == "String!"
+    assert v.argument("Query","__type","name").is_none()
+    rejects("type Query { id: ID } extend type __Type { injected: ID }", "RESERVED_NAME")
+}

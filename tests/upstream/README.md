@@ -84,7 +84,7 @@ in [check.py](check.py). The checker requires a fresh completed result for
 each case and reports missing, failed or unlisted names. The parser
 manifest and its block-string printing exclusions stay unchanged.
 
-## Local schema evidence
+## Local SDL syntax evidence
 
 The initial audit with `blood test --list` found these grouped checks.
 The family tests supplement them with independent tree and position assertions.
@@ -103,6 +103,48 @@ in `nested_sdl_tree` from 10 to 11 and run `blood test -k 'object definition'`.
 Only the tree case should fail. Restore it, then change the expected truncated
 field offset in the rejection case from 11 to 10. Only the rejection should
 fail. Restore both and rerun the checker.
+
+## Compiled schema comparisons
+
+The compiler inventory in [check.py](check.py) uses the native test names
+under `graphql.schema.compiler `. Ordinary Blood tests run offline. The
+optional reference check needs the pinned checkout above and Node 22.24
+or compatible. It checks [the schema source hashes](SCHEMA_SHA256SUMS)
+before importing GraphQL.js. It needs no npm install.
+
+```sh
+node tests/upstream/schema-differential.mjs .blood/reference
+node tests/upstream/schema-differential.mjs .blood/reference --inject
+```
+
+The [driver](schema-differential.mjs) parses each named file separately,
+combines its definitions, builds the reference schema and calls
+`validateSchema`. A disposable Blood package loads the same inputs.
+Both results are checked against explicit expectations. The 20 cases
+cover the two Profile orders with and without `Post`, selected signatures
+and requiredness, finite inputs, default expansion and interfaces. Seven
+cases require the reference to accept and the compiler to reject.
+
+| Case | Reason for the compiler result |
+| --- | --- |
+| `extension_one_of` | [Input object extensions](https://spec.graphql.org/September2026/#sec-Input-Object-Extensions) cannot introduce `@oneOf`. |
+| `directive_self`, `directive_input` | A [directive definition](https://spec.graphql.org/September2026/#sec-Type-System.Directives.Type-Validation) cannot reach itself directly or through an annotated argument type. |
+| `builtin_scalar`, `builtin_object` | This compiler reserves built-in scalar names, including explicit `scalar String` and `type Int`. |
+| `mixed` | The compiler accepts complete SDL only. Syntax loading accepts executable definitions. |
+| `strict_scalar` | Strict mode needs an explicit checker for a non-null `Date` literal. |
+
+Tool-specific messages, syntax-tree formatting, runtime scalar conversion,
+experimental features and execution are outside this comparison. Native
+tests separately check precise Blood codes, origins, limits and metadata.
+
+The second command must exit 1. It changes only the observed
+`User.posts` signature in `profile_root_first` from `[Post!]!` to `[Post]`.
+Inspect `build/schema-differential.json` for the ordered filenames and
+exact texts, expected and actual results, revision, versions, generator
+hash and compiler options. Preserve that file before replay. Match these
+versions and repeat the command using `--inject` only for an injected
+failure. The ordinary run should print `unexpected=0`. It leaves the
+last failure record intact.
 
 ## Runtime replay
 
