@@ -1,0 +1,152 @@
+namespace graphql
+
+priv fn file_input(name: str, text: str) -> SourceInput {
+    SourceInput { name: name.clone(), text: text.clone() }
+}
+
+priv fn sdl_inputs(reverse: bool) -> Vec<SourceInput> {
+    let inputs: Vec<SourceInput> = [
+        file_input("posts.graphqls", "extend type User { posts: [Post!]! }"),
+        file_input("root.graphqls", "type User { name: String! }")
+    ]
+    if reverse { inputs.swap(0, 1) }
+    inputs
+}
+
+test "source set keeps extensions and their own located fields" {
+    for reverse in [false, true] {
+        let .Ok(sources) = load_sources(sdl_inputs(reverse), Options { source: "override", locations: false }, 2) else {
+            assert false
+            return
+        }
+        assert sources.len() == 2
+        let .Some(posts) = sources.at(0) else { assert false
+            return }
+        assert posts.name() == "posts.graphqls"
+        let .Some(ext) = posts.root().member(.Definitions, "User") else { assert false
+            return }
+        assert ext.syntax().kind == .ObjectTypeExtension
+        let .Some(field) = ext.member(.Fields, "posts") else { assert false
+            return }
+        assert field.original() == .Some("posts: [Post!]!")
+        assert field.origin() is .Source { name, .. } && name == "posts.graphqls"
+        assert graphql.ast.named_type(field.syntax()) is .Some("Post")
+        let .Some(root) = sources.source("root.graphqls") else { assert false
+            return }
+        assert root.tree().root.children[0].kind == .ObjectTypeDefinition
+        assert root.root().at(0) is .Some(user) && user.original() == .Some("type User { name: String! }")
+        assert sources.at(2).is_none() && sources.source("missing").is_none()
+    }
+}
+
+test "source set labels are exact and checked before parsing" {
+    let .Ok(sources) = load_sources([file_input("a.graphql", "{ next }"), file_input("A.graphql", "{ left }")], Options {}, 2) else {
+        assert false
+        return
+    }
+    let .Some(upper) = sources.source("A.graphql") else { assert false
+        return }
+    let .Some(lower) = sources.source("a.graphql") else { assert false
+        return }
+    check_field_source(upper, "left")
+    check_field_source(lower, "next")
+    assert sources.at(0) is .Some(a) && a.name() == "A.graphql"
+    assert sources.source("a.GraphQL").is_none()
+    let inputs: Vec<SourceInput> = [file_input("x", "{"), file_input("", "?"), file_input("x", "{")]
+    let .Err(report) = load_sources(inputs, Options {}, 5) else { assert false
+        return }
+    assert report.issues().len() == 2 && !report.truncated()
+    assert report.issues()[0].code == "EMPTY_SOURCE_NAME" && report.issues()[0].primary == Origin.Label("")
+    assert report.issues()[1].code == "DUPLICATE_SOURCE_NAME" && report.issues()[1].primary == Origin.Label("x")
+    assert report.position(0).is_none() && report.excerpt(1).is_none()
+    assert report.texts.is_empty()
+    let .Err(silent) = load_sources(inputs, Options {}, 0) else { assert false
+        return }
+    assert silent.failed() && silent.truncated() && silent.issues().is_empty()
+    assert load_sources([], Options {}, 0) is .Ok(empty) && empty.len() == 0
+}
+
+priv fn check_file_limit(good: str, bad: str, options: Options) needs { std.test.Asserts } {
+    let .Ok(sources) = load_sources([file_input("a", good), file_input("b", good)], options, 1) else {
+        assert false
+        return
+    }
+    assert sources.len() == 2
+    let .Ok(parsed) = parse_with(good, options) else { assert false
+        return }
+    for i in 0..2 {
+        assert sources.at(i) is .Some(doc) && doc.tree().token_count == parsed.token_count
+    }
+    let .Err(error) = parse_with(bad, options) else { assert false
+        return }
+    let .Err(report) = load_sources([file_input("b", bad), file_input("a", good)], options, 1) else {
+        assert false
+        return
+    }
+    assert report.issues().len() == 1 && !report.truncated()
+    let issue = report.issues()[0]
+    assert issue.code == "PARSE_LIMIT" && issue.parser_kind == .Some(.Limit)
+    assert issue.primary is .Source { name, .. } && name == "b"
+    assert issue.message == error.message && report.position(0) == .Some(error.position)
+    assert report.texts.len() == 1
+}
+
+test "source set resets inclusive per-file limits" {
+    let exact = Options { max_tokens: 3, max_bytes: 3, max_depth: 1, max_comments: 0 }
+    let .Ok(sources) = load_sources([file_input("a", "{x}"), file_input("b", "{x}")], exact, 0) else {
+        assert false
+        return
+    }
+    assert sources.at(0) is .Some(a) && a.tree().token_count == 3
+    assert sources.at(1) is .Some(b) && b.tree().token_count == 3
+    check_file_limit("{x}", "{x y}", Options { max_tokens: 3 })
+    check_file_limit("{x}", "{xy}", Options { max_bytes: 3 })
+    check_file_limit("{x}#1", "{x}#1\n#2", Options { max_comments: 1 })
+    check_file_limit("{x}", "{x{y}}", Options { max_depth: 1 })
+}
+
+test "source set retains the parser depth ceiling and standalone options" {
+    let deep = "{x}"
+    for i in 1..64 { deep = "{x$deep}" }
+    check_file_limit(deep, "{x$deep}", Options { max_depth: 1000 })
+    let .Ok(doc) = parse_with("query Q { ...Missing }", Options { locations: false }) else { assert false
+        return }
+    assert doc.root.span.is_none() && doc.original(doc.root.children[0]).is_none()
+}
+
+priv fn check_parse_failure(report: DocumentReport, i: u64, input: SourceInput) needs { std.test.Asserts } {
+    let .Err(error) = parse_with(input.text, Options { source: input.name.clone() }) else { assert false
+        return }
+    let issue = report.issues()[i]
+    let at = error.position.offset
+    assert issue.parser_kind == .Some(error.kind) && issue.message == error.message
+    assert issue.primary == Origin.Source { name: error.source.clone(), span: Span { start: at, end: at } }
+    assert report.position(i) == .Some(error.position)
+    assert report.excerpt(i) == .Some("")
+}
+
+test "source set keeps the first parse failure per file with no graph errors" {
+    let a = file_input("a.graphql", "query Q {")
+    let b = file_input("b.graphql", "id }")
+    let c = file_input("c.graphql", "{ ...Missing }")
+    let d = file_input("d.graphql", "fragment Missing on User { ? ? }")
+    assert parse("${a.text}${b.text}").is_ok()
+    let inputs: Vec<SourceInput> = [d.clone(), c.clone(), b.clone(), a.clone()]
+    let .Err(report) = load_sources(inputs, Options {}, 10) else { assert false
+        return }
+    assert report.failed() && !report.truncated()
+    assert report.issues().len() == 3 && report.texts.len() == 3
+    assert report.issues()[0].code == "PARSE_SYNTAX" && report.issues()[1].code == "PARSE_SYNTAX"
+    assert report.issues()[2].code == "PARSE_LEXICAL"
+    check_parse_failure(report, 0, a)
+    check_parse_failure(report, 1, b)
+    check_parse_failure(report, 2, d)
+    let .Err(limited) = load_sources(inputs, Options {}, 1) else { assert false
+        return }
+    assert limited.issues().len() == 1 && limited.truncated() && limited.texts.len() == 1
+    check_parse_failure(limited, 0, a)
+    let .Err(silent) = load_sources(inputs, Options {}, 0) else { assert false
+        return }
+    assert silent.failed() && silent.truncated()
+    assert silent.issues().is_empty() && silent.texts.is_empty()
+}

@@ -1,0 +1,83 @@
+namespace graphql
+
+/// An owned description. Only Source has a byte range.
+@derive(Eq)
+pub enum Origin {
+    Synthetic,
+    Label { name: str },
+    Source { name: str, span: Span }
+}
+
+pub struct DocumentSource {
+    priv name: str
+    priv tree: Tree
+}
+
+/// Child lookups preserve the owner, including its absence for generated nodes.
+@derive(Copy)
+pub struct LocatedNode {
+    priv owner: Option<view DocumentSource>
+    priv node: view Node
+}
+
+pub fn DocumentSource.name(source: DocumentSource) -> view str { source.name }
+
+pub fn DocumentSource.tree(source: DocumentSource) -> view Tree { source.tree }
+
+pub fn DocumentSource.root(source: DocumentSource) -> LocatedNode {
+    LocatedNode { owner: .Some(source), node: source.tree.root }
+}
+
+/// Ignore any spans copied from a template when constructing syntax.
+pub fn LocatedNode.synthetic(node: Node) -> LocatedNode {
+    LocatedNode { owner: .None, node }
+}
+
+pub fn LocatedNode.syntax(loc: LocatedNode) -> view Node { loc.node }
+
+pub fn LocatedNode.at(loc: LocatedNode, i: u64) -> Option<LocatedNode> {
+    let .Some(n) = loc.node.children.get_view(i) else { return .None }
+    .Some(LocatedNode { owner: loc.owner, node: n })
+}
+
+pub fn LocatedNode.child(loc: LocatedNode, role: Role) -> Option<LocatedNode> {
+    let .Some(n) = graphql.ast.child(loc.node, role) else { return .None }
+    .Some(LocatedNode { owner: loc.owner, node: n })
+}
+
+pub fn LocatedNode.member(loc: LocatedNode, role: Role, name: str) -> Option<LocatedNode> {
+    let .Some(n) = graphql.ast.member(loc.node, role, name) else { return .None }
+    .Some(LocatedNode { owner: loc.owner, node: n })
+}
+
+pub fn LocatedNode.origin(loc: LocatedNode) -> Origin {
+    let .Some(owner) = loc.owner else { return .Synthetic }
+    let .Some(span) = loc.node.span else { return .Label(owner.name.clone()) }
+    .Source { name: owner.name.clone(), span }
+}
+
+pub fn LocatedNode.original(loc: LocatedNode) -> Option<str> {
+    let .Some(owner) = loc.owner else { return .None }
+    owner.tree.original(loc.node)
+}
+
+pub fn LocatedNode.position(loc: LocatedNode) -> Option<Position> {
+    let .Some(owner) = loc.owner else { return .None }
+    let .Some(span) = loc.node.span else { return .None }
+    checked_position(owner.tree.source, span)
+}
+
+priv fn checked_position(text: str, span: Span) -> Option<Position> {
+    if !valid_span(text, span) { return .None }
+    .Some(position(text, span.start))
+}
+
+priv fn valid_span(text: str, span: Span) -> bool {
+    span.start <= span.end && span.end <= text.len()
+        && text.is_char_boundary(span.start) && text.is_char_boundary(span.end)
+}
+
+priv fn original_text(text: str, span: Span) -> Option<str> {
+    if !valid_span(text, span) { return .None }
+    .Some(text[span.start..span.end].clone())
+}

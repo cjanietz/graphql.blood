@@ -1,0 +1,254 @@
+namespace graphql
+
+priv fn build_index(inputs: Vec<SourceInput>, max_spreads: u64, max_issues: u64) -> Result<DocumentIndex, DocumentReport> {
+    match move load_sources(inputs, Options {}, max_issues) {
+        .Ok(sources) => index_documents(move sources, max_spreads, max_issues),
+        .Err(report) => .Err(move report)
+    }
+}
+
+test "document index separates names and preserves mixed syntax" {
+    let inputs: Vec<SourceInput> = [
+        file_input("z", "type Query { id: ID } { id }"),
+        file_input("a", "query Card { ...Card } fragment Card on Query { unknown }")
+    ]
+    for reverse in [false, true] {
+        if reverse { inputs.swap(0, 1) }
+        let .Ok(index) = build_index(inputs, 1, 2) else { assert false
+            return }
+        assert index.len() == 3 && index.operation_count() == 2 && index.fragment_count() == 1
+        let .Some(op) = index.operation("Card") else { assert false
+            return }
+        let .Some(frag) = index.fragment("Card") else { assert false
+            return }
+        assert op.definition().syntax().kind == .OperationDefinition
+        assert frag.syntax().kind == .FragmentDefinition
+        assert op.definition().original() == .Some("query Card { ...Card }")
+        assert frag.original() == .Some("fragment Card on Query { unknown }")
+        assert index.operation("card").is_none() && index.fragment("card").is_none()
+        assert index.operation("").is_none()
+        assert index.at(0) is .Some(first) && first.origin() == op.definition().origin()
+        assert index.at(1) is .Some(second) && second.origin() == frag.origin()
+        assert index.fragment_at(0) is .Some(f) && f.origin() == frag.origin()
+        let .Some(anon) = index.operation_at(1) else { assert false
+            return }
+        assert anon.definition().original() == .Some("{ id }")
+        assert anon.definition().child(.Name).is_none()
+        assert index.at(2) is .Some(third) && third.origin() == anon.definition().origin()
+        assert index.at(3).is_none() && index.fragment_at(1).is_none() && index.operation_at(2).is_none()
+        let .Some(source) = index.sources().source("z") else { assert false
+            return }
+        assert source.root().at(0) is .Some(sdl) && sdl.original() == .Some("type Query { id: ID }")
+    }
+}
+
+test "document index allows fragment libraries anonymous documents and SDL" {
+    let fragments = "fragment A on User { ...B } fragment B on User { id }"
+    let .Ok(library) = build_index([file_input("lib", fragments)], 1, 1) else { assert false
+        return }
+    assert library.fragment_count() == 2 && library.operation_count() == 0
+    assert library.fragment_at(1) is .Some(f) && graphql.ast.name(f.syntax()) is .Some("B")
+    let .Ok(anon) = build_index([file_input("doc", "type Query { id: ID } { id }")], 0, 0) else {
+        assert false
+        return
+    }
+    assert anon.operation_count() == 1 && anon.fragment_count() == 0
+    assert anon.operation_at(0) is .Some(op) && op.definition().original() == .Some("{ id }")
+    let .Ok(sdl) = build_index(sdl_inputs(false), 0, 0) else { assert false
+        return }
+    assert sdl.len() == 0 && sdl.sources().len() == 2
+    assert build_index([], 0, 0) is .Ok(empty) && empty.len() == 0
+}
+
+test "document index resolves ordered nested and conditional forward references" {
+    let .Ok(index) = build_index([
+        file_input("a", "query Q { ...A user { ... on User { ...B @skip(if: true) ...A } } ...C }"),
+        file_input("b", "fragment B on User { id } fragment C on Query { id } fragment A on Query { id }")
+    ], 4, 5) else { assert false
+        return }
+    let edges: view Vec<Spread> = index.links[0]
+    assert edges.len() == 4
+    let expected = ["A", "B", "A", "C"]
+    for i in 0..edges.len() {
+        let .Some(target) = index.at(edges[i].target) else { assert false
+            return }
+        assert graphql.ast.name(target.syntax()) is .Some(n) && n == expected[i]
+        assert original_text(index.sources.documents[0].tree.source, edges[i].span) == .Some(expected[i].clone())
+        if i > 0 { assert edges[i - 1].span.start < edges[i].span.start }
+    }
+}
+
+test "document index reports missing spreads in every operation" {
+    let inputs: Vec<SourceInput> = [
+        file_input("good", "query Good { id }"),
+        file_input("bad", "query Q {\r\n  f(arg: \"😀\") ...Missing\r\n}")
+    ]
+    let .Err(report) = build_index(inputs, 1, 5) else { assert false
+        return }
+    assert report.issues().len() == 1 && report.failed() && !report.truncated()
+    assert report.issues()[0].code == "UNKNOWN_FRAGMENT"
+    assert report.issues()[0].primary == Origin.Source { name: "bad", span: Span { start: 31, end: 38 } }
+    assert report.position(0) == .Some(Position { offset: 31, line: 2, column: 18 })
+    assert report.excerpt(0) == .Some("Missing") && report.texts.len() == 1
+}
+
+test "document index duplicates are ambiguous without losing independent errors" {
+    let files: Vec<SourceInput> = [
+        file_input("a", "query Q { ...Card ...Other } fragment Card on User { id }"),
+        file_input("b", "query Q { ...Card } fragment Card on User { ...Card }")
+    ]
+    for reverse in [false, true] {
+        if reverse { files.swap(0, 1) }
+        let .Err(report) = build_index(files, 4, 10) else { assert false
+            return }
+        assert report.issues().len() == 3 && !report.truncated()
+        assert report.issues()[0].code == "UNKNOWN_FRAGMENT" && report.excerpt(0) == .Some("Other")
+        assert report.issues()[1].code == "DUPLICATE_OPERATION" && report.excerpt(1) == .Some("Q")
+        assert report.issues()[2].code == "DUPLICATE_FRAGMENT" && report.excerpt(2) == .Some("Card")
+        for i in 1..3 {
+            let issue = report.issues()[i]
+            assert issue.primary is .Source { name, .. } && name == "b"
+            assert issue.related.len() == 1 && issue.related[0] is .Source { name, .. } && name == "a"
+            assert report.related_excerpt(i, 0) == report.excerpt(i)
+            assert issue.severity == .Error && issue.coordinate.is_none()
+        }
+        assert report.texts.len() == 2
+    }
+}
+
+test "document index keeps the earliest missing sites for every report limit" {
+    let files: Vec<SourceInput> = [file_input("b", "{ ...Later }"), file_input("a", "{ ...Earlier }")]
+    for reverse in [false, true] {
+        if reverse { files.swap(0, 1) }
+        for limit in 0..3 {
+            let .Err(report) = build_index(files, 2, limit) else { assert false
+                return }
+            assert report.failed() && report.truncated() == (limit < 2)
+            assert report.issues().len() == limit && report.texts.len() == limit
+            if limit > 0 { assert report.excerpt(0) == .Some("Earlier") }
+            if limit > 1 { assert report.excerpt(1) == .Some("Later") }
+        }
+    }
+}
+
+test "document index self cycle identifies the closing spread" {
+    let .Err(report) = build_index([file_input("self", "fragment F on User { ...F }")], 1, 1) else {
+        assert false
+        return
+    }
+    assert report.issues().len() == 1 && report.issues()[0].code == "FRAGMENT_CYCLE"
+    assert report.issues()[0].related.is_empty()
+    assert report.excerpt(0) == .Some("F")
+    assert report.position(0) == .Some(Position { offset: 24, column: 25 })
+}
+
+test "document index checks unused cross-file cycles with ordered related sites" {
+    let inputs: Vec<SourceInput> = [
+        file_input("a", "query Good { id } fragment Start on User { ...B }"),
+        file_input("b", "fragment B on User { ...C }"),
+        file_input("c", "fragment C on User { user { ...D } }"),
+        file_input("d", "fragment D on User { ...B }"),
+        file_input("z", "fragment Z on User { ...Missing }")
+    ]
+    for reverse in [false, true] {
+        if reverse { inputs.reverse() }
+        let .Err(report) = build_index(inputs, 5, 1) else { assert false
+            return }
+        assert report.issues().len() == 1 && report.truncated()
+        let cycle = report.issues()[0]
+        assert cycle.code == "FRAGMENT_CYCLE" && cycle.related.len() == 2
+        assert cycle.primary is .Source { name, .. } && name == "d"
+        assert cycle.related[0] is .Source { name, .. } && name == "b"
+        assert cycle.related[1] is .Source { name, .. } && name == "c"
+        assert report.excerpt(0) == .Some("B")
+        assert report.related_excerpt(0, 0) == .Some("C")
+        assert report.related_excerpt(0, 1) == .Some("D")
+        assert report.texts.len() == 3 && !report.texts.contains("a") && !report.texts.contains("z")
+        let .Err(all) = build_index(inputs, 5, 2) else { assert false
+            return }
+        assert !all.truncated() && all.issues().len() == 2
+        assert all.issues()[0].code == "FRAGMENT_CYCLE" && all.issues()[1].code == "UNKNOWN_FRAGMENT"
+    }
+}
+
+test "document index detects independent cycles and permits shared completed fragments" {
+    let cycle: Vec<SourceInput> = [
+        file_input("a", "query Good { id } fragment A on User { ...B }"),
+        file_input("b", "fragment B on User { ...A } fragment C on User { ...C }")
+    ]
+    let .Err(report) = build_index(cycle, 3, 5) else { assert false
+        return }
+    assert report.issues().len() == 2 && !report.truncated()
+    assert report.excerpt(0) == .Some("A") && report.related_excerpt(0, 0) == .Some("B")
+    assert report.excerpt(1) == .Some("C") && report.issues()[1].related.is_empty()
+    let .Err(silent) = build_index(cycle, 3, 0) else { assert false
+        return }
+    assert silent.failed() && silent.truncated() && silent.texts.is_empty()
+    assert build_index([
+        file_input("a", "fragment A on T { ...B ...C ...B } fragment B on T { ...D }"),
+        file_input("b", "fragment C on T { ...D } fragment D on T { name }")
+    ], 5, 0).is_ok()
+}
+
+priv fn profile_files(reverse: bool) -> Vec<SourceInput> {
+    let inputs: Vec<SourceInput> = [
+        file_input("a.graphql", "query Profile { user { ...Card ...Details ...Card } }"),
+        file_input("b.graphql", "fragment Card on User { ...Name }"),
+        file_input("c.graphql", "fragment Details on User { ...Name }"),
+        file_input("d.graphql", "fragment Name on User { name } fragment Unused on User { id }")
+    ]
+    if reverse { inputs.reverse() }
+    inputs
+}
+
+test "document index checks the spread limit before lookup" {
+    let input: Vec<SourceInput> = [file_input("doc", "{ ...Missing }")]
+    let .Err(none) = build_index(input, 0, 3) else { assert false
+        return }
+    assert none.issues().len() == 1 && none.issues()[0].code == "SPREAD_LIMIT"
+    assert none.excerpt(0) == .Some("Missing")
+    let .Err(one) = build_index(input, 1, 3) else { assert false
+        return }
+    assert one.issues().len() == 1 && one.issues()[0].code == "UNKNOWN_FRAGMENT"
+    assert one.issues()[0].primary == none.issues()[0].primary
+    let .Err(stopped) = build_index([file_input("doc", "{ ...A ...B ...C }")], 1, 3) else { assert false
+        return }
+    assert stopped.issues().len() == 2 && !stopped.truncated()
+    assert stopped.issues()[0].code == "UNKNOWN_FRAGMENT" && stopped.excerpt(0) == .Some("A")
+    assert stopped.issues()[1].code == "SPREAD_LIMIT" && stopped.excerpt(1) == .Some("B")
+}
+
+test "document index charges each syntactic site once and never returns a partial index" {
+    for reverse in [false, true] {
+        let inputs = profile_files(reverse)
+        assert build_index(inputs, 5, 0).is_ok()
+        let .Err(report) = build_index(inputs, 4, 1) else { assert false
+            return }
+        assert report.failed() && !report.truncated() && report.issues().len() == 1
+        assert report.issues()[0].code == "SPREAD_LIMIT"
+        assert report.issues()[0].primary is .Source { name, .. } && name == "c.graphql"
+        assert report.excerpt(0) == .Some("Name")
+        let .Err(silent) = build_index(inputs, 4, 0) else { assert false
+            return }
+        assert silent.failed() && silent.truncated() && silent.issues().is_empty() && silent.texts.is_empty()
+    }
+}
+
+test "document index duplicate fragment example has reproducible locations" {
+    let text = "fragment Card on User { name }"
+    let inputs: Vec<SourceInput> = [file_input("a.graphql", text), file_input("b.graphql", text)]
+    for reverse in [false, true] {
+        if reverse { inputs.reverse() }
+        let .Err(report) = build_index(inputs, 0, 1) else { assert false
+            return }
+        assert report.issues().len() == 1 && !report.truncated()
+        let issue = report.issues()[0]
+        let span = Span { start: 9, end: 13 }
+        assert issue.code == "DUPLICATE_FRAGMENT" && issue.coordinate.is_none()
+        assert issue.primary == Origin.Source { name: "b.graphql", span }
+        assert issue.related.len() == 1 && issue.related[0] == Origin.Source { name: "a.graphql", span }
+        assert report.excerpt(0) == .Some("Card") && report.related_excerpt(0, 0) == .Some("Card")
+        assert report.position(0) == .Some(Position { offset: 9, column: 10 })
+        assert report.position(0) == report.related_position(0, 0)
+    }
+}

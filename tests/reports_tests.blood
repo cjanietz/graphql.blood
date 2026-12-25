@@ -1,0 +1,129 @@
+namespace graphql
+
+priv fn example_report() -> DocumentReport {
+    let report = DocumentReport { failed: true }
+    let text = "before 🐝 after"
+    report.texts.insert("a", text.clone())
+    report.texts.insert("b", "second")
+    report.issues.push(DocumentIssue {
+        code: "DUPLICATE_FRAGMENT",
+        message: "Duplicate fragment",
+        primary: .Source { name: "b", span: Span { start: 0, end: 6 } },
+        related: [
+            Origin.Source { name: "a", span: Span { start: 7, end: 11 } },
+            Origin.Source { name: "a", span: Span { start: 12, end: 17 } }
+        ]
+    })
+    report
+}
+
+test "document report recovers primary and related excerpts after inputs expire" {
+    let report = example_report()
+    assert report.failed() && !report.truncated()
+    assert report.issues().len() == 1
+    let issue = report.issues()[0]
+    assert issue.code == "DUPLICATE_FRAGMENT"
+    assert issue.severity == .Error
+    assert issue.message == "Duplicate fragment"
+    assert issue.parser_kind.is_none() && issue.coordinate.is_none()
+    assert issue.related.len() == 2
+    assert report.excerpt(0) == .Some("second")
+    assert report.position(0) == .Some(Position { offset: 0 })
+    assert report.related_excerpt(0, 0) == .Some("🐝")
+    assert report.related_position(0, 0) == .Some(Position { offset: 7, column: 8 })
+    assert report.related_excerpt(0, 1) == .Some("after")
+    assert report.related_position(0, 1) == .Some(Position { offset: 12, column: 10 })
+    assert report.related_excerpt(0, 2).is_none()
+    assert report.related_position(1, 0).is_none()
+    assert report.excerpt(1).is_none()
+    assert report.position(1).is_none()
+}
+
+test "document report omits unavailable text and positions" {
+    let report = example_report()
+    for origin in [Origin.Synthetic, Origin.Label("a"),
+                   Origin.Source { name: "a", span: Span { start: 8, end: 9 } },
+                   Origin.Source { name: "b", span: Span { start: 0, end: 7 } },
+                   Origin.Source { name: "absent", span: Span { start: 0, end: 0 } }] {
+        assert excerpt_of(report, origin).is_none()
+        assert position_of(report, origin).is_none()
+    }
+}
+
+test "document report parser codes preserve category and message" {
+    for kind in [ErrorKind.Lexical, ErrorKind.Syntax, ErrorKind.Limit] {
+        let diagnostic = Diagnostic { kind, source: "input", position: Position { offset: 1, column: 2 }, message: "detail" }
+        let issue = parser_issue(diagnostic)
+        assert issue.parser_kind == .Some(kind)
+        assert issue.message == "detail"
+        assert issue.severity == .Error && issue.coordinate.is_none()
+        assert issue.primary == Origin.Source { name: "input", span: Span { start: 1, end: 1 } }
+        if kind == .Lexical { assert issue.code == "PARSE_LEXICAL" }
+        if kind == .Syntax { assert issue.code == "PARSE_SYNTAX" }
+        if kind == .Limit { assert issue.code == "PARSE_LIMIT" }
+    }
+}
+
+priv fn test_issue(source: str, offset: u64, code: str, message: str) -> DocumentIssue {
+    DocumentIssue {
+        code: code.clone(),
+        primary: .Source { name: source.clone(), span: Span { start: offset, end: offset + 1 } },
+        message: message.clone()
+    }
+}
+
+priv fn shuffled_report(limit: u64, reversed: bool) -> DocumentReport {
+    let log = IssueLog { limit }
+    if !reversed { record_issue(mut log, test_issue("b", 0, "UNKNOWN_FRAGMENT", "later file")) }
+    record_issue(mut log, test_issue("a", 9, "FRAGMENT_CYCLE", "later offset"))
+    record_issue(mut log, test_issue("a", 1, "UNKNOWN_FRAGMENT", "later code"))
+    record_issue(mut log, test_issue("a", 1, "FRAGMENT_CYCLE", "first"))
+    record_issue(mut log, test_issue("a", 1, "FRAGMENT_CYCLE", "second"))
+    if reversed { record_issue(mut log, test_issue("b", 0, "UNKNOWN_FRAGMENT", "later file")) }
+    finish_report(move log)
+}
+
+test "document report bounded ordered prefixes" {
+    let expected = ["first", "second", "later code", "later offset", "later file"]
+    for reversed in [false, true] {
+        for limit in 0..7 {
+            let report = shuffled_report(limit, reversed)
+            assert report.failed()
+            assert report.truncated() == (limit < expected.len())
+            assert report.issues().len() == std.num.min(limit, expected.len())
+            for i in 0..report.issues().len() {
+                assert report.issues()[i].message == expected[i]
+            }
+        }
+    }
+    let empty = finish_report(IssueLog { limit: 0 })
+    assert !empty.failed() && !empty.truncated() && empty.issues().is_empty()
+}
+
+test "document report CRLF scalar columns and EOF" {
+    let source = "query Q {\r\n  f(arg: \"😀\") ...Missing\r\n}"
+    let .Ok(tree) = parse(source) else { assert false
+        return }
+    let doc = DocumentSource { name: "multi.graphql", tree: move tree }
+    let .Some(op) = doc.root().at(0) else { assert false
+        return }
+    let .Some(set) = op.child(.SelectionSet) else { assert false
+        return }
+    let .Some(spread) = set.member(.Selections, "Missing") else { assert false
+        return }
+    let .Some(name) = spread.child(.Name) else { assert false
+        return }
+    assert name.origin() == Origin.Source { name: "multi.graphql", span: Span { start: 31, end: 38 } }
+    assert name.original() == .Some("Missing")
+    assert name.position() == .Some(Position { offset: 31, line: 2, column: 18 })
+
+    let .Err(error) = parse_with("{", Options { source: "short.graphql" }) else { assert false
+        return }
+    let log = IssueLog { limit: 1 }
+    record_issue(mut log, parser_issue(error))
+    let report = finish_report(move log)
+    report.texts.insert("short.graphql", "{")
+    assert report.issues()[0].primary == Origin.Source { name: "short.graphql", span: Span { start: 1, end: 1 } }
+    assert report.position(0) == .Some(Position { offset: 1, line: 1, column: 2 })
+    assert report.excerpt(0) == .Some("")
+}

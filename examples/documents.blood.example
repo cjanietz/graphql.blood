@@ -1,0 +1,80 @@
+namespace client
+
+priv fn two_files() -> Result<graphql.SourceSet, graphql.DocumentReport> {
+    graphql.load_sources([
+        graphql.SourceInput { name: "b.graphql", text: "{ next }" },
+        graphql.SourceInput { name: "a.graphql", text: "{ left }" }
+    ], graphql.Options { max_tokens: 3 }, 2)
+}
+
+priv fn size_argument(fragment: graphql.LocatedNode) -> Option<graphql.LocatedNode> {
+    let .Some(set) = fragment.child(.SelectionSet) else { return .None }
+    let .Some(photo) = set.member(.Selections, "photo") else { return .None }
+    let .Some(size) = photo.member(.Arguments, "size") else { return .None }
+    size.child(.Value)
+}
+
+test "consumer documents" {
+    let .Ok(tree) = graphql.parse("{ label: nickname } extend type Query { users: [[User!] ]! }") else {
+        assert false
+        return
+    }
+    let .Some(set) = graphql.ast.child(tree.root.children[0], .SelectionSet) else { assert false
+        return }
+    let .Some(field) = graphql.ast.member(set, .Selections, "nickname") else { assert false
+        return }
+    assert graphql.ast.name(field) is .Some("nickname")
+    assert graphql.ast.response_key(field) is .Some("label")
+    let .Some(users) = graphql.ast.member(tree.root.children[1], .Fields, "users") else { assert false
+        return }
+    assert graphql.ast.type_text(users) == .Some("[[User!]]!")
+    assert graphql.ast.named_type(users) is .Some("User")
+    assert graphql.ast.element_type(users) is .Some(inner) && graphql.ast.nullable(inner) == .Some(true)
+
+    let .Ok(files) = two_files() else { assert false
+        return }
+    let expected = ["left", "next"]
+    assert files.len() == 2
+    for i in 0..files.len() {
+        let .Some(doc) = files.at(i) else { assert false
+            return }
+        let .Some(op) = doc.root().at(0) else { assert false
+            return }
+        let .Some(selections) = op.child(.SelectionSet) else { assert false
+            return }
+        let .Some(f) = selections.child(.Selections) else { assert false
+            return }
+        assert f.syntax().span == .Some(graphql.Span { start: 2, end: 6 })
+        assert f.original() == .Some(expected[i].clone())
+    }
+
+    let .Ok(sources) = graphql.load_sources([
+        graphql.SourceInput { name: "profile.graphql", text: "query Profile($$size: Int!) { ...Card }" },
+        graphql.SourceInput { name: "card.graphql", text: "fragment Card on Query { photo(size: $$size) }" }
+    ], graphql.Options {}, 5) else { assert false
+        return }
+    let .Ok(index) = graphql.index_documents(move sources, 1, 5) else { assert false
+        return }
+    let .Some(profile) = index.operation("Profile") else { assert false
+        return }
+    let .Some(body) = profile.definition().child(.SelectionSet) else { assert false
+        return }
+    let .Some(spread) = body.member(.Selections, "Card") else { assert false
+        return }
+    assert spread.origin() is .Source { name, .. } && name == "profile.graphql"
+    assert spread.original() == .Some("...Card")
+    let .Err(limited) = profile.reachable(0, 1) else { assert false
+        return }
+    assert limited.failed() && !limited.truncated()
+    assert limited.issues()[0].code == "SPREAD_LIMIT"
+    assert limited.excerpt(0) == .Some("Card")
+    let .Ok(fragments) = profile.reachable(1, 5) else { assert false
+        return }
+    assert fragments.len() == 1
+    let .Some(variable) = size_argument(fragments[0]) else { assert false
+        return }
+    assert variable.syntax().kind == .Variable
+    assert variable.origin() == graphql.Origin.Source { name: "card.graphql", span: graphql.Span { start: 37, end: 42 } }
+    assert variable.original() == .Some("$$size")
+    assert variable.position() == .Some(graphql.Position { offset: 37, column: 38 })
+}

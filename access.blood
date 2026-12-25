@@ -1,0 +1,112 @@
+namespace graphql.ast
+
+/// Borrow the next matching child and advance a zero-based cursor.
+pub fn next_child(parent: graphql.Node, role: graphql.Role, mut cursor: u64) -> Option<view graphql.Node> {
+    while cursor < parent.children.len() {
+        let i = cursor
+        cursor += 1
+        if parent.children[i].role == role { return parent.children.get_view(i) }
+    }
+    .None
+}
+
+/// Borrow the first direct child with this role.
+pub fn child(parent: graphql.Node, role: graphql.Role) -> Option<view graphql.Node> {
+    let cursor = 0u64
+    next_child(parent, role, mut cursor)
+}
+
+/// Read a direct name child, without falling back to an alias.
+pub fn name(node: graphql.Node) -> Option<view str> {
+    let .Some(n) = child(node, .Name) else { return .None }
+    .Some(n.value)
+}
+
+/// Only field selections have a response key.
+pub fn response_key(field: graphql.Node) -> Option<view str> {
+    if field.kind != .Field { return .None }
+    if child(field, .Alias) is .Some(alias) { return .Some(alias.value) }
+    name(field)
+}
+
+/// Match the declared name, including when a field also has an alias.
+pub fn member(parent: graphql.Node, role: graphql.Role, key: str) -> Option<view graphql.Node> {
+    let cursor = 0u64
+    while next_child(parent, role, mut cursor) is .Some(node) {
+        if name(node) is .Some(n) && n == key {
+            return .Some(node)
+        }
+    }
+    .None
+}
+
+priv fn is_type(kind: graphql.Kind) -> bool {
+    kind == .NamedType || kind == .ListType || kind == .NonNullType
+}
+
+/// Return a reference itself or the direct type of a declaration.
+pub fn type_ref(node: graphql.Node) -> Option<view graphql.Node> {
+    if is_type(node.kind) { return .Some(node) }
+    let .Some(t) = child(node, .Type) else { return .None }
+    if !is_type(t.kind) { return .None }
+    .Some(t)
+}
+
+pub fn nullable(node: graphql.Node) -> Option<bool> {
+    let .Some(t) = type_ref(node) else { return .None }
+    .Some(t.kind != .NonNullType)
+}
+
+/// Peel one list level, preserving the element's own wrappers.
+pub fn element_type(node: graphql.Node) -> Option<view graphql.Node> {
+    let .Some(t) = type_ref(node) else { return .None }
+    if t.kind == .NonNullType {
+        let .Some(inner) = child(t, .Type) else { return .None }
+        if inner.kind != .ListType { return .None }
+        return child(inner, .Type)
+    }
+    if t.kind != .ListType { return .None }
+    child(t, .Type)
+}
+
+pub fn named_type(node: graphql.Node) -> Option<view str> {
+    let .Some(t) = type_ref(node) else { return .None }
+    if t.kind == .NamedType { return name(t) }
+    let .Some(inner) = child(t, .Type) else { return .None }
+    named_type(inner)
+}
+
+priv fn write_type(t: graphql.Node, mut out: str) -> bool {
+    if t.kind == .NamedType {
+        let .Some(n) = name(t) else { return false }
+        out.push(n)
+        return true
+    }
+    let .Some(inner) = child(t, .Type) else { return false }
+    if t.kind == .ListType { out.push("[") }
+    if !is_type(inner.kind) || !write_type(inner, mut out) { return false }
+    if t.kind == .ListType { out.push("]") } else { out.push("!") }
+    true
+}
+
+pub fn type_text(node: graphql.Node) -> Option<str> {
+    let .Some(t) = type_ref(node) else { return .None }
+    let out = ""
+    if !write_type(t, mut out) { return .None }
+    .Some(move out)
+}
+
+priv fn is_input(kind: graphql.Kind) -> bool {
+    kind == .VariableDefinition || kind == .InputValueDefinition
+}
+
+pub fn default_value(node: graphql.Node) -> Option<view graphql.Node> {
+    if !is_input(node.kind) { return .None }
+    child(node, .DefaultValue)
+}
+
+pub fn required(node: graphql.Node) -> Option<bool> {
+    if !is_input(node.kind) { return .None }
+    let .Some(t) = type_ref(node) else { return .None }
+    .Some(t.kind == .NonNullType && default_value(node).is_none())
+}

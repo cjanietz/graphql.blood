@@ -1,0 +1,142 @@
+namespace graphql
+
+priv fn check_reached(op: Operation, allowance: u64, expected: Vec<str>) needs { std.test.Asserts } {
+    let .Ok(reached) = op.reachable(allowance, 1) else { assert false
+        return }
+    assert reached.len() == expected.len()
+    for i in 0..reached.len() {
+        assert reached[i].syntax().kind == .FragmentDefinition
+        assert graphql.ast.name(reached[i].syntax()) is .Some(name) && name == expected[i]
+    }
+}
+
+test "reachability visits in first-use order without rewriting repeated spreads" {
+    for reverse in [false, true] {
+        let .Ok(index) = build_index(profile_files(reverse), 5, 1) else { assert false
+            return }
+        assert index.fragment_count() == 4
+        let .Some(profile) = index.operation("Profile") else { assert false
+            return }
+        let before = ""
+        snapshot(profile.definition().syntax(), mut before)
+        check_reached(profile, 5, ["Card", "Name", "Details"])
+        let after = ""
+        snapshot(profile.definition().syntax(), mut after)
+        assert before == after
+        let .Some(set) = profile.definition().child(.SelectionSet) else { assert false
+            return }
+        let .Some(user) = set.member(.Selections, "user") else { assert false
+            return }
+        let .Some(inner) = user.child(.SelectionSet) else { assert false
+            return }
+        assert inner.syntax().children.len() == 3
+        assert inner.at(0) is .Some(first) && first.original() == .Some("...Card")
+        assert inner.at(2) is .Some(last) && last.original() == .Some("...Card")
+    }
+}
+
+test "reachability isolates operations and follows conditional inline fragments" {
+    let .Ok(index) = build_index([
+        file_input("ops", "query A { user { ... on User { ...Card @skip(if: true) } } } query B { ...Other } { id }"),
+        file_input("lib", "fragment Other on Query { id } fragment Card on User { name }")
+    ], 2, 1) else { assert false
+        return }
+    let .Some(a) = index.operation("A") else { assert false
+        return }
+    let .Some(b) = index.operation("B") else { assert false
+        return }
+    let .Some(anon) = index.operation_at(2) else { assert false
+        return }
+    check_reached(a, 1, ["Card"])
+    check_reached(b, 1, ["Other"])
+    check_reached(anon, 0, [])
+    check_reached(a, 1, ["Card"])
+}
+
+test "reachability uses a fresh spread budget on every request" {
+    let .Ok(index) = build_index(profile_files(false), 5, 1) else { assert false
+        return }
+    let .Some(op) = index.operation("Profile") else { assert false
+        return }
+    let sites = ["Card", "Name", "Details", "Name", "Card"]
+    let sources = ["a.graphql", "b.graphql", "a.graphql", "c.graphql", "a.graphql"]
+    for allowance in 0..5 {
+        let .Err(report) = op.reachable(allowance, 1) else { assert false
+            return }
+        assert report.failed() && !report.truncated() && report.issues().len() == 1
+        assert report.issues()[0].code == "SPREAD_LIMIT" && report.excerpt(0) == .Some(sites[allowance].clone())
+        assert report.issues()[0].primary is .Source { name, .. } && name == sources[allowance]
+        if allowance == 4 { assert report.position(0) is .Some(pos) && pos.offset == 45 }
+        check_reached(op, 5, ["Card", "Name", "Details"])
+    }
+    let .Err(silent) = op.reachable(4, 0) else { assert false
+        return }
+    assert silent.failed() && silent.truncated() && silent.issues().is_empty() && silent.texts.is_empty()
+    check_reached(op, 5, ["Card", "Name", "Details"])
+}
+
+priv fn chain_text() -> str {
+    let text = "query Deep { ...F0 } "
+    for i in 0..999 {
+        let next = i + 1
+        text.push("fragment F$i on T { ...F$next } ")
+    }
+    text
+}
+
+test "reachability handles a thousand linked fragments with shallow syntax" {
+    let text = chain_text()
+    text.push("fragment F999 on T { id }")
+    let .Ok(files) = load_sources([file_input("chain", text)], Options { max_depth: 1 }, 1) else {
+        assert false
+        return
+    }
+    let .Ok(index) = index_documents(move files, 1000, 1) else { assert false
+        return }
+    let .Some(deep) = index.operation("Deep") else { assert false
+        return }
+    let .Err(short) = deep.reachable(999, 1) else { assert false
+        return }
+    assert short.excerpt(0) == .Some("F999")
+    let .Ok(all) = deep.reachable(1000, 1) else { assert false
+        return }
+    assert all.len() == 1000
+    for i in 0..all.len() {
+        assert graphql.ast.name(all[i].syntax()) is .Some(n) && n == "F$i"
+    }
+}
+
+test "reachability resolves repeated diamonds without expanding their paths" {
+    let text = "query Diamonds { ...F0 } "
+    for i in 0..64 {
+        let next = i + 1
+        text.push("fragment F$i on T { ...L$i ...R$i } ")
+        text.push("fragment L$i on T { ...F$next } fragment R$i on T { ...F$next } ")
+    }
+    text.push("fragment F64 on T { id }")
+    let .Ok(index) = build_index([file_input("diamonds", text)], 257, 1) else { assert false
+        return }
+    let .Some(op) = index.operation_at(0) else { assert false
+        return }
+    assert op.reachable(256, 1).is_err()
+    let .Ok(reached) = op.reachable(257, 1) else { assert false
+        return }
+    assert reached.len() == 193
+    for i in 0..64 {
+        assert graphql.ast.name(reached[2 * i].syntax()) is .Some(f) && f == "F$i"
+        assert graphql.ast.name(reached[2 * i + 1].syntax()) is .Some(l) && l == "L$i"
+        assert graphql.ast.name(reached[192 - i].syntax()) is .Some(r) && r == "R$i"
+    }
+    assert graphql.ast.name(reached[128].syntax()) is .Some("F64")
+}
+
+test "reachability rejects a long cycle and reconstructs just the retained path" {
+    let text = chain_text()
+    text.push("fragment F999 on T { ...F0 ...F1 ...F2 }")
+    let .Err(report) = build_index([file_input("long", text)], 1003, 1) else { assert false
+        return }
+    assert report.truncated() && report.issues().len() == 1
+    assert report.issues()[0].code == "FRAGMENT_CYCLE" && report.excerpt(0) == .Some("F0")
+    assert report.issues()[0].related.len() == 999 && report.texts.len() == 1
+    assert report.related_excerpt(0, 0) == .Some("F1") && report.related_excerpt(0, 998) == .Some("F999")
+}

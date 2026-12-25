@@ -1,0 +1,170 @@
+namespace graphql
+
+test "ast access by direct role and name" {
+    let .Ok(tree) = parse("type Query { find(find: ID): User @find other: ID }") else {
+        assert false
+        return
+    }
+    let object = tree.root.children[0]
+    let .Some(field) = graphql.ast.member(object, .Fields, "find") else {
+        assert false
+        return
+    }
+    assert graphql.ast.child(object, .Fields) is .Some(first) && first.span == field.span
+    assert graphql.ast.member(field, .Arguments, "find") is .Some(arg) && arg.kind == .InputValueDefinition
+    assert graphql.ast.member(field, .Directives, "find") is .Some(d) && d.kind == .Directive
+    assert graphql.ast.member(object, .Arguments, "find").is_none()
+    assert graphql.ast.member(object, .Fields, "Find").is_none()
+
+    let cursor = 0u64
+    let fields: Vec<str> = []
+    while graphql.ast.next_child(object, .Fields, mut cursor) is .Some(f) {
+        fields.push(tree.original(f) ?? "")
+    }
+    assert fields == ["find(find: ID): User @find", "other: ID"]
+    assert graphql.ast.next_child(object, .Fields, mut cursor).is_none()
+    assert cursor == object.children.len()
+}
+
+test "ast access empty description is present" {
+    let .Ok(tree) = parse("type Query { \"\" a: ID b: ID }") else {
+        assert false
+        return
+    }
+    let object = tree.root.children[0]
+    let .Some(a) = graphql.ast.member(object, .Fields, "a") else {
+        assert false
+        return
+    }
+    assert graphql.ast.child(a, .Description) is .Some(v) && v.kind == .StringValue && v.value.is_empty()
+    assert graphql.ast.member(object, .Fields, "b") is .Some(b) && graphql.ast.child(b, .Description).is_none()
+}
+
+priv fn check_keys(set: Node) needs { std.test.Asserts } {
+    let before = ""
+    snapshot(set, mut before)
+    let alias = set.children[0]
+    assert graphql.ast.name(alias) is .Some("nickname")
+    assert graphql.ast.response_key(alias) is .Some("label")
+    assert graphql.ast.member(set, .Selections, "label").is_none()
+    assert graphql.ast.member(set, .Selections, "nickname").is_some()
+    let plain = set.children[1]
+    assert graphql.ast.name(plain) is .Some("name")
+    assert graphql.ast.response_key(plain) is .Some("name")
+    assert graphql.ast.name(set.children[2]) is .Some("Card")
+    assert graphql.ast.response_key(set.children[2]).is_none()
+    assert graphql.ast.name(set).is_none()
+    let after = ""
+    snapshot(set, mut after)
+    assert before == after
+}
+
+test "ast access response keys" {
+    for locations in [true, false] {
+        let .Ok(tree) = parse_with("{ label: nickname name ...Card }", Options { locations }) else {
+            assert false
+            return
+        }
+        check_keys(tree.root.children[0].children[0])
+    }
+    let set = Node { kind: .SelectionSet }
+    let alias = Node { kind: .Field }
+    alias.add(.Alias, Node { kind: .Name, value: "label" })
+    alias.add(.Name, Node { kind: .Name, value: "nickname" })
+    let plain = Node { kind: .Field }
+    plain.add(.Name, Node { kind: .Name, value: "name" })
+    let spread = Node { kind: .FragmentSpread }
+    spread.add(.Name, Node { kind: .Name, value: "Card" })
+    set.add(.Selections, move alias)
+    set.add(.Selections, move plain)
+    set.add(.Selections, move spread)
+    check_keys(set)
+}
+
+priv fn check_wrappers(node: Node) needs { std.test.Asserts } {
+    assert graphql.ast.type_text(node) == .Some("[[User!]]!")
+    assert graphql.ast.named_type(node) is .Some("User")
+    assert graphql.ast.nullable(node) == .Some(false)
+    let .Some(outer) = graphql.ast.type_ref(node) else { assert false
+        return }
+    assert outer.kind == .NonNullType
+    assert graphql.ast.child(outer, .Type) is .Some(list) && list.kind == .ListType
+    let .Some(inner) = graphql.ast.element_type(node) else { assert false
+        return }
+    assert inner.kind == .ListType
+    assert graphql.ast.nullable(inner) == .Some(true)
+    assert graphql.ast.type_text(inner) == .Some("[User!]")
+    let .Some(user) = graphql.ast.element_type(inner) else { assert false
+        return }
+    assert user.kind == .NonNullType
+    assert graphql.ast.nullable(user) == .Some(false)
+    assert graphql.ast.child(user, .Type) is .Some(base) && base.kind == .NamedType
+    assert graphql.ast.type_text(user) == .Some("User!")
+    assert graphql.ast.element_type(user).is_none()
+    assert graphql.ast.required(node).is_none()
+}
+
+test "ast access wrappers and missing types" {
+    let .Ok(t) = parse_type("[[User!] ]!") else { assert false
+        return }
+    check_wrappers(t.root)
+    let .Ok(doc) = parse_with("extend type Query { users: [[User!] ]! }", Options { locations: false }) else {
+        assert false
+        return
+    }
+    let .Some(users) = graphql.ast.member(doc.root.children[0], .Fields, "users") else { assert false
+        return }
+    check_wrappers(users)
+    let .Ok(id) = parse_type("ID!") else { assert false
+        return }
+    assert graphql.ast.element_type(id.root).is_none()
+    let set = Node { kind: .SelectionSet }
+    assert graphql.ast.type_ref(set).is_none()
+    assert graphql.ast.named_type(set).is_none()
+    assert graphql.ast.nullable(set).is_none()
+    assert graphql.ast.type_text(set).is_none()
+    assert graphql.ast.default_value(set).is_none()
+    assert graphql.ast.required(set).is_none()
+    let incomplete = Node { kind: .ListType }
+    assert graphql.ast.type_text(incomplete).is_none()
+    assert graphql.ast.named_type(incomplete).is_none()
+}
+
+priv fn check_defaults(parent: Node, role: Role) needs { std.test.Asserts } {
+    let cursor = 0u64
+    let .Some(a) = graphql.ast.next_child(parent, role, mut cursor) else { assert false
+        return }
+    assert graphql.ast.default_value(a).is_none()
+    assert graphql.ast.required(a) == .Some(false)
+    let .Some(b) = graphql.ast.next_child(parent, role, mut cursor) else { assert false
+        return }
+    assert graphql.ast.default_value(b) is .Some(null_lit) && null_lit.kind == .NullValue
+    assert graphql.ast.required(b) == .Some(false)
+    let .Some(c) = graphql.ast.next_child(parent, role, mut cursor) else { assert false
+        return }
+    assert graphql.ast.default_value(c) is .Some(flag) && flag.kind == .BooleanValue && flag.value == "false"
+    assert graphql.ast.required(c) == .Some(false)
+    let .Some(d) = graphql.ast.next_child(parent, role, mut cursor) else { assert false
+        return }
+    assert graphql.ast.default_value(d).is_none()
+    assert graphql.ast.required(d) == .Some(true)
+    let .Some(first) = graphql.ast.next_child(parent, role, mut cursor) else { assert false
+        return }
+    assert graphql.ast.default_value(first) is .Some(count) && count.kind == .IntValue && count.value == "3"
+    assert graphql.ast.required(first) == .Some(false)
+}
+
+test "ast access default nodes and required inputs" {
+    let fields = "a: ID b: ID = null c: Boolean! = false d: [ID!]! first: Int! = 3"
+    let .Ok(doc) = parse("type Query { find($fields): ID } input Filter { $fields }") else { assert false
+        return }
+    let .Some(find) = graphql.ast.member(doc.root.children[0], .Fields, "find") else { assert false
+        return }
+    check_defaults(find, .Arguments)
+    check_defaults(doc.root.children[1], .Fields)
+    let .Ok(q) = parse("query Q($$a: ID $$b: ID = null $$c: Boolean! = false $$id: ID! $$first: Int! = 3) { f }") else {
+        assert false
+        return
+    }
+    check_defaults(q.root.children[0], .VariableDefinitions)
+}

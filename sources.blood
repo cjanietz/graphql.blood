@@ -1,0 +1,75 @@
+namespace graphql
+
+pub struct SourceInput {
+    pub name: str
+    pub text: str
+}
+
+@derive(Copy, Eq)
+priv struct SourceId { index: u64 }
+
+pub struct SourceSet {
+    priv documents: Vec<DocumentSource> = []
+    priv names: Map<str, SourceId> = Map.new<str, SourceId>()
+}
+
+pub fn SourceSet.len(sources: SourceSet) -> u64 { sources.documents.len() }
+
+pub fn SourceSet.at(sources: SourceSet, i: u64) -> Option<view DocumentSource> {
+    sources.documents.get_view(i)
+}
+
+pub fn SourceSet.source(sources: SourceSet, name: str) -> Option<view DocumentSource> {
+    let .Some(id) = sources.names.lookup(name) else { return .None }
+    sources.at(id.index)
+}
+
+priv fn check_labels(inputs: Vec<SourceInput>, order: Vec<u64>, mut log: IssueLog) {
+    for i in 0..order.len() {
+        let name = inputs[order[i]].name
+        if name.is_empty() {
+            record_issue(mut log, DocumentIssue {
+                code: "EMPTY_SOURCE_NAME", message: "Source name is empty", primary: .Label("")
+            })
+        } else if i > 0 && name == inputs[order[i - 1]].name {
+            record_issue(mut log, DocumentIssue {
+                code: "DUPLICATE_SOURCE_NAME", message: "Duplicate source $name", primary: .Label(name.clone())
+            })
+        }
+    }
+}
+
+/// Parse each named buffer once, with locations and fresh per-file limits.
+pub fn load_sources(inputs: Vec<SourceInput>, options: Options, max_issues: u64) -> Result<SourceSet, DocumentReport> {
+    let order: Vec<u64> = [i for i in 0..inputs.len()]
+    order.sort_by { a, b => inputs[a].name.cmp(inputs[b].name) }
+    let log = IssueLog { limit: max_issues }
+    check_labels(inputs, order, mut log)
+    if log.count != 0 { return .Err(finish_report(move log)) }
+
+    let sources = SourceSet {}
+    for i in 0..order.len() {
+        let input = inputs[order[i]]
+        let opts = Options {
+            source: input.name.clone(), locations: true,
+            max_bytes: options.max_bytes, max_tokens: options.max_tokens,
+            max_comments: options.max_comments, max_depth: options.max_depth
+        }
+        sources.names.insert(input.name.clone(), SourceId { index: i })
+        match move parse_with(input.text, opts) {
+            .Ok(tree) => sources.documents.push(DocumentSource { name: input.name.clone(), tree: move tree }),
+            .Err(error) => record_issue(mut log, parser_issue(error))
+        }
+    }
+    if log.count == 0 { return .Ok(move sources) }
+
+    // One parser failure per bad file. Keep only the retained files' text.
+    let report = finish_report(move log)
+    for issue in report.issues {
+        let name = origin_name(issue.primary)
+        if sources.names.lookup(name) is .Some(id) {
+            report.texts.insert(name.to_owned(), inputs[order[id.index]].text.clone())
+        }
+    }
+    .Err(move report)
+}

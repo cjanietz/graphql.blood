@@ -52,6 +52,31 @@ on both attempts with the same input and root mismatch. No genuine
 mismatch required a parser fix. See the [benchmark baseline](performance.md)
 for workload sizes and timing. Repeat these checks if the parser changes.
 
+## Document tools verification
+
+The document tools add 36 tests to the 466-test suite. They leave the
+upstream inventory and its witnesses unchanged. A clean workspace using
+Blood 0.0.20 (#9858feae) and Node 22.24.0 passed all 502 tests in debug,
+release, guarded, ASan and UBSan builds. The six [consumer examples](../README.md#examples)
+also passed with empty capability grants. Both upstream audits retained
+392 applicable records, 111 named productions and 21 SDL families.
+
+The two parser fuzz tests each passed 512 seeds. The VM completed 500
+UTF-8 fuzz cases and all 256 pinned differential comparisons passed.
+The new tests also passed directly on the VM. They exercise a 1,000-fragment
+chain, a long cycle and 64 consecutive diamonds, with exact budget checks.
+Run the following alongside the commands above.
+
+```sh
+sh tests/consumer.sh
+blood test --guard
+blood test --engine vm -k 'ast access' -k 'locations ' -k 'document report' \
+    -k 'source set' -k 'document index' -k 'reachability'
+```
+
+See the [clean build and parser measurements](performance.md#document-tools-comparison)
+for the comparison against the pre-change revision.
+
 ## Source coverage
 
 - Production line coverage remains unmeasured.

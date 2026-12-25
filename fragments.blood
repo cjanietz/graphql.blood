@@ -1,0 +1,87 @@
+namespace graphql
+
+@derive(Copy)
+priv struct Frame { id: u64, next: u64 = 0 }
+
+@derive(Copy)
+priv struct Cycle { closing: u64, ancestor: u64 }
+
+@derive(Copy, Eq)
+priv enum Visit { Unseen, Active, Done }
+
+priv fn spread_origin(index: DocumentIndex, frame: Frame) -> Origin {
+    let source = index.definitions[frame.id].source
+    let span = index.links[frame.id][frame.next].span
+    .Source { name: index.sources.documents[source.index].name.clone(), span }
+}
+
+// Each fragment keeps its one incoming DFS edge. Walk backwards only for
+// retained back edges, stopping at the ancestor that starts this cycle.
+priv fn cycle_origins(index: DocumentIndex, incoming: Vec<Option<Frame>>, path: Cycle) -> Vec<Origin> {
+    let related: Vec<Origin> = []
+    let id = path.closing
+    while id != path.ancestor {
+        let .Some(parent) = incoming[id] else { break }
+        related.push(spread_origin(index, parent))
+        id = parent.id
+    }
+    related.reverse()
+    related
+}
+
+priv fn check_cycles(index: DocumentIndex, mut log: IssueLog) -> Vec<Option<Frame>> {
+    let visited = Vec.filled<Visit>(index.len(), .Unseen)
+    let incoming = Vec.filled<Option<Frame>>(index.len(), .None)
+    let stack: Vec<Frame> = []
+    for root in index.fragments.order {
+        if visited[root] != .Unseen { continue }
+        visited[root] = .Active
+        stack.push(Frame { id: root })
+        while stack.try_pop() is .Some(frame) {
+            if frame.next == index.links[frame.id].len() {
+                visited[frame.id] = .Done
+                continue
+            }
+            stack.push(Frame { id: frame.id, next: frame.next + 1 })
+            let target = index.links[frame.id][frame.next].target
+            if visited[target] == .Done { continue }
+            if visited[target] == .Active {
+                let cycle = Cycle { closing: frame.id, ancestor: target }
+                queue_issue(mut log, DocumentIssue {
+                    code: "FRAGMENT_CYCLE", message: "Spread closes a fragment cycle",
+                    primary: spread_origin(index, frame)
+                }, .Some(cycle))
+                continue
+            }
+            visited[target] = .Active
+            incoming[target] = .Some(frame)
+            stack.push(Frame { id: target })
+        }
+    }
+    incoming
+}
+
+/// Return borrowed fragment definitions in depth-first order of first use.
+/// A repeated edge still costs one unit, but never expands its target twice.
+pub fn Operation.reachable(op: Operation, max_spreads: u64, max_issues: u64) -> Result<Vec<LocatedNode>, DocumentReport> {
+    let found: Vec<LocatedNode> = []
+    let visited: Set<u64> = []
+    let stack: Vec<Frame> = [Frame { id: op.id }]
+    let remaining = max_spreads
+    while stack.try_pop() is .Some(frame) {
+        if frame.next == op.index.links[frame.id].len() { continue }
+        let edge = op.index.links[frame.id][frame.next]
+        if remaining == 0 {
+            let log = IssueLog { limit: max_issues }
+            let source = op.index.definitions[frame.id].source
+            record_issue(mut log, spread_limit(op.index.sources.documents[source.index].name, edge.span))
+            return .Err(graph_report(op.index.sources, finish_report(move log)))
+        }
+        remaining -= 1
+        stack.push(Frame { id: frame.id, next: frame.next + 1 })
+        if !visited.insert(edge.target) { continue }
+        found.push(located_definition(op.index.sources, op.index.definitions[edge.target]))
+        stack.push(Frame { id: edge.target })
+    }
+    .Ok(move found)
+}

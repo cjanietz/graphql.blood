@@ -78,8 +78,5 @@ fn Node.add(mut parent: Node, role: Role, move child: Node) {
 
 pub fn Tree.original(tree: Tree, node: Node) -> Option<str> {
     let .Some(s) = node.span else { return .None }
-    if s.end > tree.source.len() || s.start > s.end || !tree.source.is_char_boundary(s.start) || !tree.source.is_char_boundary(s.end) {
-        return .None
-    }
-    .Some(tree.source[s.start..s.end].clone())
+    original_text(tree.source, s)
 }

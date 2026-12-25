@@ -6,6 +6,10 @@ coordinates. It targets the [September 2026 grammar](https://spec.graphql.org/Se
 Parsing checks syntax only. It does not resolve types, validate a schema,
 execute operations or enable experimental fragment arguments.
 
+Use the optional [document tools](docs/api.md#named-source-sets) to load
+named files from memory, check fragment links across files and find the
+fragments used by one operation. Each location keeps its original source.
+
 ## Install from GitHub
 
 From your client package, add the Git dependency and lock it.
@@ -24,8 +28,8 @@ git clone https://github.com/cjanietz/graphql.blood.git graphql
 ## Use a local checkout
 
 Use Blood 0.0.20 and Clang 16 or newer. From the repository root run
-`sh tests/consumer.sh` to compile the five examples in a temporary workspace.
-The test runner expects five passing checks and removes its workspace on exit.
+`sh tests/consumer.sh` to compile the six examples in a temporary workspace.
+The test runner expects six passing checks and removes its workspace on exit.
 
 For your own workspace, put this checkout in a directory named `graphql`
 beside your `client` package. At their common parent, set workspace.blood to
@@ -42,8 +46,9 @@ Copy any example into client as a file ending in `_tests.blood` and run
 - [Traverse fields and recover original spelling](examples/traversal.blood.example)
 - [Locate a syntax error](examples/diagnostics.blood.example)
 - [Limit tokens and disable spans](examples/options.blood.example)
+- [Inspect types and follow a spread to a variable in another file](examples/documents.blood.example)
 
-These use the public graphql namespace. Helpers such as compare_locations
+These use the public `graphql` and `graphql.ast` namespaces. Helpers such as compare_locations
 in the library tests are internal. See the [API and limits](docs/api.md),
 [tree guide](docs/ast.md) and [diagnostics](docs/diagnostics.md).
 

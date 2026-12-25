@@ -1,0 +1,71 @@
+namespace graphql
+
+priv fn check_field_source(doc: DocumentSource, expected: str) needs { std.test.Asserts } {
+    let root = doc.root()
+    let .Some(op) = root.at(0) else { assert false
+        return }
+    let .Some(set) = op.child(.SelectionSet) else { assert false
+        return }
+    let .Some(field) = set.member(.Selections, expected) else { assert false
+        return }
+    assert field.syntax().kind == .Field
+    assert field.origin() == Origin.Source { name: doc.name().to_owned(), span: Span { start: 2, end: 6 } }
+    assert field.original() == .Some(expected.clone())
+    assert field.position() == .Some(Position { offset: 2, column: 3 })
+    assert set.at(1).is_none()
+    assert root.child(.Selections).is_none()
+    assert set.member(.Selections, "absent").is_none()
+}
+
+test "locations bind equal ranges to the owning source" {
+    let .Ok(a) = parse("{ left }") else { assert false
+        return }
+    let .Ok(b) = parse("{ next }") else { assert false
+        return }
+    let left = DocumentSource { name: "a.graphql", tree: move a }
+    let next = DocumentSource { name: "b.graphql", tree: move b }
+    check_field_source(left, "left")
+    check_field_source(next, "next")
+}
+
+priv fn located_root(span: Option<Span>) -> DocumentSource {
+    let root = Node { kind: .Document, span }
+    DocumentSource { name: "emoji", tree: Tree { source: "😀", root: move root } }
+}
+
+test "locations distinguish byte zero from unavailable ranges" {
+    let zero = located_root(.Some(Span { start: 0, end: 0 }))
+    assert zero.root().original() == .Some("")
+    assert zero.root().position() == .Some(Position { offset: 0 })
+    assert zero.root().origin() != Origin.Synthetic
+    let missing = located_root(.None)
+    assert missing.root().origin() == Origin.Label("emoji")
+    assert missing.root().original().is_none()
+    assert missing.root().position().is_none()
+    for span in [Span { start: 0, end: 5 }, Span { start: 4, end: 0 },
+                 Span { start: 1, end: 4 }, Span { start: 0, end: 2 }] {
+        let invalid = located_root(.Some(span))
+        assert invalid.root().original().is_none()
+        assert invalid.root().position().is_none()
+    }
+    let whole = located_root(.Some(Span { start: 0, end: 4 }))
+    assert whole.root().original() == .Some("😀")
+}
+
+test "locations synthetic nodes ignore template spans throughout the subtree" {
+    let .Ok(template) = parse("{ x }") else { assert false
+        return }
+    let generated = LocatedNode.synthetic(template.root)
+    assert generated.syntax().span == .Some(Span { start: 0, end: 5 })
+    assert generated.origin() == Origin.Synthetic
+    assert generated.original().is_none() && generated.position().is_none()
+    let .Some(op) = generated.at(0) else { assert false
+        return }
+    let .Some(body) = op.child(.SelectionSet) else { assert false
+        return }
+    let .Some(field) = body.member(.Selections, "x") else { assert false
+        return }
+    assert field.origin() == Origin.Synthetic
+    assert field.original().is_none() && field.position().is_none()
+    assert template.original(field.syntax()) == .Some("x")
+}
