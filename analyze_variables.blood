@@ -25,7 +25,8 @@ pub fn Variables.len(v: Variables) -> u64 { v.plan.vars.order.len() }
 
 pub fn Variables.at(move v: Variables, i: u64) -> Option<VariablePlan> {
     if i >= v.len() { return .None }
-    let declared = v.plan.doc.reader().inputs.variables[v.plan.vars.order[i].declaration]
+    let r = v.plan.doc.reader()
+    let declared = r.inputs.variables[v.plan.vars.order[i].declaration]
     let .Some(target) = declared.target else { return .None }
     let typ = graphql.schema.bound_type(declared.syntax.syntax(), target)
     .Some(VariablePlan { plan: v.plan, data: v.plan.vars.order[i], typ })
@@ -38,7 +39,8 @@ pub fn Variables.named(move v: Variables, name: str) -> Option<VariablePlan> {
 
 pub fn VariablePlan.name(move v: VariablePlan) -> view str { v.data.name }
 pub fn VariablePlan.definition(move v: VariablePlan) -> graphql.LocatedNode {
-    v.plan.doc.reader().inputs.variables[v.data.declaration].at
+    let r = v.plan.doc.reader()
+    r.inputs.variables[v.data.declaration].at
 }
 pub fn VariablePlan.type_ref(move v: VariablePlan) -> graphql.schema.TypeRef { v.typ }
 pub fn VariablePlan.required(v: VariablePlan) -> bool { graphql.ast.required(v.definition().syntax()) == .Some(true) }
