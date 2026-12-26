@@ -141,15 +141,18 @@ pub fn SelectionSet.incoming_at(move s: SelectionSet, i: u64) -> Option<Occurren
 }
 
 pub fn Occurrence.site(move o: Occurrence) -> graphql.LocatedNode {
-    o.plan.doc.reader().sites[o.link.site].at
+    let r = o.plan.doc.reader()
+    r.sites[o.link.site].at
 }
 
 pub fn Occurrence.parent(move o: Occurrence) -> Option<graphql.schema.Declaration> {
-    o.plan.doc.reader().sites[o.link.site].parent
+    let r = o.plan.doc.reader()
+    r.sites[o.link.site].parent
 }
 
 pub fn Occurrence.declaration(move o: Occurrence) -> Option<graphql.schema.Declaration> {
-    o.plan.doc.reader().sites[o.link.site].field
+    let r = o.plan.doc.reader()
+    r.sites[o.link.site].field
 }
 
 pub fn Occurrence.container(move o: Occurrence) -> SelectionSet {

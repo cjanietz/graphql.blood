@@ -34,7 +34,9 @@ priv fn operation_row(doc: graphql.validate.ValidatedDocument, i: u64, name: Opt
 }
 
 priv fn header(doc: graphql.validate.ValidatedDocument, id: u64) -> Option<OperationHeader> {
-    let def = doc.reader().definitions[id]
+    // Index through a local reader so Blood borrows the document's vectors.
+    let r = doc.reader()
+    let def = r.definitions[id]
     let .Some(parent) = def.parent else { return .None }
     .Some(OperationHeader { at: def.at, parent })
 }
