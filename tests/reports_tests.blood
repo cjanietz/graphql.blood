@@ -50,6 +50,33 @@ test "document report omits unavailable text and positions" {
     }
 }
 
+priv fn print_report_after_disposal() -> Option<DocumentReport> {
+    let text = "query Q {\r\n  f(arg: \"😀\") { id } }\r\nquery Other { id }"
+    let .Ok(index) = build_index([file_input("ops", text)], 0, 1) else { return .None }
+    let opts = graphql.print.Options { max_depth: 1 }
+    let .Err(report) = move graphql.print.operation(.Indexed(index), .Named("Q"), opts) else { return .None }
+    .Some(move report)
+}
+
+test "document report keeps only the prefix through a print failure" {
+    let .Some(report) = print_report_after_disposal() else { assert false
+        return }
+    assert report.issues()[0].code == "PRINT_DEPTH_LIMIT"
+    assert report.issues()[0].primary == Origin.Source { name: "ops", span: Span { start: 28, end: 34 } }
+    assert report.excerpt(0) == .Some("{ id }")
+    assert report.position(0) == .Some(Position { offset: 28, line: 2, column: 15 })
+    assert report.texts.get_view("ops") is .Some(text) && text == "query Q {\r\n  f(arg: \"😀\") { id }"
+}
+
+test "document report handles invalid print spans" {
+    let doc = located_root(.None)
+    for span in [Span { start: 0, end: 2 }, Span { start: 0, end: 5 }, Span { start: 4, end: 0 }] {
+        let report = print_failure("PRINT_BYTE_LIMIT", "limit", 1, .Some(doc.root()), .Some(span))
+        assert report.issues()[0].primary == Origin.Source { name: "emoji", span }
+        assert report.excerpt(0).is_none() && report.position(0).is_none()
+    }
+}
+
 test "document report parser codes preserve category and message" {
     for kind in [ErrorKind.Lexical, ErrorKind.Syntax, ErrorKind.Limit] {
         let diagnostic = Diagnostic { kind, source: "input", position: Position { offset: 1, column: 2 }, message: "detail" }
