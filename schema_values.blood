@@ -146,15 +146,17 @@ priv fn object_value(data: Syntax, reg: Registry, mut c: Checks, mut ctx: ValueC
     for id in fields.order {
         c.charge(value)?
         let field = reg.entries[id]
-        if seen.contains(field.name) || field.target.is_none() { continue }
+        if seen.contains(field.name) { continue }
+        let .Some(field_type) = field.target else { continue }
         let loc = data.locate(field.site)
         if graphql.ast.required(loc.syntax()) == .Some(true) {
             invalid_value(reg, mut c, ctx, value, "Missing input field ${field.name}")
         } else if !ctx.application && reg.entries[reg.entries[ctx.owner].parent].kind == .InputObjectTypeDefinition
             && graphql.ast.default_value(loc.syntax()).is_some() {
-            // Only omitted fields activate defaults. Record the dependency
-            // at this actual object literal instead of expanding it here.
+            // Charge every activated default. Only input objects (including
+            // those inside lists) can have outgoing edges in a default cycle.
             c.charge(value)?
+            if reg.entries[field_type].kind != .InputObjectTypeDefinition { continue }
             if c.defaults.is_empty() { c.defaults = edges(reg.entries.len()) }
             c.defaults[ctx.owner].push(Edge { target: id, at: mark(ctx.site, value) })
         }
