@@ -86,7 +86,43 @@ test "validation fragment condition types" {
     assert r.excerpt(0) == .Some("A") && r.excerpt(1) == .Some("missing") && r.excerpt(2) == .Some("B")
 }
 
+priv fn wide_spread_budgets() needs { std.test.Asserts } {
+    let sdl = "type Query { node: Node last: T25 } interface Node { id: ID } type Z { id: ID }"
+    for i in 10..26 { sdl.push(" type T$i implements Node { id: ID }") }
+    let .Ok(s) = schema_for(sdl) else { assert false
+        return }
+    // Eleven syntax nodes, sixteen comparisons and two units for the
+    // inherited edge and field, in either operand order.
+    exact_work(s, "{ node { ... on T25 { id } } }", 29)
+    exact_work(s, "{ last { ... on Node { id } } }", 29)
+    let query = "{ node { ... on Z { id } } }"
+    let .Ok(index) = indexed([file("query", query)]) else { assert false
+        return }
+    let .Ok(t) = graphql.parse_with(query, graphql.Options { locations: false }) else { assert false
+        return }
+    let inputs: Vec<Input> = [.Indexed(index), .Detached(t.root)]
+    for input in move inputs {
+        // One short of ruling out Z, then enough to report the mismatch.
+        let .Err(short) = document(s.view(), input, Options { max_work: 26, max_issues: 2 }) else { assert false
+            return }
+        assert short.issues().len() == 1 && short.issues()[0].code == "VALIDATION_LIMIT"
+        assert short.issues()[0].message == "Fragment membership work limit exceeded"
+        let .Err(miss) = document(s.view(), input, Options { max_work: 29, max_issues: 2 }) else { assert false
+            return }
+        assert miss.issues().len() == 1 && miss.issues()[0].code == "IMPOSSIBLE_SPREAD"
+        assert miss.issues()[0].coordinate == .Some("Node") && miss.issues()[0].related.len() == 1
+        if input is .Indexed(_) {
+            assert short.excerpt(0) == .Some("Z") && miss.excerpt(0) == .Some("Z")
+            assert miss.related_excerpt(0, 0) == .Some("... on Z { id }")
+        } else {
+            assert short.issues()[0].primary == graphql.Origin.Synthetic && short.excerpt(0).is_none()
+            assert miss.issues()[0].primary == graphql.Origin.Synthetic && miss.excerpt(0).is_none()
+        }
+    }
+}
+
 test "validation applicability at each spread" {
+    wide_spread_budgets()
     let .Ok(s) = schema_for("type Query { search: Search user: User }
         interface Resource { id: ID } type Post implements Resource { id: ID }
         type User { id: ID } union Search = Post | User") else { assert false
