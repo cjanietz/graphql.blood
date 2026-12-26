@@ -41,14 +41,16 @@ priv fn position_index(text: str, tokens: u64) -> Vec<Checkpoint> {
     let at = 0u64
     let line = 1u64
     let column = 1u64
-    // Building the entire index with the lookup scanner creates too many
-    // temporary vectors in the VM. One signed comparison finds CR, LF and
-    // all non-ASCII bytes (negative lanes). Other controls are harmless.
+    // Load scalar words to avoid allocating temporary VM vectors on every
+    // chunk. The high bit flags non-ASCII. Subtracting 14 sets it for bytes
+    // 0..13, including CR and LF. A borrow can flag 14 too, so check each
+    // candidate byte below. Little-endian loads put byte zero in the low bits.
     while at < count * POSITION_STRIDE {
-        let special = (std.simd.i8x32.load(bytes, at) <= 13i8).bitmask()
+        let word = std.bytes.load_u64_le(bytes, at)
+        let special = (word | word.wrapping_sub(0x0e0e0e0e0e0e0e0eu64)) & 0x8080808080808080u64
         // When over a quarter of the bytes need inspecting, finish this
         // checkpoint in bulk instead of visiting each byte individually.
-        if special.popcount() > 8 {
+        if special.popcount() > 2 {
             let end = (at / POSITION_STRIDE + 1) * POSITION_STRIDE
             let point = advance_position(bytes, at, end, Checkpoint { line, column })
             line = point.line
@@ -57,18 +59,18 @@ priv fn position_index(text: str, tokens: u64) -> Vec<Checkpoint> {
         } else {
             // Start with one column per byte. Correct in order so a newline
             // discards all earlier columns, including any continuation bytes.
-            column += 32
+            column += 8
             while special != 0 {
-                let lane = special.trailing_zeros().to_u64()
+                let lane = special.trailing_zeros() >> 3
                 let i = at + lane
                 let c = bytes[i]
                 if c == 10 || c == 13 {
                     if c != 10 || i == 0 || bytes[i - 1] != 13 { line += 1 }
-                    column = 32 - lane
+                    column = 8 - lane
                 } else if c >= 128 && c < 192 { column -= 1 }
                 special &= special - 1
             }
-            at += 32
+            at += 8
         }
         if at % POSITION_STRIDE == 0 { checkpoints.push(Checkpoint { line, column }) }
     }
