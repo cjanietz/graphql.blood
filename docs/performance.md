@@ -526,3 +526,65 @@ runs and +0.02% for the paired check. The largest paired increase was
 separate runs. The escaped string without locations took about 1.6%
 longer in both checks. The paired check can also reflect the different
 code layout of the two namespaces. The parser source itself is unchanged.
+
+## Introspection import
+
+Measured on an Apple M4 Max running macOS 27.2.1 arm64, Blood 0.0.20
+(`9858feae`), Apple Clang 21.0.0. These are local release measurements
+with `BLOOD_NO_VERDICT_CACHE=1`. Times and allocator traffic vary by host.
+
+```sh
+python3 -B tests/bench_introspection.py
+python3 -B tests/bench_consumer.py 3076ae1
+python3 -B tests/bench.py
+```
+
+The [import benchmark](../tests/bench_introspection.py) embeds Profile and
+an expanded schema with one interface and 256 implementations linked in a
+ring. The expanded response also lists the interface's possible types.
+A timed import includes JSON decoding, schema reconstruction, source
+retention, linking and checking. Input construction and destruction of the
+returned schema are outside the interval. Lookup reuses one borrowed view
+and follows `Query.user` to `User.posts`, `Post` and the required `first`
+argument, including a metadata coverage check.
+
+| Response | UTF-8 bytes | Application types | Import | Allocations | Allocated bytes | Lookup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Profile | 1,118 | 3 | 25.8 µs | 737 | 362,816 | 101.3 ns |
+| Expanded | 83,411 | 260 | 738.3 µs | 19,332 | 7,702,144 | 100.6 ns |
+
+Each cell is the median of three process medians. Each process discarded ten
+warm-up imports and retained 100, then discarded two warm-up lookup batches
+and retained ten of 50,000 calls each. All measured lookup batches recorded
+zero allocations and zero allocated bytes. Import byte counts measure total
+allocation traffic. They do not measure peak or retained memory. Both
+size checks failed as intended when `--inject` changed the expected type
+counts. A separate release preflight exercises the same [chain tests](../tests/import_chain_tests.blood)
+at 1,000 vertices for both required inputs and expanding defaults.
+
+### Parser comparison with the importer available
+
+The [parser-only consumer](../tests/bench_consumer.py) built and ran ten
+alternating pairs against `3076ae1`. Both release executables were 201,042
+bytes. Median build time was 0.3377 s on the baseline and 0.3442 s with
+the importer. The first current build took 0.6642 s. Each build used a new
+workspace and shared the machine's compiler store.
+
+The unchanged [parser workloads](../tests/bench.py) ran four times on each
+revision in order ABBA, BAAB with the baseline archive as A. We repeated
+the comparison after the final import diagnostic changes. Each comparison
+passed all 176 preflight checks. Across the 22 workloads with locations on
+and off, the median time change was +0.63% initially and +0.95% on repeat.
+The repeat ranged from −1.19% for the escaped string without locations to
++3.21% for the complex operation with locations. Each table entry is the
+median of the four process medians from the repeat, in ns per iteration.
+Small differences in these separate runs can reflect host noise.
+
+| Workload | Locations | Baseline | With importer |
+| --- | --- | ---: | ---: |
+| Small query | On | 222.5 | 223.3 |
+| Complex query | On | 1,185.2 | 1,223.2 |
+| Large query | On | 62,489.5 | 64,409.5 |
+| Schema | On | 77,602.5 | 78,410.0 |
+| Schema | Off | 77,512.0 | 78,183.0 |
+| Escaped string | Off | 3,730.4 | 3,685.9 |

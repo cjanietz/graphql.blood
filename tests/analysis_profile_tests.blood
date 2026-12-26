@@ -1,10 +1,11 @@
 namespace graphql.analyze
 
-priv fn check_profile(v: view graphql.validate.ValidatedDocument, real: bool) needs { std.test.Asserts } {
+fn check_profile(v: view graphql.validate.ValidatedDocument, real: bool, source: u64) needs { std.test.Asserts } {
     let .Ok(p) = operation(v, .Named("Profile"), Options {}) else { assert false
         return }
     assert p.header().name() == .Some("Profile") && p.header().kind() == "query"
     assert p.variables().len() == 2 && p.variables().at(0) is .Some(id) && id.type_ref().text() == "ID!"
+        && id.name() == "id" && id.required() && id.use_count() == 1
     let .Some(first) = p.variables().named("first") else { assert false
         return }
     assert first.type_ref().text() == "Int!" && first.required() && first.use_count() == 1
@@ -12,7 +13,7 @@ priv fn check_profile(v: view graphql.validate.ValidatedDocument, real: bool) ne
     let .Some(q) = p.result().branch("Query") else { assert false
         return }
     assert q.len() == 1 && q.field("user") is .Some(field) && field.type_ref().text() == "User"
-        && field.presence() is .Always
+        && field.type_ref().nullable() && field.presence() is .Always
     let .Some(user) = children(q, "user", "User") else { assert false
         return }
     let keys = ["name","label","posts"]
@@ -25,8 +26,16 @@ priv fn check_profile(v: view graphql.validate.ValidatedDocument, real: bool) ne
         assert f.key() == keys[i] && f.type_ref().text() == types[i]
         assert f.presence() is .Always
         assert f.declaration().coordinate() is .Some(c) && c == coords[i]
-        let origin = if i == 0 { "root.graphqls" } else { "posts.graphqls" }
-        assert f.declaration().origin() is .Source { name, .. } && name == origin
+        if source >= 2 {
+            let prefix = if source == 3 { "/data" } else { "" }
+            assert f.declaration().origin() is .Source { name, .. } && name == "snapshots/shop.json"
+            assert f.declaration().json_path() == .Some("$prefix/__schema/types/1/fields/$i")
+            if i == 2 { assert f.declaration().located().original() == .Some(graphql.introspection.profile_posts()) }
+        } else {
+            let origin = if i == 0 { "root.graphqls" } else { "posts.graphqls" }
+            assert f.declaration().origin() is .Source { name, .. } && name == origin
+            assert f.declaration().json_path().is_none()
+        }
         assert f.occurrence_at(0) is .Some(o) && o.site().original().is_some() == real
     }
     assert user.field("label") is .Some(label) && label.name() == "nickname" && label.type_ref().nullable()
@@ -63,8 +72,8 @@ test "analysis Profile acceptance" {
             return }
         let .Ok(b) = validated(s, .Detached(root)) else { assert false
             return }
-        check_profile(a, true)
-        check_profile(b, false)
+        check_profile(a, true, 0)
+        check_profile(b, false, 0)
     }
     let .Ok(text) = graphql.print.operation(.Indexed(index), .Sole, graphql.print.Options {}) else { assert false
         return }

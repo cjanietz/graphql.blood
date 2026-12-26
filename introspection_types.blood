@@ -1,0 +1,86 @@
+namespace graphql.introspection
+
+@derive(Copy)
+priv struct Wrapper { id: u64, kind: graphql.Kind }
+
+fn Document.add_type(d: Document, mut b: Builder, id: u64, coord: str, mut node: graphql.Node) {
+    let .Some(first) = d.required(mut b.log, id, "type", .Object, coord) else { return }
+    let i = first
+    let stack: Vec<Wrapper> = []
+    let depth = 0u64
+    let nonnull = false
+    while true {
+        let .Some(k) = d.required(mut b.log, i, "kind", .Str, coord) else { return }
+        let name = d.values[k].text
+        if name != "LIST" && name != "NON_NULL" { break }
+        if name == "NON_NULL" && nonnull {
+            d.problem(mut b.log, k, Problem { code: "INTROSPECTION_TYPE_REF", message: "Consecutive non-null types",
+                                             coordinate: coord.clone() })
+            return
+        }
+        if d.get(i, "name") is .Some(n) {
+            if d.values[n].kind != .Null {
+                d.problem(mut b.log, n, Problem { code: "INTROSPECTION_TYPE_REF", message: "Wrapper has a name",
+                                                 coordinate: coord.clone() })
+                return
+            }
+        }
+        nonnull = name == "NON_NULL"
+        if !nonnull {
+            if depth >= std.num.min(b.options.max_type_depth, 64) {
+                b.exhausted = true
+                d.problem(mut b.log, i, Problem { code: "INTROSPECTION_LIMIT", message: "Exceeded max_type_depth",
+                                                 coordinate: coord.clone() })
+                return
+            }
+            depth += 1
+        }
+        let inner = d.get(i, "ofType")
+        if inner.is_none() || d.values[inner ?? i].kind == .Null {
+            d.problem(mut b.log, inner ?? i, Problem { code: "INTROSPECTION_TRUNCATED_TYPE",
+                message: "Select more ofType levels in the introspection query", coordinate: coord.clone(),
+                missing: if inner.is_none() { "ofType" } else { "" } })
+            return
+        }
+        let .Some(next) = d.required(mut b.log, i, "ofType", .Object, coord) else { return }
+        stack.push(Wrapper { id: i, kind: if nonnull { .NonNullType } else { .ListType } })
+        i = next
+    }
+    let .Some(t) = move d.reference(mut b, i, coord) else { return }
+    while stack.try_pop() is .Some(w) {
+        let outer = graphql.Node { kind: w.kind, span: .Some(d.values[w.id].span) }
+        outer.add(.Type, move t)
+        t = move outer
+    }
+    node.add(.Type, move t)
+}
+
+// Parser offsets are relative to the decoded GraphQL constant. The smallest
+// reliable excerpt without an escape map is the whole JSON string token.
+priv fn bind_token(mut n: graphql.Node, span: graphql.Span) {
+    n.span = .Some(span)
+    for child in mut n.children { bind_token(mut child, span) }
+}
+
+fn Document.add_default(d: Document, mut b: Builder, id: u64, coord: str, mut node: graphql.Node) {
+    if d.get(id, "defaultValue") is .Some(i) && d.values[i].kind == .Null { return }
+    let .Some(i) = d.required(mut b.log, id, "defaultValue", .Str, coord) else { return }
+    let c = b.options.constants
+    let opts = graphql.Options { source: d.name.clone(), locations: false, max_bytes: c.max_bytes,
+                                 max_tokens: c.max_tokens, max_comments: c.max_comments, max_depth: c.max_depth }
+    match move graphql.parse_value_with(d.values[i].text, opts, true) {
+        .Ok(tree) => {
+            let graphql.Tree { root, .. } = move tree
+            bind_token(mut root, d.values[i].span)
+            node.add(.DefaultValue, move root)
+        }
+        .Err(err) => {
+            let limit = err.kind == .Limit
+            if limit { b.exhausted = true }
+            d.problem(mut b.log, i, Problem {
+                code: if limit { "INTROSPECTION_LIMIT" } else { "INTROSPECTION_DEFAULT" },
+                message: "Default at decoded byte ${err.position.offset}: ${err.message}", coordinate: coord.clone()
+            })
+        }
+    }
+}

@@ -1,0 +1,120 @@
+namespace graphql.introspection
+
+priv fn json_reject(text: str, o: Options, code: str, path: str) needs { std.test.Asserts } {
+    let .Err(r) = decode(snapshot(text), o) else { assert false
+        return }
+    assert r.failed() && r.issues().len() == 1 && r.issues()[0].code == code
+    assert r.json_path(0) == .Some(path.clone())
+}
+
+test "import exact JSON budgets" {
+    let options = Options { max_json_depth: 7, max_json_values: 20, max_bytes: 255 }
+    let .Ok(d) = decode(snapshot(minimal()), options) else { assert false
+        return }
+    assert d.values.len() == 20
+    assert d.path(14) == "/__schema/types/0/fields/0/args"
+    assert d.values[14].span.end - d.values[14].span.start == 2
+    let .Ok(reordered) = decode(snapshot("{\"name\":\"X\",\"kind\":\"ENUM\"}"), options) else { assert false
+        return }
+    assert reordered.get(0, "kind") == .Some(2) && reordered.values[1].text == "X"
+    json_reject(minimal(), Options { max_json_values: 19 }, "INTROSPECTION_LIMIT", "/__schema/directives")
+    json_reject(minimal(), Options { max_json_depth: 6 }, "INTROSPECTION_LIMIT", "/__schema/types/0/fields/0/args")
+    json_reject(minimal(), Options { max_json_values: 0 }, "INTROSPECTION_LIMIT", "")
+    assert decode(snapshot(minimal()), options).is_ok()
+}
+
+test "import invalid JSON" {
+    for s in ["", " ", "{", "[", "[1,]", "false true", "{}[]", "[01]", "{\"n\":1,}",
+              "\"\\ud800\"", "{\"\\udfff\":0}", "{\"x\":\"\\ud800\"}", "[\"\\x\"]", "[-]", "{ \"x\": "] {
+        let .Err(r) = decode(snapshot(s), Options {}) else { assert false
+            return }
+        assert r.issues()[0].code == "INTROSPECTION_JSON" && r.position(0).is_some()
+    }
+    let .Ok(d) = decode(snapshot(" \n {\"name\":\"\\uD83C\\uDF4F\"} \t\r\n"), Options {}) else { assert false
+        return }
+    assert d.values[1].text == "🍏"
+}
+
+test "import ignored subtree limits" {
+    let s = "{\"extensions\":[{\"a/b~c\":[true,null,0]}]}"
+    json_reject(s, Options { max_json_depth: 3 }, "INTROSPECTION_LIMIT", "/extensions/0/a~1b~0c")
+    json_reject(s, Options { max_json_values: 6 }, "INTROSPECTION_LIMIT", "/extensions/0/a~1b~0c/2")
+    let .Ok(d) = decode(snapshot(s), Options { max_json_values: 7 }) else { assert false
+        return }
+    assert d.values.len() == 1
+}
+
+test "import duplicate decoded keys" {
+    let s = "{ \"name\" : \"one\", \n \"na\\u006de\" :\"two\" }"
+    let .Err(r) = decode(snapshot(s), Options {}) else { assert false
+        return }
+    assert r.issues()[0].code == "INTROSPECTION_DUPLICATE_KEY"
+    assert r.json_path(0) == .Some("/name") && r.related_json_path(0,0) == .Some("/name")
+    assert r.excerpt(0) == .Some("\"na\\u006de\"") && r.related_excerpt(0,0) == .Some("\"name\"")
+    let .Ok(d) = decode(snapshot("{\"na\\u006de\": \"valid\"}"), Options {}) else { assert false
+        return }
+    assert d.get(0, "name") == .Some(1) && d.values[1].text == "valid"
+    json_reject("{\"extensions\": {\"x\":0,\"x\":1}}", Options {}, "INTROSPECTION_DUPLICATE_KEY", "/extensions/x")
+}
+
+priv fn envelope_error(s: str, code: str) needs { std.test.Asserts } {
+    let .Err(r) = open_snapshot(snapshot(s), Options {}) else { assert false
+        return }
+    assert r.issues()[0].code == code && r.json_path(0).is_some()
+}
+
+test "import response envelopes" {
+    let bare = minimal()
+    for s in ["{\"extensions\":{},\"data\":$bare,\"errors\":[]}", bare] {
+        let wrapped = s.starts_with("{\"extensions\"")
+        let .Ok(d) = open_snapshot(snapshot(s), Options {}) else { assert false
+            return }
+        let .Some(query) = d.get(d.root, "queryType") else { assert false
+            return }
+        let .Some(name) = d.get(query, "name") else { assert false
+            return }
+        let prefix = if wrapped { "/data" } else { "" }
+        assert d.values[name].text == "Query" && d.path(name) == "$prefix/__schema/queryType/name"
+    }
+}
+
+test "import partial and ambiguous responses" {
+    let content = minimal()
+    for bad in ["null","[]","{}","{\"types\":[]}","{\"data\":null}","{\"data\":[]}",
+                "{\"__schema\":null}", "{\"data\":{},\"__schema\":{}}",
+                "{\"data\":$content,\"errors\":{}}", "{\"errors\":null,\"data\":$content}"] {
+        envelope_error(bad, "INTROSPECTION_ENVELOPE")
+    }
+    let partial = "{\"data\":$content,\"errors\":[{\"message\":\"sensitive\"}]}"
+    let .Err(r) = open_snapshot(snapshot(partial), Options {}) else { assert false
+        return }
+    assert r.issues()[0].code == "INTROSPECTION_RESPONSE_ERRORS"
+    assert r.json_path(0) == .Some("/errors") && r.excerpt(0) == .Some("[{\"message\":\"sensitive\"}]")
+}
+
+test "import schema record requirements" {
+    let s = minimal()
+    for bad in [s.replace("\"mutationType\":null,", ""), s.replace("\"subscriptionType\":null,", ""),
+                s.replace("{\"name\":\"Query\"}", "null"), s.replace(",\"directives\":[]", ""),
+                s.replace("\"types\":[","\"types\":[null,"),s.replace("\"directives\":[]","\"directives\":[{},3]"),
+                s.replace("\"directives\":[]","\"directives\":{}"),s.replace("}],\"directives\"", "},null],\"directives\"")] {
+        envelope_error(bad,"INTROSPECTION_SHAPE")
+    }
+    assert open_snapshot(snapshot(s), Options {}).is_ok()
+}
+
+test "import ignored subtree Unicode and whitespace" {
+    for junk in ["\"\\ud800\"","{\"\\udfff\":0}","[\"\\ud800X\"]","\"\\uXXXX\"","\"line\nbreak\""] {
+        rejects(plus(minimal(),"\"extensions\":$junk"),"INTROSPECTION_JSON")
+    }
+    let arg = argument("x",scalar("Int"),"null")
+    let response = accepting(arg).replace("\"x\"","\"\\u0078\"").replace(":", " : \r\n  ")
+    let .Ok(s) = loaded(" \n$response \r\n") else { assert false
+        return }
+    assert s.view().argument("Query","find","x") is .Some(a) && a.located().child(.Name) is .Some(n)
+        && n.original() == .Some("\"\\u0078\"") && a.json_path() == .Some("/__schema/types/0/fields/0/args/0")
+    let bad = response.replace("\"args\" : \r\n  [","\"args\" : \r\n  null,\"ignored\" : [")
+    let .Err(r) = loaded(bad) else { assert false
+        return }
+    assert r.excerpt(0) == .Some("null") && r.json_path(0) == .Some("/__schema/types/0/fields/0/args")
+}

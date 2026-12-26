@@ -1,0 +1,189 @@
+namespace graphql.introspection
+
+priv fn accepting(args: str) -> str {
+    schema_json(query(field("find", scalar("ID"), args)), "")
+}
+
+test "import four default states" {
+    let a = argument("a",scalar("Int"),"null")
+    let b = argument("b",scalar("Int"),"\"null\"")
+    let c = argument("c",non_null(scalar("Boolean")),"\"false\"")
+    let d = argument("d",scalar("String"),std.json.encode("\"null\""))
+    let required = argument("e",non_null(scalar("Boolean")),"null")
+    let .Ok(s) = loaded(accepting("$a,$b,$c,$d,$required")) else { assert false
+        return }
+    for key in ["a","b","c","d","e"] {
+        let .Some(arg) = s.view().argument("Query","find",key) else { assert false
+            return }
+        assert arg.required() == .Some(key == "e")
+        let value = arg.default_value()
+        if key == "a" || key == "e" { assert value.is_none() }
+        if key == "b" { assert value is .Some(n) && n.syntax().kind == .NullValue }
+        if key == "c" { assert value is .Some(n) && n.syntax().kind == .BooleanValue && n.syntax().value == "false" }
+        if key == "d" { assert value is .Some(n) && n.syntax().kind == .StringValue && n.syntax().value == "null" }
+    }
+}
+
+test "import invalid defaults" {
+    let i = scalar("Int")
+    let ok = accepting(argument("v",i,"null"))
+    assert loaded(ok).is_ok()
+    for mode in [Mode.Strict,Mode.Compatible] {
+        let o = Options { mode }
+        expect_code(ok.replace("\"defaultValue\":null,",""),o,"INTROSPECTION_SHAPE")
+        for raw in ["false","3","[]","{}"] {
+            expect_code(accepting(argument("v",i,raw)),o,"INTROSPECTION_SHAPE")
+        }
+        for literal in ["", "$$var", "33 44", "[", "# incomplete"] {
+            expect_code(accepting(argument("v",i,std.json.encode(literal))),o,"INTROSPECTION_DEFAULT")
+        }
+    }
+}
+
+test "import escaped literal origins" {
+    let raw = std.json.encode("[\"é\\\"🍏\"]")
+    let arg = argument("text",list_ref(scalar("String")),raw)
+    let s = accepting(arg).replace("\"text\"","\"t\\u0065xt\"")
+    let .Ok(schema) = loaded(s) else { assert false
+        return }
+    let .Some(d) = schema.view().argument("Query","find","text") else { assert false
+        return }
+    let .Some(v) = d.default_value() else { assert false
+        return }
+    assert d.located().original() == .Some(arg.replace("\"text\"","\"t\\u0065xt\""))
+    assert v.original() == .Some(raw.clone())
+    assert v.at(0) is .Some(item) && item.syntax().value == "é\"🍏" && item.original() == v.original()
+    let broken = std.json.encode("[\"é\\\"🍏\"")
+    let .Err(r) = loaded(s.replace(raw,broken)) else { assert false
+        return }
+    assert r.issues()[0].message.contains("decoded byte") && r.excerpt(0) == .Some(broken)
+    assert r.json_path(0) == .Some("/__schema/types/0/fields/0/args/0/defaultValue")
+}
+
+test "import per constant limits" {
+    let raw = std.json.encode("#n\n[1]")
+    let a = argument("a",list_ref(scalar("Int")),raw)
+    let b = argument("b",list_ref(scalar("Int")),raw)
+    let s = accepting("$a,$b")
+    let exact = graphql.Options { max_bytes: 6, max_tokens: 3, max_comments: 1, max_depth: 1 }
+    assert load(snapshot(s), Options { constants: move exact }).is_ok()
+    for c in [graphql.Options { max_bytes: 5 }, graphql.Options { max_tokens: 2 },
+              graphql.Options { max_comments: 0 }, graphql.Options { max_depth: 0 }] {
+        let .Err(r) = load(snapshot(s), Options { constants: c.clone() }) else { assert false
+            return }
+        assert r.issues()[0].code == "INTROSPECTION_LIMIT" && r.excerpt(0) == .Some(raw.clone())
+        assert r.issues()[0].coordinate == .Some("Query.find(a:)")
+    }
+}
+
+priv fn typed_default(t: str, literal: str, other: str) -> str {
+    let a = argument("key", t, std.json.encode(literal))
+    let root = query(field("find",scalar("ID"),a))
+    schema_json("$root,$other","")
+}
+
+test "import typed default validation" {
+    let color = "{\"name\":\"Color\",\"kind\":\"ENUM\",\"enumValues\":[{\"name\":\"BLUE\"}]}"
+    let t = list_ref(non_null(ref("ENUM","Color")))
+    assert loaded(typed_default(t,"BLUE",color)).is_ok()
+    assert loaded(typed_default(t,"[BLUE, BLUE]",color)).is_ok()
+    for bad in ["GREEN","[BLUE,null]","\"BLUE\""] {
+        rejects(typed_default(t,bad,color),"INVALID_DEFAULT")
+    }
+    assert loaded(typed_default(scalar("Int"),"-2147483648",color)).is_ok()
+    rejects(typed_default(scalar("Int"),"2147483648",color),"INVALID_DEFAULT")
+    rejects(typed_default(scalar("Float"),"1e9999",color),"INVALID_DEFAULT")
+    rejects(typed_default(non_null(scalar("Int")),"null",color),"INVALID_DEFAULT")
+    let x = argument("x",non_null(scalar("Int")),"null")
+    let y = argument("y",non_null(scalar("Int")),"\"3\"")
+    let other = input_type("Filter","$x,$y")
+    let input = ref("INPUT_OBJECT","Filter")
+    assert loaded(typed_default(input,"{x:1}",other)).is_ok()
+    for literal in ["{}","{x:1,x:2}","{x:1,z:2}","{x:1,y:null}"] {
+        rejects(typed_default(input,literal,other),"INVALID_DEFAULT")
+    }
+}
+
+test "import recursive inputs and defaults" {
+    let chain = ref("INPUT_OBJECT","Chain")
+    assert loaded(with_extra(input_type("Chain",argument("next",chain,"null")))).is_ok()
+    let required = non_null(chain)
+    rejects(with_extra(input_type("Chain",argument("next",required,"null"))),"INPUT_CYCLE")
+    rejects(with_extra(input_type("Chain",argument("next",chain,"\"{}\""))),"DEFAULT_CYCLE")
+    let terminating = argument("next",chain,"\"{next:null}\"")
+    assert loaded(with_extra(input_type("Chain",terminating))).is_ok()
+    assert loaded(with_extra(input_type("Chain",argument("next",non_null(list_ref(required)),"\"[]\"")))).is_ok()
+}
+
+priv fn checked_date(input: graphql.SourceInput, mode: Mode, expected: str)
+        -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    load_with(input, Options { mode }, |key, node| {
+        key == "Date" && node.kind == .StringValue && node.value == expected
+    })
+}
+
+priv fn date_schema() -> str {
+    let date = scalar("Date")
+    let raw = std.json.encode("\"today\"")
+    let a = argument("on",date,raw)
+    let input = input_type("Filter",a)
+    let directive = directive_record("since","\"FIELD\"",a)
+    let nested = argument("filter",ref("INPUT_OBJECT","Filter"),std.json.encode("{ on: \"today\" }"))
+    let root = query(field("find",date,nested))
+    schema_json("$root,$input,$date",directive)
+}
+
+test "import checker lifetime and opaque literals" {
+    let text = date_schema()
+    for mode in [Mode.Strict, Mode.Compatible] {
+        let input = snapshot(text)
+        expect_code(text, Options { mode }, "INVALID_CUSTOM_SCALAR")
+        assert checked_date(input,mode,"yesterday").is_err()
+        let .Ok(s) = checked_date(input,mode,"today") else { assert false
+            return }
+        assert s.view().unchecked_count() == 0
+        assert s.view().directive_argument("since","on") is .Some(a) && a.default_value().is_some()
+        let o = Options { mode, compile: graphql.schema.CompileOptions { scalar_policy: .Opaque } }
+        let .Ok(opaque) = load_with(input,o, |_, _| { false }) else { assert false
+            return }
+        let v = opaque.view()
+        assert v.unchecked_count() == 3 && v.unchecked_at(3).is_none()
+        let names = ["Query.find(filter:)","Filter.on","@since(on:)"]
+        for i in 0..3 {
+            let .Some(u) = v.unchecked_at(i) else { assert false
+                return }
+            assert u.scalar() == "Date" && u.coordinate() == .Some(names[i].clone())
+            assert u.literal().syntax().value == "today"
+            let raw = if i == 0 { "{ on: \"today\" }" } else { "\"today\"" }
+            assert u.literal().original() == .Some(std.json.encode(raw))
+        }
+        let invalid = text.replace("on: ", "absent: ")
+        expect_code(invalid, o, "INVALID_DEFAULT")
+    }
+}
+
+priv fn owned_schema() -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    let source = snapshot(date_schema())
+    let accepted = "today"
+    let opts = Options { mode: .Strict }
+    load_with(source, opts, |name, literal| { name == "Date" && literal.value == accepted })
+}
+
+test "import independent loads and lifetimes" {
+    let .Ok(s) = owned_schema() else { assert false
+        return }
+    let failure: Result<graphql.schema.Schema,graphql.DocumentReport> = load(snapshot(minimal().replace("\"args\":[],","")), Options {})
+    let .Err(r) = failure else { assert false
+        return }
+    let .Ok(other) = loaded(minimal()) else { assert false
+        return }
+    assert other.view().definition("Date").is_none() && other.view().field("Query","id").is_some()
+    let v = s.view()
+    assert v.import_info() is .Some(i) && i.name == "snapshots/shop.json" && i.mode == .Strict
+    assert v.unchecked_count() == 0 && v.field("Query","id").is_none()
+    assert v.argument("Query","find","filter") is .Some(a) && a.default_value() is .Some(raw)
+        && raw.original() == .Some(std.json.encode("{ on: \"today\" }"))
+    assert v.definition("Date") is .Some(date) && date.located().original() == .Some(scalar("Date"))
+    assert r.issues()[0].code == "INTROSPECTION_SHAPE" && r.json_path(0) == .Some("/__schema/types/0/fields/0/args")
+    assert r.excerpt(0) is .Some(record) && record.contains("\"name\":\"id\"")
+}

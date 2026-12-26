@@ -1,13 +1,23 @@
 namespace graphql.validate
 
-priv fn missing_first(r: graphql.DocumentReport) needs { std.test.Asserts } {
+priv fn missing_first(r: graphql.DocumentReport, s: graphql.schema.Schema) needs { std.test.Asserts } {
     assert r.issues().len() == 1 && !r.truncated() && r.issues()[0].code == "MISSING_ARGUMENT"
     assert r.issues()[0].coordinate == .Some("User.posts(first:)")
-    assert r.issues()[0].related[0] is .Source { name, .. } && name == "posts.graphqls"
-    assert r.related_excerpt(0, 0) == .Some("first: Int!")
+    let .Some(first) = s.view().argument("User","posts","first") else { assert false
+        return }
+    assert r.issues()[0].related.len() == 1 && r.issues()[0].related[0] == first.origin()
+    assert r.related_excerpt(0,0) == first.located().original() && r.json_path(0).is_none()
+    assert r.related_json_path(0,0) == first.json_path()
+    if s.view().import_info().is_some() {
+        assert r.related_excerpt(0,0) == .Some(graphql.introspection.profile_argument())
+        assert r.issues()[0].related[0] is .Source { name, .. } && name == "snapshots/shop.json"
+    } else {
+        assert r.issues()[0].related[0] is .Source { name, .. } && name == "posts.graphqls"
+        assert r.related_excerpt(0,0) == .Some("first: Int!")
+    }
 }
 
-test "validation Profile acceptance" {
+fn profile_validation(s: graphql.schema.Schema) needs { std.test.Asserts } {
     let text = graphql.print.profile_text()
     let root = graphql.print.profile_document("label")
     let before = snapshot(root)
@@ -18,30 +28,30 @@ test "validation Profile acceptance" {
         return }
     let .Ok(t) = graphql.parse(short) else { assert false
         return }
-    for reverse in [false, true] {
-        let sdl: Vec<graphql.SourceInput> = [
-            file("root.graphqls", "type Query { user(id: ID!): User } type User { name: String! }"),
-            file("posts.graphqls", "extend type User { nickname: String posts(first: Int!): [Post!]! } type Post { title: String! }")
-        ]
-        if reverse { sdl.reverse() }
-        let .Ok(s) = compile_files(sdl) else { assert false
-            return }
-        assert validate_default(s, .Indexed(index)).is_ok() && validate_default(s, .Detached(root)).is_ok()
-        let opts = graphql.print.Options { max_bytes: 111 }
-        let .Ok(a) = graphql.print.operation(.Indexed(index), .Named("Profile"), opts) else { assert false
-            return }
-        let .Ok(b) = graphql.print.operation(.Detached(root), .Named("Profile"), opts) else { assert false
-            return }
-        assert graphql.print.format_version() == 1 && a.len() == 111 && a == text && b == a
-        both(s, b, "")
-        let .Err(r) = document(s.view(), .Indexed(missing), Options { max_issues: 5 }) else { assert false
-            return }
-        missing_first(r)
-        assert r.excerpt(0) == .Some("posts { title }")
-        let .Err(bad) = document(s.view(), .Detached(t.root), Options { max_issues: 5 }) else { assert false
-            return }
-        missing_first(bad)
-        assert bad.excerpt(0).is_none() && bad.issues()[0].primary == graphql.Origin.Synthetic
-    }
+    assert validate_default(s, .Indexed(index)).is_ok() && validate_default(s, .Detached(root)).is_ok()
+    let opts = graphql.print.Options { max_bytes: 111 }
+    let .Ok(a) = graphql.print.operation(.Indexed(index), .Named("Profile"), opts) else { assert false
+        return }
+    let .Ok(b) = graphql.print.operation(.Detached(root), .Named("Profile"), opts) else { assert false
+        return }
+    assert graphql.print.format_version() == 1 && a.len() == 111 && a == text && b == a
+    both(s, b, "")
+    let .Err(r) = document(s.view(), .Indexed(missing), Options { max_issues: 5 }) else { assert false
+        return }
+    missing_first(r,s)
+    assert r.excerpt(0) == .Some("posts { title }")
+    let .Err(bad) = document(s.view(), .Detached(t.root), Options { max_issues: 5 }) else { assert false
+        return }
+    missing_first(bad,s)
+    assert bad.excerpt(0).is_none() && bad.issues()[0].primary == graphql.Origin.Synthetic
     assert snapshot(root) == before
+}
+
+test "validation Profile acceptance" {
+    for i in 0..2 {
+        let .Ok(s) = graphql.introspection.profile_schema(i) else { assert false
+            return }
+        assert s.view().import_info().is_none()
+        profile_validation(s)
+    }
 }

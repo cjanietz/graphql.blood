@@ -276,3 +276,41 @@ flag and both sets of observations. Replay reads those saved inputs,
 verifies the versions and options and succeeds only when it reproduces
 the same differences. A clean run and replay both preserve the last
 failure report.
+
+## Introspection comparisons
+
+The ordinary [audit](check.py) requires a fresh native result for each
+`IMPORT_CASES` entry. It runs offline. For optional comparisons, use the
+pinned source checkout above and Node 22.24.0. The [driver](introspection-differential.mjs)
+checks both [schema hashes](SCHEMA_SHA256SUMS) and [introspection hashes](INTROSPECTION_SHA256SUMS)
+before importing GraphQL.js. It executes queries against local schemas and
+sends the resulting JSON to a disposable Blood package.
+
+```sh
+node --experimental-strip-types tests/upstream/introspection-differential.mjs .blood/reference
+node --experimental-strip-types tests/upstream/introspection-differential.mjs .blood/reference --inject
+node --experimental-strip-types tests/upstream/introspection-differential.mjs --replay build/introspection-differential.json
+```
+
+Ten cases exercise the [recommended producer options](../../docs/api.md#producing-a-complete-snapshot),
+the builder defaults in both modes, omission of `includeDeprecated` from
+argument selections while keeping flags, ten wrappers with 16 or nine
+selected links, and a local transformation to the older server signatures.
+`buildClientSchema` provides the reference observations. Its default query
+can lose OneOf, repeatability and a deprecated argument. Strict loading
+rejects missing behavioral flags. Compatible loading exposes each assumed
+false. Neither can discover filtered arguments. Both modes reject the
+truncated reference. The reference's extra enum member stays a notice.
+Only compatible mode accepts the ten older catalog differences.
+
+`--inject` changes only the expected `User.posts` wrapper in `profile_full`
+from `[Post!]!` to `[Post]`. It must exit 1 with one discrepancy. The JSON
+report contains the source revision, runtime versions, driver digest,
+injection flag and failures. Each failure includes the SDL, query, options,
+transformation if any, exact JSON input, mode, comparison rationale,
+reference and expected observations, actual observations and differing keys.
+Use `--output FILE` on two injected runs and compare their bytes with
+`cmp`. Replay checks the revision, driver and runtimes, then runs the saved
+inputs directly without loading GraphQL.js. It exits successfully only if
+the saved discrepancies recur exactly. Replay and successful comparisons
+leave the failure file intact.

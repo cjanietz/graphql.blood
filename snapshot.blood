@@ -1,0 +1,67 @@
+namespace graphql
+
+// Preorder puts offsets in strictly increasing order. One segment per value
+// suffices for both decoder lookup and later navigation by declaration span.
+priv struct Segment { parent: u64, key: str, offset: u64 }
+struct JsonIndex { priv parts: Vec<Segment> = [] }
+
+fn JsonIndex.new() -> JsonIndex { JsonIndex {} }
+
+fn pointer_key(key: str) -> str { key.replace("~", "~0").replace("/", "~1") }
+
+fn JsonIndex.add(mut index: JsonIndex, parent: u64, key: str, offset: u64) {
+    index.parts.push(Segment { parent, key: key.clone(), offset })
+}
+
+fn JsonIndex.key(index: JsonIndex, id: u64) -> view str { index.parts[id].key }
+
+fn JsonIndex.path(index: JsonIndex, id: u64) -> str {
+    let parts: Vec<str> = []
+    let i = id
+    while i != 0 {
+        parts.push("/${pointer_key(index.parts[i].key)}")
+        i = index.parts[i].parent
+    }
+    parts.reverse()
+    std.text.join(parts, "")
+}
+
+fn SourceSet.pointer(s: SourceSet, origin: Origin) -> Option<str> {
+    let .Source { name, .. } = origin else { return .None }
+    if s.pointers.parts.is_empty() || s.documents[0].name != name { return .None }
+    s.pointers.pointer(origin)
+}
+
+fn JsonIndex.pointer(index: JsonIndex, origin: Origin) -> Option<str> {
+    let .Source { span, .. } = origin else { return .None }
+    let .Some(id) = index.at_offset(span.start) else { return .None }
+    .Some(index.path(id))
+}
+
+fn JsonIndex.at_offset(index: JsonIndex, offset: u64) -> Option<u64> {
+    let parts = index.parts
+    let lo = 0u64
+    let hi = parts.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if parts[mid].offset == offset { return .Some(mid) }
+        if parts[mid].offset < offset { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+// Package-internal only. Public source loading still parses every document.
+fn snapshot_sources(input: SourceInput, move root: Node, move pointers: JsonIndex) -> SourceSet {
+    let sources = SourceSet { pointers: move pointers }
+    let tree = Tree { source: input.text.clone(), root: move root }
+    sources.names.insert(input.name.clone(), SourceId { index: 0 })
+    sources.documents.push(DocumentSource { name: input.name.clone(), tree: move tree, snapshot: true })
+    move sources
+}
+
+// Catalog membership and source ownership are independent. In particular,
+// a normalized legacy signature can have purely synthetic descendants.
+fn SourceSet.catalog_node(s: SourceSet, node: Node) -> LocatedNode {
+    if node.span.is_none() || s.pointers.parts.is_empty() { return LocatedNode.synthetic(node) }
+    LocatedNode { owner: s.documents.get_view(0), node }
+}

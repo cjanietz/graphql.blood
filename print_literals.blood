@@ -20,18 +20,9 @@ fn Writer.branch(mut w: Writer, n: graphql.Node, kind: graphql.Kind) fails { Fai
     check_syntax(n.kind == kind && n.value.is_empty() && !n.block && !n.repeatable)?
 }
 
-priv fn valid_name(s: str) -> bool {
-    if s.is_empty() || !graphql.letter(s.byte(0)) { return false }
-    for i in 1..s.len() {
-        let c = s.byte(i)
-        if !graphql.letter(c) && !graphql.digit(c) { return false }
-    }
-    true
-}
-
 fn Writer.name(mut w: Writer, n: graphql.Node) fails { Failed } {
     w.span = n.span
-    check_syntax(n.kind == .Name && n.children.is_empty() && !n.block && !n.repeatable && valid_name(n.value))?
+    check_syntax(n.kind == .Name && n.children.is_empty() && !n.block && !n.repeatable && graphql.valid_name(n.value))?
     w.put(n.value)?
 }
 
@@ -135,7 +126,7 @@ fn Writer.write_value(mut w: Writer, n: graphql.Node, constant: bool) fails { Fa
         let .Ok(kind) = graphql.scan_number(s, mut end) else { fail Failed { reason: .Syntax } }
         check_syntax(end == s.len() && kind == n.kind)?
     } else if n.kind == .EnumValue {
-        check_syntax(valid_name(s) && s != "true" && s != "false" && s != "null")?
+        check_syntax(graphql.valid_name(s) && s != "true" && s != "false" && s != "null")?
     } else if n.kind == .BooleanValue {
         check_syntax(s == "true" || s == "false")?
     } else if n.kind == .NullValue {

@@ -8,7 +8,7 @@ mkdir "$dir/graphql" "$dir/client"
 cp -R ./*.blood examples tests "$dir/graphql/"
 echo 'Workspace { members: ["client", "graphql"] }' > "$dir/workspace.blood"
 echo 'Package { name: "client", deps: [Dep { name: "graphql", caps: [] }] }' > "$dir/client/package.blood"
-set -- query schema traversal diagnostics options documents printing compiled_schema validation analysis
+set -- query schema traversal diagnostics options documents printing compiled_schema validation analysis introspection
 for name in "$@"; do
     cp "examples/$name.blood.example" "$dir/client/${name}_tests.blood"
 done

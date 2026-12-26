@@ -11,6 +11,7 @@ pub enum Origin {
 pub struct DocumentSource {
     priv name: str
     priv tree: Tree
+    priv snapshot: bool = false
 }
 
 /// Child lookups preserve the owner, including its absence for generated nodes.
@@ -61,7 +62,10 @@ pub fn LocatedNode.member(loc: LocatedNode, role: Role, name: str) -> Option<Loc
 
 pub fn LocatedNode.origin(loc: LocatedNode) -> Origin {
     let .Some(owner) = loc.owner else { return .Synthetic }
-    let .Some(span) = loc.node.span else { return .Label(owner.name.clone()) }
+    let .Some(span) = loc.node.span else {
+        if owner.snapshot { return .Synthetic }
+        return .Label(owner.name.clone())
+    }
     .Source { name: owner.name.clone(), span }
 }
 

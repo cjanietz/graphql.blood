@@ -268,6 +268,88 @@ ANALYSIS_CASES = {
 }
 
 
+IMPORT_CASES = (
+    'named preflight',
+    'exact JSON budgets',
+    'invalid JSON',
+    'ignored subtree limits',
+    'duplicate decoded keys',
+    'response envelopes',
+    'partial and ambiguous responses',
+    'schema record requirements',
+    'snapshot source adapter',
+    'kind and collection shapes',
+    'all six definitions',
+    'explicit operation roots',
+    'member order and recursion',
+    'directive locations',
+    'declaration collisions',
+    'complete type references',
+    'contradictory wrapper and terminal',
+    'wrapper limits',
+    'truncated wrappers',
+    'four default states',
+    'invalid defaults',
+    'escaped literal origins',
+    'per constant limits',
+    'typed default validation',
+    'recursive inputs and defaults',
+    'checker lifetime and opaque literals',
+    'missing inner path on fourth record',
+    'coverage and availability',
+    'assumption order',
+    'annotations without applications',
+    'optional deprecations and reasons',
+    'metadata consistency',
+    'enforcement of effective metadata',
+    'strict and compatible field flags',
+    'strict and compatible input flags',
+    'strict and compatible definition flags',
+    'compatible structural boundaries',
+    'canonical and supplied catalogs',
+    'catalog conflicts and collisions',
+    'advertised extra location',
+    'older server normalizations',
+    'older catalog near misses',
+    'independent loads and lifetimes',
+    'inherited interfaces and covariance',
+    'possible type assertions',
+    'shared inheritance and union rules',
+    'Profile schema parity',
+    'paired defaults and abstract metadata',
+    'inclusive shared limits',
+    'independent JSON and syntax caps',
+    'aggregate omission and interface costs',
+    'shallow input chain',
+    'shallow input budget',
+    'finite input cycle report',
+    'default dependency chain',
+    'default dependency budget',
+    'default cycle report',
+    'Unicode and CRLF related paths',
+    'shared missing ranges and explicit null',
+    'end of input and escaped keys',
+    'structural heap replacement',
+    'compiler heap replacement',
+    'unresolved targets and SDL reports',
+    'equal filenames and overlapping offsets',
+    'documented default position and options',
+    'Profile validation',
+    'validation with effective flags',
+    'omitted and filtered validation',
+    'Profile analysis',
+    'conditional abstract analysis',
+    'root target diagnostics',
+    'stop after first reference or constant limit',
+    'inapplicable member properties',
+    'ignored subtree Unicode and whitespace',
+)
+
+
+def import_evidence(report):
+    return named_evidence(report, 'graphql.introspection.import ', 'import', IMPORT_CASES)
+
+
 def analysis_evidence(report):
     cases = (name for group in ANALYSIS_CASES.values() for name in group)
     return named_evidence(report, 'graphql.analyze.analysis ', 'analysis', cases)
@@ -346,6 +428,7 @@ def main():
     missing = schema_evidence(passed) + printer_evidence(passed) + compiler_evidence(report)
     missing.extend(validation_evidence(report))
     missing.extend(analysis_evidence(report))
+    missing.extend(import_evidence(report))
     if missing:
         sys.exit('\n'.join(missing))
     if run.returncode or not report['ok'] or report['skipped'] or len(passed) != report['passed']:
@@ -364,6 +447,7 @@ def main():
     print(f'Schema compiler cases: {len(COMPILER_CASES)}/{len(COMPILER_CASES)} passing')
     print(f'Validation cases: {len(VALIDATION_CASES)} passing across {len(VALIDATION_RULES)} rule families')
     print(f'Analysis cases: {sum(map(len, ANALYSIS_CASES.values()))} passing across {len(ANALYSIS_CASES)} capabilities')
+    print(f'Introspection import cases: {len(IMPORT_CASES)} passing')
     print(coverage(len(cases), excluded, len(grammar)))
 
 

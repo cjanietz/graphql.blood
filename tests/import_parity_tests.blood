@@ -1,0 +1,207 @@
+namespace graphql.introspection
+
+fn profile_argument() -> str { argument("first",non_null(scalar("Int")),"null") }
+
+fn profile_posts() -> str {
+    field("posts",non_null(list_ref(non_null(ref("OBJECT","Post")))),profile_argument())
+}
+
+fn profile_response(wrapped: bool) -> str {
+    let q = query(field("user",ref("OBJECT","User"),argument("id",non_null(scalar("ID")),"null")))
+    let name = field("name",non_null(scalar("String")),"")
+    let nickname = field("nickname",scalar("String"),"")
+    let posts = profile_posts()
+    let user = object("User","$name,$nickname,$posts","")
+    let post = object("Post",field("title",non_null(scalar("String")),""),"")
+    let data = schema_json("$q,$user,$post","")
+    if wrapped { return "{\"data\":$data}" }
+    move data
+}
+
+// Used by schema, validation and analysis tests. Keep both SDL input orders
+// and both snapshot envelopes on the same assertions.
+fn profile_schema(i: u64) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    if i >= 2 { return loaded(profile_response(i == 3)) }
+    let files: Vec<graphql.SourceInput> = [
+        graphql.SourceInput { name: "root.graphqls", text: "type Query { user(id: ID!): User } type User { name: String! }" },
+        graphql.SourceInput { name: "posts.graphqls", text: "extend type User { nickname: String posts(first: Int!): [Post!]! } type Post { title: String! }" }
+    ]
+    if i == 1 { files.reverse() }
+    let sources = match move graphql.load_sources(files,graphql.Options {},10) {
+        .Err(r) => return .Err(move r),
+        .Ok(s) => move s
+    }
+    graphql.schema.compile(move sources,graphql.schema.CompileOptions {})
+}
+
+priv fn same_literal(a: graphql.Node, b: graphql.Node) -> bool {
+    if a.kind != b.kind || a.value != b.value || a.children.len() != b.children.len() { return false }
+    for i in 0..a.children.len() {
+        let item = a.children[i]
+        if a.kind == .ObjectValue {
+            let .Some(name) = graphql.ast.name(item) else { return false }
+            let .Some(peer) = graphql.ast.member(b,.Fields,name) else { return false }
+            if !same_literal(item,peer) { return false }
+        } else if !same_literal(item,b.children[i]) { return false }
+    }
+    true
+}
+
+priv fn same_declaration(a: graphql.schema.Declaration, b: graphql.schema.Declaration) -> bool {
+    if a.coordinate() != b.coordinate() || a.name() != b.name() || a.kind() != b.kind()
+        || a.required() != b.required() || a.is_one_of() != b.is_one_of()
+        || a.is_deprecated() != b.is_deprecated() || a.deprecation_reason() != b.deprecation_reason()
+        || a.specified_by_url() != b.specified_by_url() || a.repeatable() != b.repeatable()
+        || a.description() != b.description() { return false }
+    if a.type_ref() is .Some(t) {
+        let .Some(other) = b.type_ref() else { return false }
+        if t.text() != other.text() || t.definition().name() != other.definition().name() { return false }
+    } else if b.type_ref().is_some() { return false }
+    if a.default_value() is .Some(value) {
+        let .Some(other) = b.default_value() else { return false }
+        if !same_literal(value.syntax(),other.syntax()) { return false }
+    } else if b.default_value().is_some() { return false }
+    if a.members().len() != b.members().len() || a.interfaces().len() != b.interfaces().len() { return false }
+    for i in 0..a.members().len() {
+        let .Some(member) = a.members().at(i) else { return false }
+        let .Some(peer) = b.members().at(i) else { return false }
+        if !same_declaration(member,peer) { return false }
+    }
+    for i in 0..a.interfaces().len() {
+        let .Some(item) = a.interfaces().at(i) else { return false }
+        let .Some(other) = b.interfaces().at(i) else { return false }
+        if item.name() != other.name() { return false }
+    }
+    let i = 0u64
+    while a.location_at(i) is .Some(loc) {
+        if !b.allows(loc.syntax().value) { return false }
+        i += 1
+    }
+    if i != 0 && b.location_at(i-1).is_none() { return false }
+    b.location_at(i).is_none()
+}
+
+priv fn same_possible(a: graphql.schema.SchemaView, b: graphql.schema.SchemaView, name: str) -> bool {
+    let .Some(first) = a.possible_types(name) else { return b.possible_types(name).is_none() }
+    let .Some(second) = b.possible_types(name) else { return false }
+    if first.len() != second.len() { return false }
+    for i in 0..first.len() {
+        let .Some(x) = first.at(i) else { return false }
+        let .Some(y) = second.at(i) else { return false }
+        if x.name() != y.name() { return false }
+    }
+    true
+}
+
+priv fn same_schema(a: graphql.schema.SchemaView, b: graphql.schema.SchemaView) -> bool {
+    if a.types().len() != b.types().len() || a.directives().len() != b.directives().len() { return false }
+    for op in ["query","mutation","subscription"] {
+        if a.root(op) is .Some(root) {
+            let .Some(peer) = b.root(op) else { return false }
+            if root.name() != peer.name() { return false }
+        } else if b.root(op).is_some() { return false }
+    }
+    for i in 0..a.types().len() {
+        let .Some(t) = a.types().at(i) else { return false }
+        let .Some(peer) = b.types().at(i) else { return false }
+        if !same_declaration(t,peer) || !same_possible(a,b,t.name()) { return false }
+    }
+    for i in 0..a.directives().len() {
+        let .Some(d) = a.directives().at(i) else { return false }
+        let .Some(peer) = b.directive(d.name()) else { return false }
+        if !same_declaration(d,peer) { return false }
+    }
+    true
+}
+
+test "import Profile schema parity" {
+    let .Ok(expected) = profile_schema(0) else { assert false
+        return }
+    for i in 0..4 {
+        let .Ok(s) = profile_schema(i) else { assert false
+            return }
+        let v = s.view()
+        assert same_schema(expected.view(),v)
+        assert v.types().len() == 3 && v.types().at(0) is .Some(a) && a.name() == "Post"
+            && v.types().at(1) is .Some(b) && b.name() == "Query" && v.types().at(2) is .Some(c) && c.name() == "User"
+        assert v.argument("Query","user","id") is .Some(id) && id.required() == .Some(true)
+            && id.type_ref() is .Some(t) && t.text() == "ID!" && id.coordinate() == .Some("Query.user(id:)")
+        assert v.field("User","nickname") is .Some(n) && n.type_ref() is .Some(t) && t.text() == "String"
+        assert v.argument("User","posts","first") is .Some(arg) && arg.required() == .Some(true)
+            && arg.type_ref() is .Some(t) && t.text() == "Int!" && arg.coordinate() == .Some("User.posts(first:)")
+        let .Some(posts) = v.field("User","posts") else { assert false
+            return }
+        assert posts.type_ref() is .Some(t) && t.text() == "[Post!]!"
+        assert v.field("Post","title") is .Some(title) && title.type_ref() is .Some(t) && t.text() == "String!"
+        if i < 2 {
+            assert posts.origin() is .Source { name, .. } && name == "posts.graphqls"
+            assert posts.located().original() == .Some("posts(first: Int!): [Post!]!")
+            assert v.field("User","name") is .Some(f) && f.origin() is .Source { name, .. } && name == "root.graphqls"
+        } else {
+            let root = if i == 3 { "/data" } else { "" }
+            assert posts.json_path() == .Some("$root/__schema/types/1/fields/2")
+            assert posts.located().original() == .Some(profile_posts())
+        }
+    }
+    let weaker = field("posts",list_ref(non_null(ref("OBJECT","Post"))),profile_argument())
+    let .Ok(other) = loaded(profile_response(true).replace(profile_posts(),weaker)) else { assert false
+        return }
+    assert !same_schema(expected.view(),other.view())
+}
+
+priv fn rich_schema(literal: str, include_user: bool) -> str {
+    let a = argument("id",scalar("ID"),"null")
+    let b = argument("slug",scalar("String"),"null")
+    let choice = one_of("$a,$b")
+    let terms = argument("terms",list_ref(non_null(scalar("String"))),"null")
+    let key = argument("key",ref("INPUT_OBJECT","Choice"),"null")
+    let filter = input_type("Filter","$key,$terms")
+    let opts = argument("filter",ref("INPUT_OBJECT","Filter"),std.json.encode(literal))
+    let feed = field("feed",ref("INTERFACE","Node"),opts)
+    let legacy = plus(old(field("legacy",scalar("Date"),"")),"\"deprecationReason\":\"No longer supported\"")
+    let read = object("Read","$feed,$legacy","")
+    let id = field("id",scalar("ID"),"")
+    let node = iface("Node",id,"")
+    let edge = ref("INTERFACE","Node")
+    let post = object("Post",id,edge)
+    let user = object("User",id,if include_user { edge.clone() } else { "" })
+    let search = union_record("Search","{\"name\":\"User\"},{\"name\":\"Post\"}")
+    let tag = directive_record("tag","\"QUERY\",\"FIELD\"","").replace("false","true")
+    let date = plus(scalar("Date"),"\"specifiedByURL\":\"https://example.test/date\"")
+    let unused = plus(scalar("Unused"),"\"description\":\"Keep\"")
+    schema_json("$read,$choice,$filter,$node,$post,$user,$search,$date,$unused",tag)
+        .replace("\"queryType\":{\"name\":\"Query\"}","\"queryType\":{\"name\":\"Read\"}")
+}
+
+test "import paired defaults and abstract metadata" {
+    let sdl = "schema {query: Read}
+        type Read {
+            feed(filter: Filter = {terms:[\"a\",\"b\"],key:{slug:\"page\"}}): Node
+            legacy: Date @deprecated
+        }
+        input Choice @oneOf { id: ID slug: String }
+        input Filter { key: Choice terms: [String!] }
+        interface Node { id: ID }
+        type Post implements Node { id: ID }
+        type User implements Node { id: ID }
+        union Search = User | Post
+        scalar Date @specifiedBy(url:\"https://example.test/date\")
+        \"Keep\" scalar Unused
+        directive @tag repeatable on FIELD | QUERY"
+    let .Ok(a) = from_sdl(sdl) else { assert false
+        return }
+    let literal = "{key:{slug:\"\\u0070age\"}, terms:[\"\"\"a\"\"\",\"b\"]}"
+    let .Ok(b) = loaded(rich_schema(literal,true)) else { assert false
+        return }
+    assert same_schema(a.view(),b.view())
+    assert b.view().root("query") is .Some(q) && q.name() == "Read"
+    assert b.view().definition("Unused") is .Some(unused) && unused.description() is .Some(desc) && desc == "Keep"
+    let .Ok(changed) = loaded(rich_schema(literal.replace("\"b\"","\"c\""),true)) else { assert false
+        return }
+    assert !same_schema(a.view(),changed.view()) && same_possible(a.view(),changed.view(),"Node")
+    let .Ok(other) = loaded(rich_schema(literal,false)) else { assert false
+        return }
+    assert !same_possible(a.view(),other.view(),"Node") && same_possible(a.view(),other.view(),"Search")
+    assert !same_schema(a.view(),other.view())
+    rejects(rich_schema("{key:{}}",true),"INVALID_DEFAULT")
+}

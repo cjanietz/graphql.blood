@@ -1,0 +1,170 @@
+namespace graphql.introspection
+
+priv fn source_fixture() -> Option<graphql.SourceSet> {
+    let input = snapshot(minimal())
+    let .Ok(d) = open_snapshot(input, Options {}) else { return .None }
+    let field = graphql.Node { kind: .FieldDefinition, span: .Some(d.values[12].span) }
+    field.add(.Name, graphql.Node { kind: .Name, value: "id", span: .Some(d.values[13].span) })
+    let root = graphql.Node { kind: .Document, children: [move field] }
+    let Document { pointers, .. } = move d
+    .Some(graphql.snapshot_sources(input, move root, move pointers))
+}
+
+test "import snapshot source adapter" {
+    let .Some(s) = source_fixture() else { assert false
+        return }
+    let field = s.definition_at(0,0)
+    assert field.original() == .Some("{\"name\":\"id\",\"args\":[],\"type\":{\"kind\":\"SCALAR\",\"name\":\"ID\"},\"isDeprecated\":false}")
+    let .Some(name) = field.child(.Name) else { assert false
+        return }
+    assert name.original() == .Some("\"id\"")
+    assert s.pointer(field.origin()) == .Some("/__schema/types/0/fields/0")
+    assert s.pointer(name.origin()) == .Some("/__schema/types/0/fields/0/name")
+    assert s.pointer(.Synthetic).is_none()
+    assert s.pointer(.Source { name: "foreign", span: graphql.Span { start: 0, end: 1 } }).is_none()
+}
+
+test "import kind and collection shapes" {
+    let s = minimal()
+    for bad in [s.replace("\"OBJECT\"", "\"LIST\""), s.replace("\"OBJECT\"", "\"OBJECTS\""),
+                s.replace("\"id\"", "\"na-me\""), s.replace("\"id\"", "\"0id\""),
+                s.replace("\"interfaces\":[]","\"interfaces\":null"),
+                s.replace("\"fields\":[","\"fields\":[null,"),s.replace("\"args\":[],",""),
+                s.replace("\"args\":[]","\"args\":null"), s.replace("\"fields\":","\"inputFields\":[],\"fields\":")] {
+        rejects(bad,"INTROSPECTION_SHAPE")
+    }
+    assert loaded(s.replace("\"fields\":","\"enumValues\":null,\"fields\":")).is_ok()
+    for name in ["true","false","null","1X","malformed name"] {
+        rejects(with_extra("{\"kind\":\"ENUM\",\"name\":\"Color\",\"enumValues\":[{\"name\":\"$name\"}]}"),
+                "INTROSPECTION_SHAPE")
+    }
+    for kind in ["OBJECT","ENUM","INTERFACE","UNION"] {
+        rejects(with_extra(ref(kind,"Unused")), "INTROSPECTION_SHAPE")
+    }
+    rejects(with_extra("{\"kind\":\"INPUT_OBJECT\",\"name\":\"Unused\",\"isOneOf\":false}"), "INTROSPECTION_SHAPE")
+    rejects(with_extra("{\"name\":\"Date\",\"kind\":\"SCALAR\",\"fields\":[]}"), "INTROSPECTION_SHAPE")
+}
+
+test "import all six definitions" {
+    let q = simple("Query")
+    let date = scalar("Date")
+    let color = "{\"kind\":\"ENUM\",\"name\":\"Color\",\"enumValues\":[{\"name\":\"RED\"},{\"name\":\"BLUE\"}]}"
+    let filter = "{\"kind\":\"INPUT_OBJECT\",\"name\":\"Filter\",\"isOneOf\":false,\"inputFields\":[@arg]}".replace("@arg", argument("n",scalar("Int"),"null"))
+    let iface = simple("Node").replace("\"OBJECT\"", "\"INTERFACE\"")
+    let union_type = "{\"kind\":\"UNION\",\"name\":\"Result\",\"possibleTypes\":[{\"kind\":\"OBJECT\",\"name\":\"Query\"}]}"
+    let .Ok(s) = loaded(schema_json("$q,$date,$color,$filter,$iface,$union_type", "")) else { assert false
+        return }
+    let v = s.view()
+    assert v.types().len() == 6 && v.input_field("Filter","n").is_some()
+    assert v.enum_value("Color", "RED").is_some() && v.definition("Date").is_some()
+    assert v.possible_types("Node") is .Some(empty) && empty.len() == 0
+    assert v.is_subtype("Query","Result")
+}
+
+test "import explicit operation roots" {
+    let q = simple("Query")
+    let m = simple("Mutation")
+    let read = simple("Read")
+    let s = schema_json("$q,$m,$read","").replace("{\"name\":\"Query\"}", "{\"name\":\"Read\"}")
+    let .Ok(schema) = loaded(s) else { assert false
+        return }
+    let v = schema.view()
+    assert v.root("query") is .Some(r) && r.name() == "Read"
+    assert v.root("mutation").is_none() && v.root("subscription").is_none()
+    assert v.types().len() == 3 && v.definition("Mutation").is_some()
+    assert v.field("Read","__type").is_some() && v.field("Query","__type").is_none()
+    rejects(s.replace("{\"name\":\"Read\"}",ref("ENUM","Read")), "INTROSPECTION_TYPE_REF")
+    rejects(s.replace("{\"name\":\"Read\"}",ref("OBJECT","Unknown")), "UNKNOWN_TYPE")
+    rejects(s.replace("{\"name\":\"Read\"}",scalar("ID")), "INVALID_ROOT")
+    rejects(s.replace("\"mutationType\":null","\"mutationType\":{\"name\":\"Read\"}"), "INVALID_ROOT")
+    let .Ok(other) = loaded(s.replace("\"mutationType\":null","\"mutationType\":{\"name\":\"Mutation\"}")) else {
+        assert false
+        return
+    }
+    assert other.view().root("mutation") is .Some(root) && root.name() == "Mutation"
+}
+
+priv fn directive_record(name: str, locations: str, args: str) -> str {
+    "{\"name\":\"$name\",\"locations\":[$locations],\"args\":[$args],\"isRepeatable\":false}"
+}
+
+test "import member order and recursion" {
+    let a = argument("z",scalar("ID"),"null")
+    let b = argument("a",scalar("Int"),"null")
+    let f = field("second",ref("OBJECT","Other"),"$a,$b")
+    let g = field("first",scalar("String"),"")
+    let root = query("$f,$g")
+    let other = object("Other", field("back",ref("OBJECT","Query"),""), "")
+    let directives = directive_record("Other","\"QUERY\",\"FIELD\"","$a,$b")
+    let unused = scalar("Zebra")
+    for types in ["$root,$other,$unused","$unused,$other,$root"] {
+        let .Ok(s) = loaded(schema_json(types, directives)) else { assert false
+            return }
+        let v = s.view()
+        let .Some(q) = v.root("query") else { assert false
+            return }
+        assert q.members().len() == 2 && q.members().at(0) is .Some(m) && m.name() == "second"
+        assert q.members().at(1) is .Some(first) && first.name() == "first"
+        let .Some(next) = v.field("Query","second") else { assert false
+            return }
+        assert next.type_ref() is .Some(t) && t.definition().name() == "Other"
+        assert next.members().len() == 2 && next.members().at(0) is .Some(z) && z.name() == "z"
+        assert v.field("Other","back") is .Some(back) && back.type_ref() is .Some(r) && r.text() == "Query"
+        let .Some(d) = v.directive("Other") else { assert false
+            return }
+        assert d.location_at(0) is .Some(l) && l.syntax().value == "QUERY"
+        assert d.members().at(1) is .Some(arg) && arg.name() == "a"
+        let order = ["Other","Query","Zebra"]
+        assert v.types().len() == 3
+        for i in 0..3 {
+            assert v.types().at(i) is .Some(item) && item.name() == order[i]
+            assert v.types().at(i) is .Some(t) && t.origin() is .Source { name, .. } && name == "snapshots/shop.json"
+        }
+    }
+}
+
+test "import directive locations" {
+    assert loaded(schema_json(simple("Query"), directive_record("tag","\"FIELD\"",""))).is_ok()
+    for locations in ["", "\"FIELD\",\"FIELD\"", "\"UNKNOWN\"", "4", "\"FRAGMENT_VARIABLE_DEFINITION\""] {
+        rejects(schema_json(simple("Query"),directive_record("tag",locations,"")),"INTROSPECTION_SHAPE")
+    }
+}
+
+priv fn duplicate_site(text: str, code: str, name: str) needs { std.test.Asserts } {
+    let .Err(r) = loaded(text) else { assert false
+        return }
+    assert r.issues()[0].code == code && r.issues()[0].related.len() == 1
+    assert r.excerpt(0) == .Some(std.json.encode(name)) && r.related_excerpt(0,0) == r.excerpt(0)
+    assert r.position(0) is .Some(p) && r.related_position(0,0) is .Some(q) && p.offset > q.offset
+}
+
+test "import declaration collisions" {
+    let q = simple("Query")
+    let tag = directive_record("tag","\"FIELD\"","")
+    let arg = argument("n",scalar("Int"),"null")
+    let f = field("id",scalar("ID"),"")
+    duplicate_site(schema_json("$q,$q",""),"DUPLICATE_TYPE","Query")
+    duplicate_site(schema_json(q,"$tag,$tag"),"DUPLICATE_DIRECTIVE","tag")
+    duplicate_site(schema_json(query("$f,$f"),""),"DUPLICATE_MEMBER","id")
+    duplicate_site(schema_json(query(field("id",scalar("ID"),"$arg,$arg")),""),"DUPLICATE_MEMBER","n")
+    rejects(with_extra(simple("__Root")), "RESERVED_NAME")
+    rejects(schema_json(query(field("__id",scalar("ID"),"")),""),"RESERVED_NAME")
+    rejects(schema_json(q, directive_record("__tag","\"FIELD\"","")), "RESERVED_NAME")
+}
+
+test "import inapplicable member properties" {
+    let field_def = field("a",scalar("String"),"")
+    let arg = argument("n",scalar("Int"),"null")
+    let tag = directive_record("tag","\"FIELD\"","")
+    for mode in [Mode.Strict,Mode.Compatible] {
+        let o = Options { mode }
+        let optional = plus(field_def,"\"isOneOf\":null,\"enumValues\":null")
+        assert load(snapshot(schema_json(query(optional),"")),o).is_ok()
+        for bad in [schema_json(query(plus(field_def,"\"isOneOf\":true")),""),
+                    schema_json(query(plus(field_def,"\"locations\":[]")),""),
+                    accepting(plus(arg,"\"args\":[]")),with_extra(plus(scalar("Date"),"\"isDeprecated\":true")),
+                    schema_json(simple("Query"),plus(tag,"\"fields\":[]"))] {
+            expect_code(bad,o,"INTROSPECTION_SHAPE")
+        }
+    }
+}

@@ -15,6 +15,8 @@ pub struct CompileOptions {
 struct Syntax {
     sources: graphql.SourceSet
     catalog: Vec<graphql.Node> = []
+    // Zero or one snapshot. Indexed storage allows borrowing its owned records.
+    imported: Vec<graphql.introspection.ImportInfo> = []
 }
 
 @derive(Copy)
@@ -28,7 +30,7 @@ struct Site {
 fn Syntax.locate(data: Syntax, site: Site) -> graphql.LocatedNode {
     let n = match site.file {
         .Some(i) => data.sources.definition_at(i, site.top),
-        .None => graphql.LocatedNode.synthetic(data.catalog[site.top])
+        .None => data.sources.catalog_node(data.catalog[site.top])
     }
     if site.member is .Some(i) { n = n.indexed(i) }
     if site.argument is .Some(i) { n = n.indexed(i) }
@@ -180,6 +182,11 @@ pub fn compile(move sources: graphql.SourceSet, options: CompileOptions) -> Resu
 pub fn compile_with(move sources: graphql.SourceSet, options: CompileOptions,
                     checker: |str, graphql.Node| -> bool) -> Result<Schema, graphql.DocumentReport> {
     let data = Syntax { sources: move sources, catalog: catalog() }
+    assemble_with(move data, options, checker)
+}
+
+fn assemble_with(move data: Syntax, options: CompileOptions,
+                 checker: |str, graphql.Node| -> bool) -> Result<Schema, graphql.DocumentReport> {
     let reg = Registry {}
     let c = Checks { log: graphql.IssueLog { limit: options.max_issues },
                      work: options.max_work, definitions: options.max_definitions }

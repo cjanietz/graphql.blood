@@ -1,0 +1,46 @@
+namespace graphql.schema
+
+pub fn SchemaView.import_info(move v: SchemaView) -> Option<view graphql.introspection.ImportInfo> {
+    v.owner.data.imported.get_view(0)
+}
+
+pub fn Declaration.json_path(d: Declaration) -> Option<str> {
+    d.owner.data.sources.pointer(d.origin())
+}
+
+fn Syntax.fact(data: Syntax, site: Site) -> Option<view graphql.introspection.Fact> {
+    let .Some(info) = data.imported.get_view(0) else { return .None }
+    info.fact(data.locate(site).syntax().span)
+}
+
+fn Declaration.fact(move d: Declaration) -> Option<view graphql.introspection.Fact> {
+    d.owner.data.fact(d.owner.registry.entries[d.id].site)
+}
+
+/// Applicable snapshot metadata only. SDL, synthetic and unrelated properties return absence.
+pub fn Declaration.coverage(d: Declaration, property: str) -> Option<graphql.introspection.Coverage> {
+    let .Some(f) = d.fact() else { return .None }
+    f.coverage(d.kind(), property)
+}
+
+// An SDL application and a reported Boolean have different source sites.
+// Keep this distinction out of the contract and required-input checks.
+priv fn deprecated(data: Syntax, entry: Entry) -> bool {
+    if entry.deprecation.is_some() { return true }
+    data.fact(entry.site) is .Some(f) && f.deprecation == .Reported && f.positive.is_some()
+}
+
+priv fn deprecation_origin(data: Syntax, entry: Entry) -> graphql.Origin {
+    if entry.deprecation is .Some(i) { return name_at(use_node(data, entry.applications[i])).origin() }
+    if data.imported.get_view(0) is .Some(info) && data.fact(entry.site) is .Some(f) && f.positive is .Some(span) {
+        return .Source { name: info.name.clone(), span }
+    }
+    data.locate(entry.site).origin()
+}
+
+/// Original reported signature, including any subsequently normalized fields.
+pub fn SchemaView.reported_catalog_at(move v: SchemaView, i: u64) -> Option<graphql.LocatedNode> {
+    let .Some(info) = v.import_info() else { return .None }
+    let .Some(item) = info.catalog_at(i) else { return .None }
+    .Some(v.owner.data.sources.catalog_node(item.reported))
+}

@@ -307,3 +307,97 @@ The existing pinned comparisons passed 256 parser, 12 printer, 20 schema
 and 100 validation cases with only the seven reviewed schema differences
 and two reviewed validation differences. See the [planning and validation
 measurements](performance.md#operation-analysis) for time and allocation costs.
+
+## Introspection import
+
+The [independent import inventory](../tests/upstream/check.py) covers 74
+native cases. The suite uses in-memory schemas and has no producer or
+server dependency. It compares both Profile SDL file orders with bare and
+wrapped snapshots. The same indexed and detached operations produce the
+111-byte version 1 document. Missing `User.posts(first:)` retains the
+correct declaration, including when the executable and JSON have the same
+name and start offset.
+
+[Validation and analysis integration](../tests/import_integration_tests.blood)
+covers OneOf input, repeatable directives, filtered deprecated arguments,
+nullable and conditional fields, concrete branches and deprecation
+observations through repeated spreads. Both downstream APIs were available
+and exercised. No integration checks are pending.
+
+### Optional producer verification
+
+The [comparison driver](../tests/upstream/README.md#introspection-comparisons)
+ran with Node 22.24.0 and GraphQL.js 17.1.0 at
+`a58e1fb9c38e3483ee7ac9380e11cd1715ebe5e6`. All ten cases matched their
+reviewed expectations. The reference advertises an extra
+`FRAGMENT_VARIABLE_DEFINITION` value. Both modes retain a notice and keep
+that value out of the local catalog. The older server fixture requires ten
+normalizations in compatible mode and fails in strict mode. A default
+query can omit behavioral flags and filter the deprecated argument. An
+otherwise complete query selecting only active arguments also loses it
+without a detectable omission. Both modes rejected the shallow query.
+
+A changed source pin failed before loading the reference. Two `--inject`
+runs each exited 1 with only `profile_full` at `User.posts` differing.
+Their 30,775-byte reports were identical. Offline replay reproduced the
+expected `[Post]` versus actual `[Post!]!` discrepancy. These optional
+checks contribute no cases to the native inventory.
+
+The existing comparison suites also ran against that checkout.
+
+```sh
+node tests/upstream/differential.mjs .blood/reference 1701
+node tests/upstream/schema-differential.mjs .blood/reference
+node tests/upstream/validation-differential.mjs .blood/reference 1701
+node tests/upstream/analysis-differential.mjs .blood/reference
+```
+
+All 256 parser, 12 printer, 20 schema, 100 validation and 21 analysis
+comparisons matched expectations. The seven reviewed schema differences
+and two reviewed validation differences were unchanged.
+
+### Native runtime verification
+
+The host was an Apple M4 Max running macOS 27.2.1 arm64, Blood 0.0.20
+(`9858feae`, store `c0ae8ad1`), Apple Clang 21.0.0 (`clang-2100.4.1.1`)
+and Python 3.9.6. Both settings below applied to the [contributor checks](../CONTRIBUTING.md)
+and the additional runtime checks.
+
+```sh
+export BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_TIMEOUT_MS=60000
+blood test --engine vm -k 'import '
+blood test --engine vm -k 'graphql.schema.compiler ' -k 'graphql.validate.validation ' -k 'graphql.analyze.analysis '
+for mode in guard asan ubsan; do
+  blood test "--$mode" -k 'import '
+  blood test "--$mode"
+done
+blood test -k 'fuzz parser' --seeds 0:512
+sh tests/upstream/fuzz.sh 500
+python3 -B tests/bench_introspection.py
+```
+
+The contributor checks ran in a clean package without Node, OpenSpec,
+a reference checkout or sibling projects. `blood check` passed and lint
+reported no findings. All 862 tests passed in both debug and release.
+The isolated consumer passed all 11 examples with empty capability grants.
+
+All ten audit self-tests passed. Both audits found 74 passing import
+cases, 43 printer, 65 compiler, 136 validation and 41 analysis cases.
+They accounted for all 458 inventory records, with 392 passing applicable
+inputs and 66 exclusions. All 111 grammar productions and 21 SDL families
+had witnesses. Renaming only `import Profile analysis` in a disposable
+copy made each audit fail with exactly that missing case. Source line and
+branch coverage remain unmeasured.
+
+The VM passed all 74 import cases and all 242 compiler, validation and
+analysis cases. Guard, ASan and UBSan each passed the 74 focused cases
+and the full 862-test suite. Both native parser fuzz tests passed 512
+seeds each. The VM completed 500 UTF-8 fuzz cases.
+
+The [chain tests](../tests/import_chain_tests.blood) use 128 vertices to
+stay within the VM's 64 MiB per-test allocation budget. The [release
+preflight](../tests/bench_introspection.py) repeated the checks at 1,000
+vertices. Required inputs and default expansion each succeeded at the
+exact work allowance, failed one unit below it and reported a finite
+cycle witness for cyclic input. See the [measurements](performance.md#introspection-import)
+for import and lookup costs.

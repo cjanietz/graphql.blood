@@ -46,6 +46,15 @@ fn letter(c: u8) -> bool {
 
 fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
 
+fn valid_name(s: str) -> bool {
+    if s.is_empty() || !letter(s.byte(0)) { return false }
+    for i in 1..s.len() {
+        let c = s.byte(i)
+        if !letter(c) && !digit(c) { return false }
+    }
+    true
+}
+
 priv fn digits(text: str, mut at: u64) -> bool {
     let start = at
     while digit(byte_at(text, at)) { at += 1 }

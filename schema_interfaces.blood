@@ -94,10 +94,9 @@ priv fn check_field(data: Syntax, reg: Registry, mut c: Checks, owner: u64,
     let actual = reg.entries[id]
     if actual.ambiguous { return }
     compare_signature(data, reg, mut c, id, required)
-    if actual.deprecation is .Some(i) && contract.deprecation.is_none() {
-        let annotation = name_at(use_node(data, actual.applications[i]))
-        c.issue("INVALID_INTERFACE", "The interface field must also be deprecated", annotation,
-                reg.coordinate(id), .Some(field))
+    if deprecated(data, actual) && !deprecated(data, contract) {
+        c.issue_at("INVALID_INTERFACE", "The interface field must also be deprecated",
+                   deprecation_origin(data, actual), reg.coordinate(id), .Some(field))
     }
     for arg in contract.members.order {
         let expected = reg.entries[arg]

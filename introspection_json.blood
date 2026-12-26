@@ -1,0 +1,192 @@
+namespace graphql.introspection
+
+// A flat index of recognized JSON values. Indices survive growth of the
+// vector. No input slice or JSON library handle escapes the decoding pass.
+struct Item {
+    span: graphql.Span
+    kind: std.json.Kind
+    text: str = ""
+    flag: bool = false
+    children: Vec<u64> = []
+}
+
+struct Document {
+    name: str
+    root: u64 = 0
+    pointers: graphql.JsonIndex = graphql.JsonIndex.new()
+    values: Vec<Item> = []
+}
+
+fn Document.get(d: Document, id: u64, key: str) -> Option<u64> {
+    for child in d.values[id].children {
+        if d.pointers.key(child) == key { return .Some(child) }
+    }
+    .None
+}
+
+fn Document.path(d: Document, id: u64) -> str { d.pointers.path(id) }
+
+fn Document.origin(d: Document, id: u64) -> graphql.Origin {
+    .Source { name: d.name.clone(), span: d.values[id].span }
+}
+
+struct Problem {
+    code: str = "INTROSPECTION_SHAPE"
+    message: str
+    coordinate: str = ""
+    missing: str = ""
+    related: Option<u64> = .None
+}
+
+fn Document.problem(d: Document, mut log: graphql.IssueLog, id: u64, move problem: Problem) {
+    let Problem { code, message, coordinate, missing, related } = move problem
+    let issue = graphql.DocumentIssue {
+        code: move code, message: move message, primary: d.origin(id)
+    }
+    if !coordinate.is_empty() { issue.coordinate = .Some(move coordinate) }
+    if related is .Some(first) { issue.related.push(d.origin(first)) }
+    if missing.is_empty() { graphql.record_issue(mut log, move issue) }
+    else { graphql.snapshot_issue(mut log, move issue, graphql.JsonSites { missing: move missing }) }
+}
+
+priv struct Frame {
+    object: bool
+    key: str
+    id: Option<u64>
+    count: u64 = 0
+    keys: Map<str, graphql.Span> = Map.new<str, graphql.Span>()
+}
+
+priv fn recognized(key: str) -> bool {
+    match key {
+        "data" | "__schema" | "errors" | "queryType" | "mutationType" | "subscriptionType"
+        | "types" | "directives" | "kind" | "name" | "description" | "specifiedByURL"
+        | "fields" | "interfaces" | "possibleTypes" | "enumValues" | "inputFields"
+        | "ofType" | "isOneOf" | "args" | "type" | "isDeprecated" | "deprecationReason"
+        | "defaultValue" | "locations" | "isRepeatable" => true,
+        _ => false
+    }
+}
+
+priv fn scan_error(input: graphql.SourceInput, mut log: graphql.IssueLog, stack: Vec<Frame>,
+                   key: str, span: graphql.Span, code: str, message: str, prior: Option<graphql.Span>) {
+    let parts: Vec<str> = []
+    for i in 1..stack.len() { parts.push("/${graphql.pointer_key(stack[i].key)}") }
+    if !stack.is_empty() { parts.push("/${graphql.pointer_key(key)}") }
+    let paths = graphql.JsonSites { primary: .Some(std.text.join(parts, "")) }
+    let issue = graphql.DocumentIssue {
+        code: code.clone(), message: message.clone(),
+        primary: .Source { name: input.name.clone(), span }
+    }
+    if prior is .Some(first) {
+        issue.related.push(.Source { name: input.name.clone(), span: first })
+        paths.related.push(paths.primary.clone())
+    }
+    graphql.snapshot_issue(mut log, move issue, move paths)
+}
+
+priv fn point(text: str, at: u64) -> graphql.Span {
+    let pos = std.num.min(at, text.len())
+    while pos > 0 && !text.is_char_boundary(pos) { pos -= 1 }
+    graphql.Span { start: pos, end: pos }
+}
+
+// Walk ignored properties as well. In particular no subtree can bypass depth,
+// value-count, Unicode, duplicate-key or trailing-input checks.
+priv fn walk(input: graphql.SourceInput, o: Options, mut d: Document, mut log: graphql.IssueLog,
+             mut stack: Vec<Frame>) fails { std.json.Bad } {
+    let p = std.json.Pull.with_surrogates(input.text, .Reject)
+    let remaining = o.max_json_values
+    while true {
+        let key = ""
+        let keep = true
+        let parent = 0u64
+        if stack.is_empty() {
+            if p.next_doc()?.is_none() {
+                scan_error(input, mut log, stack, "", point(input.text, p.offset()),
+                           "INTROSPECTION_JSON", "Missing JSON value", .None)
+                return
+            }
+        } else {
+            let top = stack.len() - 1
+            let closed = false
+            if stack[top].object {
+                let start = p.offset()
+                if p.next_field_key()? is .Some(raw) {
+                    let width = raw.len() + 2
+                    key = std.json.key_str(raw)?
+                    while start < p.offset() && input.text.byte(start) != 34 { start += 1 }
+                    let span = graphql.Span { start, end: start + width }
+                    if stack[top].keys.lookup(key) is .Some(first) {
+                        scan_error(input, mut log, stack, key, span, "INTROSPECTION_DUPLICATE_KEY",
+                                   "Duplicate JSON property", .Some(first))
+                        return
+                    }
+                    stack[top].keys.insert(key.clone(), span)
+                    keep = recognized(key)
+                } else { closed = true }
+            } else if p.next_elem_kind()?.is_some() {
+                key = "${stack[top].count}"
+            } else { closed = true }
+            if closed {
+                if stack.try_pop() is .Some(f) && f.id is .Some(i) {
+                    d.values[i].span.end = p.offset()
+                }
+                if stack.is_empty() { break }
+                continue
+            }
+            stack[top].count += 1
+            if stack[top].id is .Some(i) { parent = i } else { keep = false }
+        }
+
+        let start = p.offset()
+        let kind = p.peek_kind()?
+        let container = kind == .Object || kind == .Array
+        if remaining == 0 || (container && stack.len() >= std.num.min(128u64, o.max_json_depth)) {
+            let reason = if remaining == 0 { "Snapshot exceeds max_json_values" } else { "Snapshot exceeds max_json_depth" }
+            scan_error(input, mut log, stack, key, point(input.text, start), "INTROSPECTION_LIMIT", reason, .None)
+            return
+        }
+        remaining -= 1
+        let text = ""
+        let flag = false
+        if kind == .Object { p.enter_object()? }
+        else if kind == .Array { p.enter_array()? }
+        else if kind == .Str && keep { text = p.read_str()? }
+        else if kind == .Bool && keep { flag = p.read_bool()? }
+        else { p.skip_value()? }
+        let id: Option<u64> = .None
+        if keep {
+            let i = d.values.len()
+            if !stack.is_empty() { d.values[parent].children.push(i) }
+            d.pointers.add(parent, key, start)
+            d.values.push(Item { kind, text: move text, flag,
+                                 span: graphql.Span { start, end: p.offset() } })
+            id = .Some(i)
+        }
+        if container {
+            stack.push(Frame { object: kind == .Object, id, key: move key })
+        } else if stack.is_empty() { break }
+    }
+    if !p.at_end() {
+        let at = p.offset()
+        while at < input.text.len() && input.text.byte(at) is 32 | 13 | 10 | 9 { at += 1 }
+        scan_error(input, mut log, stack, "", point(input.text, at), "INTROSPECTION_JSON",
+                   "Unexpected trailing input", .None)
+    }
+}
+
+priv fn decode(input: graphql.SourceInput, o: Options) -> Result<Document, graphql.DocumentReport> {
+    if move preflight(input, o) is .Some(r) { return .Err(move r) }
+    let d = Document { name: input.name.clone() }
+    let log = graphql.IssueLog { limit: o.compile.max_issues }
+    let stack: Vec<Frame> = []
+    try { walk(input, o, mut d, mut log, mut stack)? } catch {
+        std.json.Bad { at, .. } => {
+            let key = if stack.try_pop() is .Some(f) { f.key.clone() } else { "" }
+            scan_error(input, mut log, stack, key, point(input.text, at), "INTROSPECTION_JSON", "Invalid JSON", .None)
+        }
+    }
+    if log.count != 0 { return .Err(graphql.snapshot_report(input, move log)) }
+    .Ok(move d)
+}

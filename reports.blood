@@ -32,8 +32,50 @@ pub struct DocumentReport {
     priv texts: Map<str, str> = Map.new<str, str>()
     priv schema_texts: Map<str, str> = Map.new<str, str>()
     priv bindings: Map<u64, SchemaSites> = Map.new<u64, SchemaSites>()
+    priv paths: Map<u64, JsonSites> = Map.new<u64, JsonSites>()
     priv failed: bool = false
     priv truncated: bool = false
+}
+
+// Missing properties can share one source range. Keep their pointers with
+// the corresponding issue through heap replacement and final ordering.
+struct JsonSites {
+    primary: Option<str> = .None
+    related: Vec<Option<str>> = []
+    missing: str = ""
+}
+
+pub fn DocumentReport.json_path(report: DocumentReport, i: u64) -> Option<str> {
+    let .Some(sites) = report.paths.get_view(i) else { return .None }
+    sites.primary.clone()
+}
+
+pub fn DocumentReport.related_json_path(report: DocumentReport, i: u64, j: u64) -> Option<str> {
+    let .Some(sites) = report.paths.get_view(i) else { return .None }
+    sites.related.get_cloned(j) ?? .None
+}
+
+fn snapshot_report(input: SourceInput, move log: IssueLog) -> DocumentReport {
+    let report = finish_report(move log)
+    if !report.issues.is_empty() { report.texts.insert(input.name.clone(), input.text.clone()) }
+    move report
+}
+
+// The input walk has already assigned each retained token a unique offset.
+// A missing property's suffix is the only part that cannot be recovered.
+fn decoded_report(input: SourceInput, index: JsonIndex, move log: IssueLog) -> DocumentReport {
+    let report = snapshot_report(input, move log)
+    for i in 0..report.issues.len() {
+        let issue = report.issues[i]
+        let paths = JsonSites { primary: index.pointer(issue.primary) }
+        if report.paths.get_view(i) is .Some(p) && !p.missing.is_empty() && paths.primary is .Some(parent) {
+            let suffix = pointer_key(p.missing)
+            paths.primary = .Some("$parent/$suffix")
+        }
+        for site in issue.related { paths.related.push(index.pointer(site)) }
+        report.paths.insert(i, move paths)
+    }
+    move report
 }
 
 pub fn DocumentReport.issues(report: DocumentReport) -> view Vec<DocumentIssue> { report.issues }
@@ -109,6 +151,7 @@ priv struct PendingIssue {
     order: u64
     cycle: Option<IssuePath>
     sites: Option<SchemaSites>
+    paths: Option<JsonSites>
 }
 
 struct IssueLog {
@@ -148,17 +191,22 @@ fn record_issue(mut log: IssueLog, move issue: DocumentIssue) {
 }
 
 fn queue_issue(mut log: IssueLog, move issue: DocumentIssue, cycle: Option<IssuePath>) {
-    enqueue(mut log, move issue, cycle, .None)
+    enqueue(mut log, move issue, cycle, .None, .None)
 }
 
 fn bound_issue(mut log: IssueLog, move issue: DocumentIssue, move sites: SchemaSites) {
-    enqueue(mut log, move issue, .None, .Some(move sites))
+    enqueue(mut log, move issue, .None, .Some(move sites), .None)
 }
 
-priv fn enqueue(mut log: IssueLog, move issue: DocumentIssue, cycle: Option<IssuePath>, move sites: Option<SchemaSites>) {
+fn snapshot_issue(mut log: IssueLog, move issue: DocumentIssue, move paths: JsonSites) {
+    enqueue(mut log, move issue, .None, .None, .Some(move paths))
+}
+
+priv fn enqueue(mut log: IssueLog, move issue: DocumentIssue, cycle: Option<IssuePath>,
+                move sites: Option<SchemaSites>, move paths: Option<JsonSites>) {
     log.count += 1
     if log.limit == 0 { return }
-    let entry = PendingIssue { issue: move issue, order: log.count, cycle, sites: move sites }
+    let entry = PendingIssue { issue: move issue, order: log.count, cycle, sites: move sites, paths: move paths }
     if log.pending.len() < log.limit {
         log.pending.push(move entry)
     } else if log.pending.peek_view() is .Some(worst) && entry.cmp(worst) == .Less {
@@ -171,7 +219,9 @@ fn finish_report(move log: IssueLog) -> DocumentReport {
 }
 
 fn source_report(sources: SourceSet, move log: IssueLog, related: |IssuePath| -> Vec<Origin>) -> DocumentReport {
-    graph_report(.Files(sources), sorted_report(move log, related))
+    let report = sorted_report(move log, related)
+    retain_pointers(mut report, sources, false)
+    graph_report(.Files(sources), move report)
 }
 
 priv fn sorted_report(move log: IssueLog, related: |IssuePath| -> Vec<Origin>) -> DocumentReport {
@@ -179,7 +229,8 @@ priv fn sorted_report(move log: IssueLog, related: |IssuePath| -> Vec<Origin>) -
     let IssueLog { pending, .. } = move log
     let sorted = std.BinaryHeap.into_sorted_vec(move pending)
     for entry in move sorted {
-        let PendingIssue { issue, cycle, sites, .. } = move entry
+        let PendingIssue { issue, cycle, sites, paths, .. } = move entry
+        if move paths is .Some(p) { report.paths.insert(report.issues.len(), move p) }
         if move sites is .Some(s) { report.bindings.insert(report.issues.len(), move s) }
         if cycle is .Some(path) { issue.related = related(path) }
         report.issues.push(move issue)
@@ -187,9 +238,34 @@ priv fn sorted_report(move log: IssueLog, related: |IssuePath| -> Vec<Origin>) -
     report
 }
 
+// Resolve paths only after eviction, sorting and lazy cycle expansion. In a
+// validation report the two owners may use identical labels and offsets.
+priv fn retain_pointers(mut report: DocumentReport, sources: SourceSet, mixed: bool) {
+    if sources.pointers.parts.is_empty() { return }
+    for i in 0..report.issues.len() {
+        let issue = report.issues[i]
+        let binding = report.bindings.get_view(i)
+        if mixed && binding.is_none() { continue }
+        let paths = JsonSites {}
+        if !mixed || (binding is .Some(s) && s.primary) {
+            paths.primary = sources.pointer(issue.primary)
+        }
+        let found = paths.primary.is_some()
+        for j in 0..issue.related.len() {
+            if !mixed || (binding is .Some(s) && s.owns(.Some(j))) {
+                let path = sources.pointer(issue.related[j])
+                if path.is_some() { found = true }
+                paths.related.push(move path)
+            } else { paths.related.push(.None) }
+        }
+        if found { report.paths.insert(i, move paths) }
+    }
+}
+
 // Keep only files needed by entries surviving heap eviction and sorting.
 fn validation_report(input: Option<view SourceSet>, schema: SourceSet, move log: IssueLog) -> DocumentReport {
     let report = finish_report(move log)
+    retain_pointers(mut report, schema, true)
     for i in 0..report.issues.len() {
         let issue = report.issues[i]
         let sites = report.bindings.get_view(i)

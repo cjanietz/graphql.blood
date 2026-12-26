@@ -1,0 +1,45 @@
+namespace client
+
+priv fn saved_schema(text: str) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    let source = graphql.SourceInput { name: "snapshots/shop.json", text: text.clone() }
+    graphql.introspection.load(source, graphql.introspection.Options {})
+}
+
+priv fn saved_dates(text: str, expected: str) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    let source = graphql.SourceInput { name: "snapshots/dates.json", text: text.clone() }
+    graphql.introspection.load_with(source, graphql.introspection.Options {}, |name, value| {
+        name == "Date" && value.kind == .StringValue && value.value == expected
+    })
+}
+
+test "consumer saved introspection" {
+    let data = "{\"__schema\":{
+        \"queryType\":{\"name\":\"Query\"}, \"mutationType\":null, \"subscriptionType\":null,
+        \"types\":[{\"kind\":\"OBJECT\", \"name\":\"Query\", \"interfaces\":[], \"fields\":[
+            {\"name\":\"id\", \"description\":\"Shop ID\", \"args\":[],
+             \"type\":{\"kind\":\"SCALAR\",\"name\":\"ID\"}, \"isDeprecated\":false}
+        ]}], \"directives\":[]}}"
+    let .Ok(schema) = saved_schema(data) else { assert false
+        return }
+    let v = schema.view()
+    let .Some(info) = v.import_info() else { assert false
+        return }
+    assert info.mode == .Strict && info.name == "snapshots/shop.json" && info.notice_count() == 0
+    assert !info.deprecated_inclusion_verified()
+    let .Some(id) = v.field("Query","id") else { assert false
+        return }
+    assert id.type_ref() is .Some(t) && t.text() == "ID" && id.description() == .Some("Shop ID")
+    assert id.coverage("description") == .Some(.Reported)
+    assert id.json_path() == .Some("/__schema/types/0/fields/0")
+
+    let .Err(report) = saved_schema(data.replace("\"args\":[]","\"args\":null")) else { assert false
+        return }
+    assert report.issues()[0].code == "INTROSPECTION_SHAPE"
+    assert report.json_path(0) == .Some("/__schema/types/0/fields/0/args") && report.excerpt(0) == .Some("null")
+
+    let dates = data.replace("\"types\":[","\"types\":[{\"kind\":\"SCALAR\",\"name\":\"Date\"},")
+        .replace("\"args\":[]","\"args\":[{\"name\":\"on\",\"type\":{\"kind\":\"SCALAR\",\"name\":\"Date\"},\"isDeprecated\":false,\"defaultValue\":\"\\\"today\\\"\"}]")
+    let .Ok(checked) = saved_dates(dates, "today") else { assert false
+        return }
+    assert checked.view().unchecked_count() == 0 && saved_dates(dates, "tomorrow").is_err()
+}

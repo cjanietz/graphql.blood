@@ -58,10 +58,21 @@ priv fn check_arguments(data: Syntax, reg: Registry, mut c: Checks, owner: u64,
     }
 }
 
+priv fn check_deprecated_input(data: Syntax, reg: Registry, mut c: Checks, id: u64, move at: graphql.Origin) {
+    if graphql.ast.required(data.locate(reg.entries[id].site).syntax()) == .Some(true) {
+        c.issue_at("INVALID_DIRECTIVE", "A required input cannot be deprecated", move at, reg.coordinate(id), .None)
+    }
+}
+
 priv fn check_directives(data: Syntax, reg: Registry, mut c: Checks) fails { Limit } {
     for id in 0..reg.entries.len() {
         let owner = reg.entries[id]
-        if owner.applications.is_empty() { continue }
+        if owner.applications.is_empty() {
+            if owner.kind == .InputValueDefinition && deprecated(data, owner) {
+                check_deprecated_input(data, reg, mut c, id, deprecation_origin(data, owner))
+            }
+            continue
+        }
         let first = Map.new<u64, u64>()
         let position = directive_location(reg, id)
         for i in 0..owner.applications.len() {
@@ -77,8 +88,8 @@ priv fn check_directives(data: Syntax, reg: Registry, mut c: Checks) fails { Lim
             if !allows_location(d.syntax(), position) {
                 c.issue("INVALID_DIRECTIVE", "Directive @$key cannot apply at $position",
                         name, reg.coordinate(id), .Some(name_at(d)))
-            } else if key == "deprecated" && graphql.ast.required(data.locate(owner.site).syntax()) == .Some(true) {
-                c.issue("INVALID_DIRECTIVE", "A required input cannot be deprecated", name, reg.coordinate(id), .None)
+            } else if key == "deprecated" {
+                check_deprecated_input(data, reg, mut c, id, name.origin())
             } else if key == "specifiedBy" && builtin_scalar(owner.name) {
                 c.issue("BUILTIN_CONFLICT", "A built-in scalar cannot have a specification URL",
                         name, reg.coordinate(id), .None)

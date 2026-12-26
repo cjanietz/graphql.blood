@@ -1,0 +1,246 @@
+namespace graphql.introspection
+
+@derive(Copy)
+struct Target { kind: graphql.Kind, name: Option<u64> = .None }
+
+struct Builder {
+    options: view Options
+    info: ImportInfo
+    claims: Vec<Claim> = []
+    standards: Map<str, u64> = Map.new<str, u64>()
+    supplied: Map<u64, u64> = Map.new<u64, u64>()
+    log: graphql.IssueLog
+    exhausted: bool = false
+    kinds: Map<str, Target> = Map.new<str, Target>()
+}
+
+fn definition_kind(name: str) -> Option<graphql.Kind> {
+    match name {
+        "SCALAR" => .Some(.ScalarTypeDefinition),
+        "OBJECT" => .Some(.ObjectTypeDefinition),
+        "INTERFACE" => .Some(.InterfaceTypeDefinition),
+        "UNION" => .Some(.UnionTypeDefinition),
+        "ENUM" => .Some(.EnumTypeDefinition),
+        "INPUT_OBJECT" => .Some(.InputObjectTypeDefinition),
+        _ => .None
+    }
+}
+
+fn Document.record_name(d: Document, mut b: Builder, id: u64, owner: str) -> Option<u64> {
+    if d.values[id].kind != .Object {
+        d.problem(mut b.log, id, Problem { message: "Expected a named record", coordinate: owner.clone() })
+        return .None
+    }
+    let .Some(n) = d.required(mut b.log, id, "name", .Str, owner) else { return .None }
+    if !graphql.valid_name(d.values[n].text) {
+        d.problem(mut b.log, n, Problem { message: "Invalid GraphQL name", coordinate: owner.clone() })
+        return .None
+    }
+    .Some(n)
+}
+
+fn Document.named(d: Document, id: u64, name: u64, kind: graphql.Kind) -> graphql.Node {
+    let n = graphql.Node { kind, span: .Some(d.values[id].span) }
+    n.add(.Name, graphql.Node { kind: .Name, value: d.values[name].text.clone(), span: .Some(d.values[name].span) })
+    move n
+}
+
+// A full declaration and a reference to it have different contracts.
+// Full introspection queries often select inapplicable properties as null.
+priv fn applies(kind: graphql.Kind, key: str) -> bool {
+    match key {
+        "fields" | "interfaces" => kind == .ObjectTypeDefinition || kind == .InterfaceTypeDefinition,
+        "possibleTypes" => kind == .UnionTypeDefinition || kind == .InterfaceTypeDefinition,
+        "inputFields" | "isOneOf" => kind == .InputObjectTypeDefinition,
+        "enumValues" => kind == .EnumTypeDefinition,
+        "specifiedByURL" => kind == .ScalarTypeDefinition,
+        "locations" | "isRepeatable" => kind == .DirectiveDefinition,
+        "args" => kind == .FieldDefinition || kind == .DirectiveDefinition,
+        "isDeprecated" | "deprecationReason" => deprecable(kind),
+        "defaultValue" => kind == .InputValueDefinition,
+        "type" => kind == .FieldDefinition || kind == .InputValueDefinition,
+        "ofType" => false,
+        _ => true
+    }
+}
+
+fn Document.check_shape(d: Document, mut b: Builder, id: u64, kind: graphql.Kind, coord: str) {
+    for i in d.values[id].children {
+        if d.values[i].kind == .Null { continue }
+        let key = d.pointers.key(i)
+        if !applies(kind,key) {
+            d.problem(mut b.log, i, Problem { message: "Unexpected $key on $coord", coordinate: coord.clone() })
+        }
+    }
+    if kind == .ObjectTypeDefinition || kind == .InterfaceTypeDefinition {
+        let _ = d.required(mut b.log, id, "fields", .Array, coord)
+        let _ = d.required(mut b.log, id, "interfaces", .Array, coord)
+    }
+    if kind == .UnionTypeDefinition || (kind == .InterfaceTypeDefinition && d.get(id,"possibleTypes").is_some()) {
+        let _ = d.required(mut b.log, id, "possibleTypes", .Array, coord)
+    }
+    if kind == .EnumTypeDefinition { let _ = d.required(mut b.log, id, "enumValues", .Array, coord) }
+    if kind == .InputObjectTypeDefinition { let _ = d.required(mut b.log, id, "inputFields", .Array, coord) }
+}
+
+@derive(Copy)
+struct Record { id: u64, name: u64, kind: graphql.Kind }
+
+// Collect definitions before resolving kinds. Never expand a reference
+// while reading its owner, including through recursive input objects.
+fn Document.records(d: Document, mut b: Builder) -> Vec<Record> {
+    let out: Vec<Record> = []
+    for group in ["types", "directives"] {
+        let .Some(list) = d.get(d.root, group) else { continue }
+        for id in d.values[list].children {
+            let .Some(n) = d.record_name(mut b, id, "") else { continue }
+            let key = d.values[n].text
+            if group == "directives" {
+                out.push(Record { id, name: n, kind: .DirectiveDefinition })
+                continue
+            }
+            let .Some(k) = d.required(mut b.log, id, "kind", .Str, key) else { continue }
+            let .Some(kind) = definition_kind(d.values[k].text) else {
+                d.problem(mut b.log, k, Problem { message: "Unknown or unnamed definition kind", coordinate: key.clone() })
+                continue
+            }
+            if !b.kinds.contains(key) || b.standards.contains(key) {
+                let actual = if b.kinds.lookup(key) is .Some(t) { t.kind } else { kind }
+                b.kinds.insert(key.clone(), Target { kind: actual, name: .Some(n) })
+            }
+            out.push(Record { id, name: n, kind })
+        }
+    }
+    move out
+}
+
+fn Document.reference(d: Document, mut b: Builder, id: u64, owner: str) -> Option<graphql.Node> {
+    let .Some(n) = d.record_name(mut b, id, owner) else { return .None }
+    let key = d.values[n].text
+    if d.get(id, "kind") is .Some(i) {
+        let kind = definition_kind(d.values[i].text)
+        let actual = b.kinds.lookup(key)
+        if kind.is_none() || (actual is .Some(t) && kind != .Some(t.kind)) {
+            let other: Option<u64> = if actual is .Some(t) { t.name } else { .None }
+            let coordinate = if owner.is_empty() { key.clone() } else { owner.clone() }
+            d.problem(mut b.log, i, Problem { code: "INTROSPECTION_TYPE_REF", message: "Incorrect kind for $key",
+                                             coordinate: move coordinate, related: other })
+            return .None
+        }
+    }
+    if d.get(id, "ofType") is .Some(t) && d.values[t].kind != .Null {
+        d.problem(mut b.log, t, Problem { code: "INTROSPECTION_TYPE_REF", message: "Named type has an inner type",
+                                         coordinate: owner.clone() })
+        return .None
+    }
+    .Some(d.named(id, n, .NamedType))
+}
+
+fn Document.schema_node(d: Document, mut b: Builder) -> graphql.Node {
+    let schema = graphql.Node { kind: .SchemaDefinition, span: .Some(d.values[d.root].span) }
+    d.annotations(mut b, d.root, "", mut schema)
+    for op in ["query", "mutation", "subscription"] {
+        let .Some(i) = d.get(d.root, "${op}Type") else { continue }
+        if d.values[i].kind == .Null { continue }
+        if move d.reference(mut b, i, "") is .Some(t) {
+            let mapping = graphql.Node { kind: .OperationTypeDefinition, value: op.clone(), span: .Some(d.values[i].span) }
+            mapping.add(.Type, move t)
+            schema.add(.OperationTypes, move mapping)
+        }
+    }
+    move schema
+}
+
+priv fn Document.inputs(d: Document, mut b: Builder, id: u64, owner: str, mut parent: graphql.Node) {
+    let input = parent.kind == .InputObjectTypeDefinition
+    let list = if input { d.get(id, "inputFields") } else { d.required(mut b.log, id, "args", .Array, owner) }
+    let .Some(a) = list else { return }
+    for i in d.values[a].children {
+        let .Some(n) = d.record_name(mut b, i, owner) else { continue }
+        let name = d.values[n].text
+        let coord = if input { "$owner.$name" } else { "$owner($name:)" }
+        let arg = d.named(i, n, .InputValueDefinition)
+        d.annotations(mut b, i, coord, mut arg)
+        d.add_type(mut b, i, coord, mut arg)
+        if b.exhausted { return }
+        d.add_default(mut b, i, coord, mut arg)
+        if b.exhausted { return }
+        parent.add(if input { .Fields } else { .Arguments }, move arg)
+    }
+}
+
+priv fn Document.outputs(d: Document, mut b: Builder, id: u64, owner: str, mut parent: graphql.Node) {
+    let enumeration = parent.kind == .EnumTypeDefinition
+    let key = if enumeration { "enumValues" } else { "fields" }
+    let .Some(a) = d.get(id, key) else { return }
+    for i in d.values[a].children {
+        let .Some(n) = d.record_name(mut b, i, owner) else { continue }
+        let name = d.values[n].text
+        let coord = "$owner.$name"
+        if enumeration {
+            if name == "true" || name == "false" || name == "null" {
+                d.problem(mut b.log, n, Problem { message: "Invalid enum member", coordinate: move coord })
+                continue
+            }
+            let value = d.named(i, n, .EnumValueDefinition)
+            d.annotations(mut b, i, coord, mut value)
+            parent.add(.Values, move value)
+        } else {
+            let field = d.named(i, n, .FieldDefinition)
+            d.annotations(mut b, i, coord, mut field)
+            d.inputs(mut b, i, coord, mut field)
+            if b.exhausted { return }
+            d.add_type(mut b, i, coord, mut field)
+            if b.exhausted { return }
+            parent.add(.Fields, move field)
+        }
+    }
+}
+
+priv fn Document.directive(d: Document, mut b: Builder, id: u64, coord: str, mut node: graphql.Node) {
+    d.inputs(mut b, id, coord, mut node)
+    if b.exhausted { return }
+    let .Some(a) = d.required(mut b.log, id, "locations", .Array, coord) else { return }
+    if d.values[a].children.is_empty() {
+        d.problem(mut b.log, a, Problem { message: "Expected a directive location", coordinate: coord.clone() })
+    }
+    let seen = Map.new<str, u64>()
+    for i in d.values[a].children {
+        let key = d.values[i].text
+        if !graphql.valid_location(key) || seen.contains(key) {
+            d.problem(mut b.log, i, Problem { message: "Unknown or repeated directive location", coordinate: coord.clone() })
+            continue
+        }
+        seen.insert(key.clone(), i)
+        node.add(.Locations, graphql.Node { kind: .Name, value: key.clone(), span: .Some(d.values[i].span) })
+    }
+}
+
+fn Document.definition(d: Document, mut b: Builder, r: Record) -> graphql.Node {
+    let node = d.named(r.id, r.name, r.kind)
+    let key = d.values[r.name].text
+    let coord = if r.kind == .DirectiveDefinition { "@$key" } else { key.clone() }
+    d.annotations(mut b, r.id, coord, mut node)
+    if r.kind == .DirectiveDefinition {
+        d.directive(mut b, r.id, coord, mut node)
+    } else if r.kind == .InputObjectTypeDefinition {
+        d.inputs(mut b, r.id, key, mut node)
+    } else {
+        if r.kind == .InterfaceTypeDefinition && d.get(r.id, "possibleTypes") is .Some(list) {
+            d.claim(mut b, list, key)
+        }
+        let union_type = r.kind == .UnionTypeDefinition
+        let refs = if union_type { "possibleTypes" } else { "interfaces" }
+        if d.get(r.id, refs) is .Some(list) {
+            for i in d.values[list].children {
+                if move d.reference(mut b, i, key) is .Some(t) {
+                    node.add(if union_type { .Types } else { .Interfaces }, move t)
+                }
+            }
+        }
+        if !union_type && r.kind != .ScalarTypeDefinition {
+            d.outputs(mut b, r.id, key, mut node)
+        }
+    }
+    move node
+}

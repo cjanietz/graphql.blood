@@ -293,3 +293,69 @@ The [retained report](../tests/analysis_limits_tests.blood) still returns
 `F` from `excerpt(0)`, span `[18, 19)` and line 1, column 19 from
 `position(0)` after the owners are released. Reversing the file order leaves
 the site unchanged. `B` succeeds at two visits and `A` succeeds at three.
+
+## Introspection import
+
+`graphql.introspection.load` reports a logical source name and, when known,
+a JSON Pointer through `report.json_path(i)`. A missing property uses its
+expected path and the parent object's range. A present null has its own
+range. Source positions refer to the original JSON buffer.
+
+| Code | Meaning |
+| --- | --- |
+| `EMPTY_SOURCE_NAME` | Give the snapshot a logical name before loading it. |
+| `INTROSPECTION_JSON` | Invalid JSON, an invalid Unicode escape or extra input after the first document. |
+| `INTROSPECTION_DUPLICATE_KEY` | Two keys decode to the same name. The earlier key is related. |
+| `INTROSPECTION_ENVELOPE` | Missing, null, ambiguous or malformed response container, or an invalid errors list. |
+| `INTROSPECTION_RESPONSE_ERRORS` | A nonempty top-level errors list. Obtain a successful response before importing. |
+| `INTROSPECTION_SHAPE` | A required record or property is absent, inapplicable or has the wrong kind. |
+| `INTROSPECTION_LIMIT` | The input exceeds a decoding or parsing allowance. |
+| `INTROSPECTION_TRUNCATED_TYPE` | A list or non-null link is missing its inner type. Recreate the snapshot with a deeper selection. |
+| `INTROSPECTION_TYPE_REF` | A wrapper carries a name, non-null repeats, a named type has an inner type or the advertised kind is inconsistent. |
+| `INTROSPECTION_MISSING_FEATURE` | Strict mode requires a missing behavioral flag. Regenerate the export or review the [compatible assumptions](api.md#snapshot-fidelity). |
+| `INTROSPECTION_POSSIBLE_TYPES` | A supplied interface list duplicates, adds or omits an implementation, or names a non-object. |
+| `BUILTIN_CONFLICT` | A supplied standard scalar, directive or descriptor conflicts with the local signature. |
+| `SCHEMA_LIMIT` | The normalized declarations or shared semantic checks exceed the compiler allowances. |
+| `INTROSPECTION_DEFAULT` | The decoded string is not one complete GraphQL constant. The message includes the decoded byte offset. |
+
+For a missing `ofType` below the first field of the fourth type, the path
+is `/data/__schema/types/3/fields/0/type/ofType`. The excerpt covers the
+wrapper object. An explicit null produces the same path and an excerpt of
+`null`. For a variable or a trailing token in a default, the excerpt is
+the original quoted JSON string. A valid GraphQL literal of the wrong
+declared type uses `INVALID_DEFAULT`. Unresolved names, illegal input
+positions, default cycles and required input cycles keep their ordinary
+[schema codes](#schema-compilation).
+
+### Snapshot limit examples
+
+Start with the exact [255-byte example](api.md#importing-a-saved-introspection-result)
+on line 1. Change one allowance at a time. JSON count and depth failures
+mark the start of the first excess value with a zero-width excerpt.
+Columns are one-based.
+
+| Allowance | Code | JSON Pointer | Column | Excerpt |
+| --- | --- | --- | ---: | --- |
+| `max_bytes: 254` | `INTROSPECTION_LIMIT` | None | None | Label only |
+| `max_json_values: 19` | `INTROSPECTION_LIMIT` | `/__schema/directives` | 252 | Empty |
+| `max_json_depth: 6` | `INTROSPECTION_LIMIT` | `/__schema/types/0/fields/0/args` | 174 | Empty |
+| `compile.max_definitions: 1` | `SCHEMA_LIMIT` | `/__schema/types/0` | 96 | Whole `Query` record |
+| `compile.max_work: 9` | `SCHEMA_LIMIT` | `/__schema/types/0/fields/0/type/name` | 208 | `"ID"` |
+
+Replacing only `"args":[]` with `"args":null` gives `INTROSPECTION_SHAPE`
+at the same argument-list pointer and column 174, with the excerpt `null`.
+In the [fourth-record fixture](../tests/import_types_tests.blood), the
+missing link gives `INTROSPECTION_TRUNCATED_TYPE` on line 1 at column 280
+with excerpt `{"kind":"LIST"}`. An explicit null link moves the site to
+column 304. In the [default example](../tests/import_reports_tests.blood),
+the invalid GraphQL constant `3 4` gives `INTROSPECTION_DEFAULT` at
+`/__schema/types/0/fields/0/args/0/defaultValue` on line 1, column 242.
+The excerpt is `"3 4"`.
+
+`json_path(i)` and `related_json_path(i, j)` refer to the issue and
+related site after sorting and truncation. Pointers use `~0` for `~` and
+`~1` for `/`. An empty pointer identifies the JSON root. Absence means
+there is no known JSON site. An operation and schema can share a filename
+and a byte offset. Their [excerpts and paths](../tests/import_reports_tests.blood)
+still follow the owning input. A detached operation has a synthetic use
+site and keeps its related declaration in the original snapshot.

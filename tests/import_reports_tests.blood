@@ -1,0 +1,203 @@
+namespace graphql.introspection
+
+priv fn duplicate_report(wrapped: bool) -> Option<graphql.DocumentReport> {
+    let f = field("id",scalar("ID"),"")
+    let record = f.replace("{\"name\":"," {\"description\":\"é🍏\",\"name\":")
+    let data = minimal().replace(f,"\r\n$record,\r\n$record")
+    let text = if wrapped { "{\"data\":$data}" } else { move data }
+    let .Err(report) = move loaded(text) else { return .None }
+    .Some(move report)
+}
+
+test "import Unicode and CRLF related paths" {
+    for wrapped in [true,false] {
+        let .Some(r) = duplicate_report(wrapped) else { assert false
+            return }
+        let base = if wrapped { "/data" } else { "" }
+        let extra = if wrapped { 8u64 } else { 0u64 }
+        assert r.issues()[0].code == "DUPLICATE_MEMBER" && r.issues()[0].coordinate == .Some("Query.id")
+        assert r.excerpt(0) == .Some("\"id\"") && r.related_excerpt(0,0) == .Some("\"id\"")
+        assert r.json_path(0) == .Some("$base/__schema/types/0/fields/1/name")
+        assert r.related_json_path(0,0) == .Some("$base/__schema/types/0/fields/0/name")
+        assert r.position(0) == .Some(graphql.Position { offset: 295 + extra, line: 3, column: 29 })
+        assert r.related_position(0,0) == .Some(graphql.Position { offset: 187 + extra, line: 2, column: 29 })
+        assert r.json_path(1).is_none() && r.related_json_path(0,1).is_none() && r.related_json_path(1,0).is_none()
+    }
+}
+
+priv fn retained(text: str, capacity: u64) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    load(snapshot(text), Options { compile: graphql.schema.CompileOptions { max_issues: capacity } })
+}
+
+test "import shared missing ranges and explicit null" {
+    let text = "{\"__schema\":{\"types\":[],\"directives\":[]}}"
+    let .Err(r) = retained(text,4) else { assert false
+        return }
+    assert r.issues().len() == 3 && !r.truncated()
+    let names = ["queryType","mutationType","subscriptionType"]
+    for i in 0..3 {
+        let name = names[i]
+        assert r.json_path(i) == .Some("/__schema/$name") && r.excerpt(i) == .Some("{\"types\":[],\"directives\":[]}")
+        assert r.position(i) == .Some(graphql.Position { offset: 12, column: 13 })
+    }
+    let .Err(n) = loaded(minimal().replace("\"args\":[]","\"args\":null")) else { assert false
+        return }
+    assert n.issues()[0].code == "INTROSPECTION_SHAPE" && n.json_path(0) == .Some("/__schema/types/0/fields/0/args")
+    assert n.excerpt(0) == .Some("null") && n.position(0) == .Some(graphql.Position { offset: 173, column: 174 })
+}
+
+test "import end of input and escaped keys" {
+    let eof = "{\"data\":{\"__schema\":{"
+    let .Err(r) = loaded(eof) else { assert false
+        return }
+    assert r.issues()[0].code == "INTROSPECTION_JSON" && r.json_path(0) == .Some("/data/__schema")
+    assert r.excerpt(0) == .Some("") && r.position(0) == .Some(graphql.Position { offset: eof.len(), column: eof.len()+1 })
+    let .Err(t) = loaded("{\"a/b\":{\"~1\":0,\"\\u007e1\":false}}") else { assert false
+        return }
+    assert t.json_path(0) == .Some("/a~1b/~01") && t.related_json_path(0,0) == t.json_path(0)
+    assert t.excerpt(0) == .Some("\"\\u007e1\"") && t.related_excerpt(0,0) == .Some("\"~1\"")
+}
+
+test "import structural heap replacement" {
+    let text = "{\"__schema\":{\"directives\":null,\"types\":false,\"subscriptionType\":4,\"mutationType\":[],\"queryType\":true}}"
+    let paths = ["directives","types","subscriptionType","mutationType","queryType"]
+    let excerpts = ["null","false","4","[]","true"]
+    for cap in [0u64,1,3,5,8] {
+        let .Err(r) = retained(text,cap) else { assert false
+            return }
+        let count = std.num.min(cap,5)
+        assert r.failed() && r.truncated() == (cap < 5) && r.issues().len() == count
+        for i in 0..count {
+            let key = paths[i]
+            assert r.json_path(i) == .Some("/__schema/$key") && r.issues()[i].code == "INTROSPECTION_SHAPE"
+            assert r.excerpt(i) is .Some(value) && value == excerpts[i]
+        }
+        assert r.json_path(count).is_none() && r.excerpt(count).is_none()
+    }
+}
+
+test "import compiler heap replacement" {
+    let filter = input_type("Filter",argument("s",scalar("String"),"null"))
+    let bad = field("search",ref("INPUT_OBJECT","Filter"),"")
+    let f = field("id",scalar("ID"),"")
+    let q = query("$bad,$f,$f")
+    let data = schema_json("$q,$filter","")
+    for cap in [0u64,1,2,5] {
+        let .Err(r) = retained(data,cap) else { assert false
+            return }
+        assert r.failed() && r.truncated() == (cap < 2) && r.issues().len() == std.num.min(cap,2)
+        assert r.json_path(cap).is_none() && r.related_json_path(cap,0).is_none()
+        if cap == 0 { continue }
+        assert r.issues()[0].code == "INVALID_TYPE_POSITION" && r.excerpt(0) == .Some("\"Filter\"")
+        assert r.json_path(0) == .Some("/__schema/types/0/fields/0/type/name")
+        assert r.related_json_path(0,0) == .Some("/__schema/types/1/name") && r.related_excerpt(0,0) == r.excerpt(0)
+        if cap > 1 {
+            assert r.issues()[1].code == "DUPLICATE_MEMBER" && r.json_path(1) == .Some("/__schema/types/0/fields/2/name")
+            assert r.related_json_path(1,0) == .Some("/__schema/types/0/fields/1/name")
+        }
+    }
+}
+
+test "import unresolved targets and SDL reports" {
+    let q = query(field("user",ref("OBJECT","User"),""))
+    let user = object("User",profile_posts(),"")
+    let .Err(r) = retained(schema_json("$q,$user",""),10) else {
+        assert false
+        return
+    }
+    assert r.issues().len() == 1 && !r.truncated() && r.issues()[0].code == "UNKNOWN_TYPE"
+    assert r.issues()[0].coordinate == .Some("User.posts") && r.excerpt(0) == .Some("\"Post\"")
+    assert r.json_path(0) == .Some("/__schema/types/1/fields/0/type/ofType/ofType/ofType/name")
+    let .Err(other) = from_sdl("type Query { id: ID id: ID }") else { assert false
+        return }
+    assert other.issues()[0].code == "DUPLICATE_MEMBER" && other.related_excerpt(0,0) == .Some("id")
+    assert other.json_path(0).is_none() && other.related_json_path(0,0).is_none()
+}
+
+priv fn colliding_report(detached: bool, wrapped: bool) -> Option<graphql.DocumentReport> {
+    let .Ok(s) = loaded(profile_response(wrapped)) else { return .None }
+    let .Some(a) = s.view().argument("User","posts","first") else { return .None }
+    let .Source { span, .. } = a.origin() else { return .None }
+    let text = "{ user(id: \"42\") { "
+    while text.len() < span.start { text.push(" ") }
+    text.push("posts { title } } }")
+    let o = graphql.validate.Options { max_issues: 10 }
+    if detached {
+        let .Ok(t) = graphql.parse(text) else { return .None }
+        let .Err(r) = move graphql.validate.document(s.view(), .Detached(t.root), o) else { return .None }
+        return .Some(move r)
+    }
+    let .Ok(files) = move graphql.load_sources([snapshot(text)],graphql.Options {},4) else { return .None }
+    let .Ok(index) = graphql.index_documents(move files,100,4) else { return .None }
+    let .Err(r) = move graphql.validate.document(s.view(),.Indexed(index),o) else { return .None }
+    .Some(move r)
+}
+
+test "import equal filenames and overlapping offsets" {
+    for wrapped in [true,false] {
+        let prefix = if wrapped { "/data" } else { "" }
+        for detached in [true,false] {
+            let .Some(r) = colliding_report(detached,wrapped) else { assert false
+                return }
+            assert r.issues().len() == 1 && r.issues()[0].code == "MISSING_ARGUMENT"
+            assert r.issues()[0].coordinate == .Some("User.posts(first:)")
+            assert r.json_path(0).is_none() && r.related_json_path(0,0) == .Some("$prefix/__schema/types/1/fields/2/args/0")
+            assert r.related_excerpt(0,0) == .Some(profile_argument())
+            assert r.issues()[0].related[0] is .Source { name, .. } && name == "snapshots/shop.json"
+            if detached {
+                assert r.issues()[0].primary == graphql.Origin.Synthetic && r.excerpt(0).is_none() && r.position(0).is_none()
+            } else {
+                assert r.issues()[0].primary is .Source { name, .. } && name == "snapshots/shop.json"
+                assert r.position(0).is_some() && r.position(0) == r.related_position(0,0)
+                assert r.excerpt(0) == .Some("posts { title }")
+            }
+        }
+    }
+}
+
+test "import documented default position and options" {
+    let options = graphql.introspection.Options {
+        max_bytes: 8388608, max_json_values: 500000, max_json_depth: 96, max_type_depth: 32,
+        constants: graphql.Options { max_bytes: 65536, max_tokens: 8192, max_comments: 64, max_depth: 32 },
+        compile: graphql.schema.CompileOptions { max_definitions: 10000, max_work: 2000000, max_issues: 20 }
+    }
+    assert load(snapshot(profile_response(true)), options).is_ok()
+    let source = snapshot(accepting(argument("n",scalar("Int"),"\"3 4\"")))
+    failure_site(source,options,"INTROSPECTION_DEFAULT","/__schema/types/0/fields/0/args/0/defaultValue",241,"\"3 4\"")
+}
+
+test "import root target diagnostics" {
+    let source = with_extra(scalar("Date"))
+    for kind in ["SCALAR","OBJECT"] {
+        let data = source.replace("{\"name\":\"Query\"}",ref(kind,"Date"))
+        let .Err(r) = loaded(data) else { assert false
+            return }
+        assert r.issues()[0].coordinate == .Some("Date")
+        assert r.related_json_path(0,0) == .Some("/__schema/types/1/name") && r.related_excerpt(0,0) == .Some("\"Date\"")
+        if kind == "SCALAR" {
+            assert r.issues()[0].code == "INVALID_ROOT" && r.json_path(0) == .Some("/__schema/queryType/name")
+        } else {
+            assert r.issues()[0].code == "INTROSPECTION_TYPE_REF" && r.json_path(0) == .Some("/__schema/queryType/kind")
+        }
+    }
+    let repeated = source.replace("\"mutationType\":null","\"mutationType\":{\"name\":\"Query\"}")
+    let .Err(r) = loaded(repeated) else { assert false
+        return }
+    assert r.issues()[0].code == "INVALID_ROOT" && r.json_path(0) == .Some("/__schema/mutationType/name")
+    assert r.related_json_path(0,0) == .Some("/__schema/queryType/name")
+}
+
+test "import stop after first reference or constant limit" {
+    let a = argument("v",scalar("Int"),"\"12\"")
+    let b = argument("other",scalar("Int"),"\"34\"")
+    let o = Options { max_type_depth: 0, constants: graphql.Options { max_bytes: 1 },
+                      compile: graphql.schema.CompileOptions { max_issues: 10 } }
+    let .Err(first) = load(snapshot(accepting("$a,$b")),o) else { assert false
+        return }
+    assert first.issues().len() == 1 && !first.truncated() && first.excerpt(0) == .Some("\"12\"")
+    let bad = field("a",list_ref(scalar("ID")),"")
+    let next = field("b",scalar("ID"),a)
+    let .Err(second) = load(snapshot(schema_json(query("$bad,$next"),"")),o) else { assert false
+        return }
+    assert second.issues().len() == 1 && !second.truncated() && second.json_path(0) == .Some("/__schema/types/0/fields/0/type")
+}

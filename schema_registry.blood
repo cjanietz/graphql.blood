@@ -18,7 +18,12 @@ priv fn name_at(move loc: graphql.LocatedNode) -> graphql.LocatedNode { loc.chil
 
 fn Checks.issue(mut c: Checks, code: str, message: str, n: graphql.LocatedNode,
                      coordinate: str, related: Option<graphql.LocatedNode>) {
-    let issue = graphql.DocumentIssue { code: code.clone(), message: message.clone(), primary: n.origin() }
+    c.issue_at(code, message, n.origin(), coordinate, related)
+}
+
+fn Checks.issue_at(mut c: Checks, code: str, message: str, move origin: graphql.Origin,
+                   coordinate: str, related: Option<graphql.LocatedNode>) {
+    let issue = graphql.DocumentIssue { code: code.clone(), message: message.clone(), primary: move origin }
     if !coordinate.is_empty() { issue.coordinate = .Some(coordinate.clone()) }
     if related is .Some(other) { issue.related.push(other.origin()) }
     graphql.record_issue(mut c.log, move issue)
@@ -99,6 +104,9 @@ fn Registry.coordinate(reg: Registry, id: u64) -> str {
 // The data and registry are disjoint, so growing the registry cannot move a node.
 priv fn contribute(data: Syntax, mut reg: Registry, mut c: Checks, owner: u64, site: Site) {
     let n = data.locate(site)
+    if n.syntax().kind == .InputObjectTypeDefinition && data.fact(site) is .Some(f) {
+        reg.entries[owner].one_of = f.positive.is_some()
+    }
     for i in 0..n.syntax().children.len() {
         let child = n.indexed(i)
         let role = child.syntax().role
@@ -216,7 +224,9 @@ priv fn resolve_roots(data: Syntax, mut reg: Registry, mut c: Checks) {
         let target = reg.entries[id]
         if target.ambiguous { continue }
         if target.kind != .ObjectTypeDefinition {
-            c.issue("INVALID_ROOT", "The $op root must be an object", name, key, .None)
+            let other: Option<graphql.LocatedNode> = if data.imported.is_empty() { .None }
+                else { .Some(name_at(data.locate(target.site))) }
+            c.issue("INVALID_ROOT", "The $op root must be an object", name, key, other)
             continue
         }
         if targets.lookup(id) is .Some(first) {

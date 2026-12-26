@@ -1,0 +1,100 @@
+namespace graphql.introspection
+
+priv fn compile_limits(definitions: u64, work: u64, issues: u64) -> graphql.schema.CompileOptions {
+    graphql.schema.CompileOptions { max_definitions: definitions, max_work: work, max_issues: issues }
+}
+
+priv fn failure_site(input: graphql.SourceInput, options: Options, code: str, path: str,
+                     offset: u64, excerpt: str) needs { std.test.Asserts } {
+    let .Err(r) = load(input,options) else { assert false
+        return }
+    assert r.failed() && !r.truncated() && r.issues().len() == 1
+    assert r.issues()[0].code == code && r.json_path(0) == .Some(path.clone())
+    assert r.position(0) == .Some(graphql.Position { offset, column: offset + 1 })
+    assert r.excerpt(0) == .Some(excerpt.clone())
+}
+
+test "import inclusive shared limits" {
+    let input = snapshot(minimal())
+    let opts = Options { max_bytes: 255, max_json_values: 20, max_json_depth: 7, max_type_depth: 0,
+                         compile: compile_limits(2,10,1) }
+    assert load(input,opts).is_ok()
+    opts.max_bytes = 254
+    let .Err(bytes) = load(input,opts) else { assert false
+        return }
+    assert bytes.issues()[0].code == "INTROSPECTION_LIMIT" && bytes.issues()[0].primary == graphql.Origin.Label(input.name.clone())
+    assert bytes.json_path(0).is_none() && bytes.excerpt(0).is_none() && bytes.position(0).is_none()
+    opts.max_bytes = 255
+    opts.max_json_values = 19
+    failure_site(input,opts,"INTROSPECTION_LIMIT","/__schema/directives",251,"")
+    opts.max_json_values = 20
+    opts.max_json_depth = 6
+    failure_site(input,opts,"INTROSPECTION_LIMIT","/__schema/types/0/fields/0/args",173,"")
+    opts.max_json_depth = 7
+    opts.compile = compile_limits(1,4,1)
+    failure_site(input,opts,"SCHEMA_LIMIT","/__schema/types/0",95,simple("Query"))
+    opts.compile = compile_limits(1,10,1)
+    failure_site(input,opts,"SCHEMA_LIMIT","/__schema/types/0",95,simple("Query"))
+    opts.compile = compile_limits(2,9,1)
+    failure_site(input,opts,"SCHEMA_LIMIT","/__schema/types/0/fields/0/type/name",207,"\"ID\"")
+    opts.compile = compile_limits(2,10,0)
+    assert load(input,opts).is_ok()
+}
+
+test "import independent JSON and syntax caps" {
+    let input = snapshot(plus(minimal(),"\"extensions\":{\"x/y~\":[0,1]}"))
+    let opts = Options { max_json_values: 23, compile: compile_limits(2,10,1) }
+    let .Err(r) = load(input,opts) else { assert false
+        return }
+    assert r.issues()[0].code == "INTROSPECTION_LIMIT" && r.json_path(0) == .Some("/extensions/x~1y~0/1")
+    opts.max_json_values = 24
+    assert load(input,opts).is_ok()
+    let nested = "null"
+    for i in 0..127 { nested = "[$nested]" }
+    let exact = snapshot(plus(minimal(),"\"extensions\":$nested"))
+    assert load(exact,Options { max_json_depth: 200 }).is_ok()
+    expect_code(plus(minimal(),"\"extensions\":[$nested]"),Options { max_json_depth: 200 },"INTROSPECTION_LIMIT")
+    for issues in [0u64,1,5] {
+        let o = Options { max_type_depth: 0, constants: graphql.Options { max_bytes: 1 },
+                          compile: compile_limits(2,100,issues) }
+        for bad in [returning(list_ref(scalar("ID"))), accepting(argument("v",scalar("Int"),"\"12\""))] {
+            let .Err(report) = load(snapshot(bad),o) else { assert false
+                return }
+            assert report.failed() && report.truncated() == (issues == 0)
+            if issues != 0 { assert report.issues()[0].code == "INTROSPECTION_LIMIT" && report.json_path(0).is_some() }
+        }
+        assert load(snapshot(minimal()),o).is_ok()
+    }
+}
+
+priv fn work_boundary(text: str, cost: u64, path: str) needs { std.test.Asserts } {
+    let source = snapshot(text)
+    let short = Options { compile: compile_limits(2000,cost-1,4) }
+    let .Err(report) = load(source,short) else { assert false
+        return }
+    assert report.failed() && !report.truncated() && report.issues().len() == 1
+    assert report.issues()[0].code == "SCHEMA_LIMIT" && report.json_path(0) == .Some(path.clone())
+    assert load(source,Options { compile: compile_limits(2000,cost,0) }).is_ok()
+}
+
+test "import aggregate omission and interface costs" {
+    let fields: Vec<str> = []
+    let args: Vec<str> = []
+    let types: Vec<str> = []
+    for i in 0..16 {
+        fields.push(argument("p$i",scalar("Int"),"null"))
+        args.push(argument("arg$i",ref("INPUT_OBJECT","Filter"),"\"{}\""))
+        types.push(object("T$i",field("id",scalar("ID"),""),ref("INTERFACE","Node")))
+    }
+    let q = query(field("find",scalar("ID"),std.text.join(args,",")))
+    let input = input_type("Filter",std.text.join(fields,","))
+    // Four mapping nodes, query and input syntax, then 16 x 16 checks.
+    let data = schema_json("$q,$input","")
+    work_boundary(data,12+16*4+16*5+16*16,"/__schema/types/0/fields/0/args/15/defaultValue")
+    let node = iface("Node",field("id",scalar("ID"),""),"")
+    let objects = std.text.join(types,",")
+    let many = with_extra("$node,$objects")
+    // Eight nodes per implementing object plus one field comparison each.
+    work_boundary(many,10+6+16*9,"/__schema/types/1/fields/0/name")
+    assert loaded(data).is_ok() && loaded(many).is_ok()
+}

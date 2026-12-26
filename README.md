@@ -12,6 +12,9 @@ fragments used by one operation. Each location keeps its original source.
 The [versioned printer](docs/api.md#executable-printing) writes deterministic
 UTF-8 from parsed or constructed syntax. The [schema compiler](docs/api.md#schema-compilation)
 links named SDL files and provides read-only access to the resulting schema.
+The [introspection importer](docs/api.md#importing-a-saved-introspection-result)
+loads a saved JSON response into the same schema API and keeps declaration
+paths, reported metadata and any compatibility assumptions.
 Use [operation validation](docs/api.md#operation-validation) to check a complete
 indexed collection or a constructed document against that schema.
 [Operation analysis](docs/api.md#operation-analysis) exposes variables,
@@ -35,7 +38,7 @@ git clone https://github.com/cjanietz/graphql.blood.git graphql
 ## Use a local checkout
 
 Use Blood 0.0.20 and Clang 16 or newer. From the repository root run
-`sh tests/consumer.sh` to compile the nine examples in a temporary workspace.
+`sh tests/consumer.sh` to compile all eleven examples in a temporary workspace.
 The test runner expects one passing check per example and removes its workspace on exit.
 
 For your own workspace, put this checkout in a directory named `graphql`
@@ -56,11 +59,12 @@ Copy any example into client as a file ending in `_tests.blood` and run
 - [Inspect types and follow a spread to a variable in another file](examples/documents.blood.example)
 - [Print GraphQL syntax and handle a byte limit](examples/printing.blood.example)
 - [Compile a schema and inspect a report](examples/compiled_schema.blood.example)
+- [Load a saved introspection result and inspect metadata](examples/introspection.blood.example)
 - [Validate operations from an index or detached tree](examples/validation.blood.example)
 - [Inspect Profile and a union with optional discriminators](examples/analysis.blood.example)
 
 These use the public `graphql`, `graphql.ast`, `graphql.print`, `graphql.schema`,
-`graphql.validate` and `graphql.analyze` namespaces. Helpers such as `compare_locations` in the
+`graphql.introspection`, `graphql.validate` and `graphql.analyze` namespaces. Helpers such as `compare_locations` in the
 library tests are internal. See the [API and limits](docs/api.md),
 [tree guide](docs/ast.md) and [diagnostics](docs/diagnostics.md).
 
@@ -97,6 +101,7 @@ the MIT notice, reproducible fuzzing and differential testing.
 | Schema compiler | 65 [independent native cases](docs/conformance.md#schema-compiler-verification) |
 | Operation validation | 136 [independent native cases](docs/conformance.md#executable-validation) |
 | Operation analysis | 41 [independent native cases](docs/conformance.md#operation-analysis) |
+| Introspection import | 74 [independent native cases](docs/conformance.md#introspection-import) |
 | Production lines and branches | Unmeasured with Blood 0.0.20 |
 
 The production checklist records example coverage. It cannot establish that

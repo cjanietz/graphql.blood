@@ -11,6 +11,7 @@ priv struct SourceId { index: u64 }
 pub struct SourceSet {
     priv documents: Vec<DocumentSource> = []
     priv names: Map<str, SourceId> = Map.new<str, SourceId>()
+    priv pointers: JsonIndex = JsonIndex {}
 }
 
 pub fn SourceSet.len(sources: SourceSet) -> u64 { sources.documents.len() }

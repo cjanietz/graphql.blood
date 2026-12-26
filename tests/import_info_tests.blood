@@ -1,0 +1,298 @@
+namespace graphql.introspection
+
+priv fn from_sdl(text: str) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    let inputs: Vec<graphql.SourceInput> = [graphql.SourceInput { name: "schema.graphql", text: text.clone() }]
+    let sources = match move graphql.load_sources(inputs, graphql.Options {}, 10) {
+        .Err(r) => return .Err(move r),
+        .Ok(s) => move s
+    }
+    graphql.schema.compile(move sources, graphql.schema.CompileOptions {})
+}
+
+priv fn plus(record: str, properties: str) -> str {
+    let end = record.len() - 1
+    let body = record[0..end]
+    "$body,$properties}"
+}
+
+test "import coverage and availability" {
+    let a = plus(field("a",scalar("ID"),""),"\"description\":\"\"")
+    let b = plus(field("b",scalar("ID"),""),"\"description\":null")
+    let c = field("c",scalar("ID"),"")
+    let data = schema_json(query("$a,$b,$c"),"")
+    let .Ok(s) = loaded("{\"data\":$data}") else { assert false
+        return }
+    let v = s.view()
+    let .Some(info) = v.import_info() else { assert false
+        return }
+    assert info.mode == .Strict && info.name == "snapshots/shop.json"
+    assert !info.applications_available() && !info.extensions_available()
+    assert !info.sdl_locations_available() && !info.deprecated_inclusion_verified()
+    assert info.notice_count() == 0 && info.notice_at(0).is_none()
+    assert v.schema().json_path() == .Some("/data/__schema")
+    let expected = [Coverage.Reported,Coverage.Null,Coverage.Omitted]
+    let .Some(q) = v.root("query") else { assert false
+        return }
+    for i in 0..3 {
+        let .Some(m) = q.members().at(i) else { assert false
+            return }
+        assert m.coverage("description") == .Some(expected[i])
+        assert m.coverage("isDeprecated") == .Some(.Reported)
+        assert m.coverage("isOneOf").is_none()
+        assert m.json_path() == .Some("/data/__schema/types/0/fields/$i")
+        if i == 0 { assert m.description() is .Some(desc) && desc == "" }
+        else { assert m.description().is_none() }
+    }
+    let .Ok(sdl) = from_sdl("type Query { a: ID b: ID c: ID }") else { assert false
+        return }
+    assert sdl.view().import_info().is_none()
+    assert sdl.view().field("Query","a") is .Some(decl) && decl.json_path().is_none()
+        && decl.coverage("description").is_none()
+}
+
+test "import assumption order" {
+    let arg = argument("id",scalar("ID"),"null")
+    let text = accepting(arg).replace(",\"isDeprecated\":false","")
+    let .Ok(s) = load(snapshot(text), Options { mode: .Compatible }) else { assert false
+        return }
+    let .Some(info) = s.view().import_info() else { assert false
+        return }
+    assert info.mode == .Compatible && info.notice_count() == 2 && info.notice_at(2).is_none()
+    let .Some(f) = s.view().field("Query","find") else { assert false
+        return }
+    let .Some(a) = f.members().at(0) else { assert false
+        return }
+    assert f.coverage("isDeprecated") == .Some(.Assumed) && a.coverage("isDeprecated") == .Some(.Assumed)
+    assert a.coverage("defaultValue") == .Some(.Null)
+    let coords = ["Query.find","Query.find(id:)"]
+    let paths = ["/__schema/types/0/fields/0/isDeprecated","/__schema/types/0/fields/0/args/0/isDeprecated"]
+    for i in 0..2 {
+        let .Some(n) = info.notice_at(i) else { assert false
+            return }
+        assert n.kind == .AssumedFalse && n.effective == "false" && n.property == "isDeprecated"
+        assert n.coordinate == coords[i] && n.path == paths[i]
+    }
+}
+
+priv fn old(record: str) -> str { record.replace("\"isDeprecated\":false","\"isDeprecated\":true") }
+priv fn one_of(fields: str) -> str {
+    input_type("Choice",fields).replace("\"isOneOf\":false","\"isOneOf\":true")
+}
+
+test "import annotations without applications" {
+    let a = field("id",scalar("ID"),"")
+    let b = plus(old(field("legacy",scalar("Date"),"")),"\"deprecationReason\":\"use id\"")
+    let q = plus(query("$a,$b"),"\"description\":\"Root\"")
+    let tag = directive_record("tag","\"OBJECT\",\"FIELD\"","").replace("false","true")
+    let date = plus(scalar("Date"),"\"specifiedByURL\":\"https://example.test/date\"")
+    let text = schema_json("$q,$date",tag).replace("\"queryType\":","\"description\":\"API\",\"queryType\":")
+    let .Ok(s) = loaded(text) else { assert false
+        return }
+    let .Ok(other) = from_sdl("\"API\" schema {query: Query} directive @tag repeatable on OBJECT | FIELD \"Root\" type Query @tag { id: ID } extend type Query { legacy: Date @deprecated(reason: \"use id\") } scalar Date @specifiedBy(url:\"https://example.test/date\")") else {
+        assert false
+        return
+    }
+    for v in [s.view(),other.view()] {
+        let .Some(root) = v.root("query") else { assert false
+            return }
+        assert v.schema().description() is .Some(desc) && desc == "API"
+        assert root.description() is .Some(name) && name == "Root"
+        assert v.directive("tag") is .Some(d) && d.repeatable() && d.allows("OBJECT")
+        let .Some(f) = v.field("Query","legacy") else { assert false
+            return }
+        assert f.is_deprecated() && f.deprecation_reason() is .Some(r) && r == "use id"
+        assert f.specified_by_url().is_none()
+        assert v.definition("Date") is .Some(scalar_def) && scalar_def.specified_by_url() is .Some(url)
+            && url == "https://example.test/date" && scalar_def.deprecation_reason().is_none()
+        if v.import_info() is .Some(info) {
+            assert !info.applications_available() && !info.extensions_available()
+            assert root.extension_count() == 0 && root.extension_at(0).is_none()
+            assert root.application_count() == 0 && f.application_at(0).is_none()
+            assert f.located().original() is .Some(record) && record == b
+        } else {
+            assert root.extension_count() == 1 && root.application_count() == 1 && f.application_count() == 1
+        }
+    }
+}
+
+test "import optional deprecations and reasons" {
+    let arg = plus(old(argument("v",scalar("String"),"null")),"\"deprecationReason\":\"\"")
+    let q = query(old(field("legacy",scalar("String"),arg)))
+    let input = input_type("Filter",plus(arg.replace(",\"deprecationReason\":\"\"",""),"\"deprecationReason\":null"))
+    let values = "{\"kind\":\"ENUM\",\"name\":\"Color\",\"enumValues\":[{\"name\":\"OLD\",\"isDeprecated\":true,\"deprecationReason\":\"retired\"},{\"name\":\"NEW\"}]}"
+    let tag = plus(directive_record("tag","\"FIELD\"",""),"\"isDeprecated\":true")
+    let .Ok(s) = loaded(schema_json("$q,$input,$values",tag)) else { assert false
+        return }
+    let v = s.view()
+    assert v.field("Query","legacy") is .Some(f) && f.is_deprecated() && f.deprecation_reason().is_none()
+        && f.coverage("deprecationReason") == .Some(.Omitted)
+    assert v.argument("Query","legacy","v") is .Some(a) && a.is_deprecated()
+        && a.deprecation_reason() is .Some(empty) && empty == ""
+    assert v.input_field("Filter","v") is .Some(i) && i.is_deprecated() && i.deprecation_reason().is_none()
+        && i.coverage("deprecationReason") == .Some(.Null)
+    assert v.enum_value("Color","OLD") is .Some(e) && e.is_deprecated() && e.deprecation_reason() is .Some(r) && r == "retired"
+    assert v.enum_value("Color","NEW") is .Some(n) && !n.is_deprecated() && n.coverage("isDeprecated") == .Some(.Omitted)
+    assert v.directive("tag") is .Some(d) && d.is_deprecated() && d.deprecation_reason().is_none()
+    assert v.import_info() is .Some(info) && info.notice_count() == 0 && !info.deprecated_inclusion_verified()
+}
+
+test "import metadata consistency" {
+    let f = field("x",scalar("ID"),"")
+    for mode in [Mode.Strict,Mode.Compatible] {
+        let o = Options { mode }
+        assert load(snapshot(plus(minimal(),"\"future\":false")),o).is_ok()
+        for bad in [plus(f,"\"deprecationReason\":\"why\""),plus(old(f),"\"deprecationReason\":2"),
+                    plus(f,"\"description\":false")] {
+            expect_code(schema_json(query(bad),""),o,"INTROSPECTION_SHAPE")
+        }
+        expect_code(with_extra(plus(scalar("Date"),"\"specifiedByURL\":false")),o,"INTROSPECTION_SHAPE")
+        expect_code(with_extra(plus(scalar("Date"),"\"isOneOf\":false")),o,"INTROSPECTION_SHAPE")
+        expect_code(with_extra(plus(simple("Other"),"\"specifiedByURL\":\"bad\"")),o,"INTROSPECTION_SHAPE")
+    }
+}
+
+priv fn iface(name: str, fields: str, parents: str) -> str {
+    "{\"kind\":\"INTERFACE\",\"name\":\"$name\",\"fields\":[$fields],\"interfaces\":[$parents]}"
+}
+
+test "import enforcement of effective metadata" {
+    let a = argument("id",non_null(scalar("ID")),"null")
+    let field_def = field("id",scalar("ID"),"")
+    let q = object("Query",old(field_def),ref("INTERFACE","Node"))
+    let contract = iface("Node",field_def,"")
+    let bad = schema_json("$q,$contract","")
+    for mode in [Mode.Strict, Mode.Compatible] {
+        let o = Options { mode }
+        let .Err(r) = load(snapshot(bad),o) else { assert false
+            return }
+        assert r.issues()[0].code == "INVALID_INTERFACE" && r.excerpt(0) == .Some("true")
+        assert r.issues()[0].coordinate == .Some("Query.id") && r.related_excerpt(0,0) == .Some("\"id\"")
+        assert load(snapshot(old(bad)),o).is_ok()
+        expect_code(accepting(old(a)),o,"INVALID_DIRECTIVE")
+        expect_code(with_extra(input_type("Filter",old(a))),o,"INVALID_DIRECTIVE")
+        expect_code(schema_json(simple("Query"),directive_record("tag","\"FIELD\"",old(a))),o,"INVALID_DIRECTIVE")
+        let defaulted = argument("n",scalar("Int"),"\"1\"")
+        assert load(snapshot(accepting(old(argument("n",non_null(scalar("Int")),"\"1\"")))),o).is_ok()
+        expect_code(with_extra(one_of(defaulted)),o,"INVALID_ONE_OF")
+        expect_code(with_extra(one_of(a)),o,"INVALID_ONE_OF")
+        let .Ok(s) = load(snapshot(with_extra(one_of(argument("x",scalar("ID"),"null")))),o) else { assert false
+            return }
+        assert s.view().definition("Choice") is .Some(d) && d.is_one_of() && !d.is_deprecated()
+    }
+}
+
+priv fn flag_schema(index: u64) -> str {
+    let a = argument("term",scalar("String"),"null")
+    match index {
+        0 => minimal(),
+        1 => accepting(a),
+        2 => with_extra(input_type("Filter",a)),
+        3 => schema_json(simple("Query"), directive_record("tag","\"FIELD\"",a)),
+        4 => with_extra(input_type("Filter",a)),
+        _ => schema_json(simple("Query"), directive_record("tag","\"FIELD\"",""))
+    }
+}
+
+priv fn flag_decl(v: graphql.schema.SchemaView, index: u64) -> Option<graphql.schema.Declaration> {
+    match index {
+        0 => v.field("Query","id"),
+        1 => v.argument("Query","find","term"),
+        2 => v.input_field("Filter","term"),
+        3 => v.directive_argument("tag","term"),
+        4 => v.definition("Filter"),
+        _ => v.directive("tag")
+    }
+}
+
+priv fn flag_value(d: graphql.schema.Declaration, index: u64) -> bool {
+    if index == 4 { return d.is_one_of() }
+    if index == 5 { return d.repeatable() }
+    d.is_deprecated()
+}
+
+priv fn check_flags(start: u64, end: u64) needs { std.test.Asserts } {
+    let paths = ["types/0/fields/0","types/0/fields/0/args/0","types/1/inputFields/0",
+                 "directives/0/args/0","types/1","directives/0"]
+    for i in start..end {
+        let key = if i == 4 { "isOneOf" } else if i == 5 { "isRepeatable" } else { "isDeprecated" }
+        let path = "/data/__schema/"
+        let suffix = paths[i]
+        let expected = "$path$suffix/$key"
+        let record = flag_schema(i)
+        let base = "{\"data\":$record}"
+        let token = ",\"$key\":false"
+        // Isolate the input flag from its parent field's flag.
+        let prefix = if i > 0 && i < 4 { "\"defaultValue\":null" } else { "" }
+        let missing = base.replace("$prefix$token",prefix)
+        let .Err(err) = loaded(missing) else { assert false
+            return }
+        assert err.issues()[0].code == "INTROSPECTION_MISSING_FEATURE" && err.json_path(0) is .Some(p) && p == expected
+        let .Ok(s) = load(snapshot(missing), Options { mode: .Compatible }) else { assert false
+            return }
+        let .Some(info) = s.view().import_info() else { assert false
+            return }
+        let .Some(d) = flag_decl(s.view(),i) else { assert false
+            return }
+        assert !flag_value(d,i) && d.coverage(key) == .Some(.Assumed)
+        assert info.notice_count() == 1 && info.notice_at(0) is .Some(n) && n.path == expected && n.property == key
+            && d.coordinate() is .Some(c) && c == n.coordinate && n.effective == "false"
+        for mode in [Mode.Strict,Mode.Compatible] {
+            for raw in ["null","\"false\"","0","[]","{}","true","false"] {
+                let text = base.replace("$prefix$token","$prefix,\"$key\":$raw")
+                let o = Options { mode }
+                if raw != "true" && raw != "false" {
+                    let .Err(r) = load(snapshot(text),o) else { assert false
+                        return }
+                    assert r.issues()[0].code == "INTROSPECTION_SHAPE"
+                    assert r.json_path(0) is .Some(p) && p == expected && r.excerpt(0) is .Some(e) && e == raw
+                    continue
+                }
+                let .Ok(schema) = load(snapshot(text),o) else { assert false
+                    return }
+                let .Some(item) = flag_decl(schema.view(),i) else { assert false
+                    return }
+                assert item.coverage(key) == .Some(.Reported) && flag_value(item,i) == (raw == "true")
+                assert schema.view().import_info() is .Some(complete) && complete.notice_count() == 0
+            }
+        }
+    }
+}
+
+test "import strict and compatible field flags" {
+    assert flag_schema(0) == minimal()
+    check_flags(0,2)
+}
+
+test "import strict and compatible input flags" {
+    assert flag_schema(2).contains("inputFields") && flag_schema(3).contains("locations")
+    check_flags(2,4)
+}
+
+test "import strict and compatible definition flags" {
+    assert flag_schema(4).contains("isOneOf") && flag_schema(5).contains("isRepeatable")
+    check_flags(4,6)
+}
+
+test "import compatible structural boundaries" {
+    let o = Options { mode: .Compatible }
+    let missing = minimal().replace(",\"isDeprecated\":false","")
+    expect_code(missing.replace("\"args\":[],",""),o,"INTROSPECTION_SHAPE")
+    expect_code(missing.replace("\"args\":[]","\"args\":null"),o,"INTROSPECTION_SHAPE")
+    expect_code(accepting(argument("n",scalar("Int"),"null")).replace("\"defaultValue\":null,",""),o,"INTROSPECTION_SHAPE")
+    expect_code(returning("{\"kind\":\"LIST\"}"),o,"INTROSPECTION_TRUNCATED_TYPE")
+    expect_code(with_extra(simple("__Root")),o,"RESERVED_NAME")
+    let tag = directive_record("tag","\"FIELD\"","")
+    let color = "{\"kind\":\"ENUM\",\"name\":\"Color\",\"enumValues\":[{\"name\":\"RED\"}]}"
+    let q = simple("Query")
+    for mode in [Mode.Strict, Mode.Compatible] {
+        let opts = Options { mode }
+        let .Ok(s) = load(snapshot(schema_json("$q,$color",tag)),opts) else { assert false
+            return }
+        assert s.view().enum_value("Color","RED") is .Some(v) && v.coverage("isDeprecated") == .Some(.Omitted)
+        assert s.view().directive("tag") is .Some(t) && t.coverage("isDeprecated") == .Some(.Omitted)
+        assert s.view().import_info() is .Some(info) && info.notice_count() == 0
+        for bad in ["\"isDeprecated\":null","\"isDeprecated\":1","\"deprecationReason\":\"unknown\""] {
+            expect_code(schema_json(q,plus(tag,bad)),opts,"INTROSPECTION_SHAPE")
+        }
+    }
+}

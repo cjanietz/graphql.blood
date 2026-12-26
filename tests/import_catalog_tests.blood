@@ -1,0 +1,217 @@
+namespace graphql.introspection
+
+// Convert the independent SDL fixture from the compiler tests, never the
+// compiler's actual catalog, to a producer response for the eight descriptors.
+priv fn catalog_type(t: graphql.Node) -> str {
+    if t.kind == .NonNullType { return non_null(catalog_type(t.children[0])) }
+    if t.kind == .ListType { return list_ref(catalog_type(t.children[0])) }
+    let .Some(name) = graphql.ast.name(t) else { return "null" }
+    if name == "__TypeKind" || name == "__DirectiveLocation" { return ref("ENUM",name) }
+    if name.starts_with("__") { return ref("OBJECT",name) }
+    scalar(name)
+}
+
+priv fn descriptors(sdl: str) -> str {
+    let .Ok(t) = graphql.parse(sdl) else { return "" }
+    let types: Vec<str> = []
+    for node in t.root.children {
+        let .Some(name) = graphql.ast.name(node) else { return "" }
+        let members: Vec<str> = []
+        for m in node.children {
+            if m.role == .Name { continue }
+            let .Some(key) = graphql.ast.name(m) else { return "" }
+            if m.kind == .EnumValueDefinition { members.push("{\"name\":\"$key\"}")
+                continue }
+            let .Some(typ) = graphql.ast.type_ref(m) else { return "" }
+            let args = ""
+            if graphql.ast.child(m,.Arguments) is .Some(arg) && graphql.ast.type_ref(arg) is .Some(at) {
+                let .Some(v) = graphql.ast.default_value(arg) else { return "" }
+                args = argument("includeDeprecated",catalog_type(at),std.json.encode(v.value))
+            }
+            members.push(field(key,catalog_type(typ),args))
+        }
+        let entries = std.text.join(members,",")
+        if node.kind == .EnumTypeDefinition {
+            types.push("{\"name\":\"$name\",\"kind\":\"ENUM\",\"enumValues\":[$entries]}")
+        } else { types.push(object(name,entries,"")) }
+    }
+    std.text.join(types,",")
+}
+
+priv fn deprecated_record(legacy: bool, reason: str) -> str {
+    let locations = "\"ENUM_VALUE\",\"FIELD_DEFINITION\",\"ARGUMENT_DEFINITION\",\"INPUT_FIELD_DEFINITION\""
+    let typ = scalar("String")
+    if !legacy {
+        locations.push(",\"DIRECTIVE_DEFINITION\"")
+        typ = non_null(typ)
+    }
+    directive_record("deprecated",locations,argument("reason",typ,std.json.encode(std.json.encode(reason))))
+}
+
+priv fn conditional_record(name: str, t: str) -> str {
+    directive_record(name,"\"INLINE_FRAGMENT\",\"FRAGMENT_SPREAD\",\"FIELD\"",argument("if",t,"null"))
+}
+
+priv fn standard_directives(legacy: bool) -> str {
+    let list: Vec<str> = [
+        conditional_record("skip",non_null(scalar("Boolean"))),
+        conditional_record("include",non_null(scalar("Boolean"))),
+        deprecated_record(legacy,"No longer supported"),
+        directive_record("oneOf","\"INPUT_OBJECT\"",""),
+        directive_record("specifiedBy","\"SCALAR\"",argument("url",non_null(scalar("String")),"null"))
+    ]
+    std.text.join(list,",")
+}
+
+priv fn catalog_snapshot(sdl: str, directives: str) -> str {
+    let q = simple("Query")
+    let types = descriptors(sdl)
+    let id = plus(scalar("ID"),"\"description\":\"An identifier\"")
+    schema_json("$q,$id,$types",directives)
+}
+
+priv fn check_catalog(v: graphql.schema.SchemaView) needs { std.test.Asserts } {
+    assert v.types().len() == 1 && v.directives().len() == 5
+    for name in ["ID","String","Int","Float","Boolean"] {
+        assert v.definition(name) is .Some(s) && s.kind() == .ScalarTypeDefinition
+    }
+    for name in ["skip","include","oneOf","specifiedBy","deprecated"] {
+        assert v.directive(name) is .Some(d) && !d.repeatable()
+    }
+    for name in ["__Schema","__Type","__TypeKind","__Field","__Directive","__EnumValue","__InputValue","__DirectiveLocation"] {
+        assert v.definition(name) is .Some(t) && t.members().len() > 0
+    }
+    assert v.field("Query","__typename").is_some() && v.field("__Type","__typename").is_some()
+    assert v.field("Query","__type").is_some() && v.field("Query","__schema").is_some()
+    assert v.field("__Type","__type").is_none() && v.field("__Type","__schema").is_none()
+    assert v.field("String","__typename").is_none()
+    assert v.root("query") is .Some(root) && root.members().len() == 1
+}
+
+test "import canonical and supplied catalogs" {
+    let .Ok(empty) = loaded(minimal()) else { assert false
+        return }
+    check_catalog(empty.view())
+    assert empty.view().import_info() is .Some(none) && none.catalog_count() == 0
+    let text = catalog_snapshot(graphql.schema.introspection_fixture(),standard_directives(false))
+    let o = Options { compile: graphql.schema.CompileOptions { max_definitions: 2, max_work: 10 } }
+    let .Ok(s) = load(snapshot(text),o) else { assert false
+        return }
+    let v = s.view()
+    check_catalog(v)
+    let .Some(info) = v.import_info() else { assert false
+        return }
+    assert info.catalog_count() == 14 && info.catalog_at(14).is_none() && v.reported_catalog_at(14).is_none()
+    assert info.notice_count() == 0 && info.catalog_at(0) is .Some(id) && id.coordinate == "ID" && id.path == "/__schema/types/1"
+    assert v.definition("ID") is .Some(d) && d.description() is .Some(name) && name == "An identifier"
+        && d.json_path() == .Some("/__schema/types/1") && v.reported_catalog_at(0) is .Some(item)
+        && d.located().original() == item.original()
+    assert v.definition("Int") is .Some(i) && i.origin() == .Synthetic && i.json_path().is_none()
+    assert v.field("Query","__type") is .Some(meta) && meta.origin() == .Synthetic
+    assert v.directive("skip") is .Some(skip) && skip.location_at(0) is .Some(loc) && loc.syntax().value == "INLINE_FRAGMENT"
+    assert v.field("__Type","name") is .Some(f) && f.json_path() == .Some("/__schema/types/3/fields/1")
+}
+
+test "import catalog conflicts and collisions" {
+    let q = simple("Query")
+    let id = scalar("ID")
+    let skip = conditional_record("skip",non_null(scalar("Boolean")))
+    duplicate_site(schema_json("$q,$id,$id",""),"DUPLICATE_TYPE","ID")
+    duplicate_site(schema_json(q,"$skip,$skip"),"DUPLICATE_DIRECTIVE","skip")
+    let sdl = graphql.schema.introspection_fixture()
+    for mode in [Mode.Strict,Mode.Compatible] {
+        let o = Options { mode }
+        assert load(snapshot(with_extra(id)),o).is_ok()
+        for bad in [with_extra(simple("ID")),with_extra(plus(scalar("String"),"\"specifiedByURL\":\"uri\"")),
+                    schema_json(q,conditional_record("skip",scalar("Boolean"))),
+                    schema_json(q,skip.replace("\"isRepeatable\":false","\"isRepeatable\":true")),
+                    catalog_snapshot(sdl.replace("kind: __TypeKind! name: String","kind: __TypeKind! name: Int"),""),
+                    catalog_snapshot(sdl.replace("OBJECT INTERFACE","OBJECT OBJECT"),""),
+                    catalog_snapshot(sdl.replace("NON_NULL }","NON_NULL EXTRA }"),"")] {
+            expect_code(bad,o,"BUILTIN_CONFLICT")
+        }
+        expect_code(with_extra(simple("__Root")),o,"RESERVED_NAME")
+    }
+}
+
+priv fn legacy_sdl() -> str {
+    graphql.schema.introspection_fixture()
+        .replace("directives(includeDeprecated: Boolean! = false)", "directives")
+        .replace("Boolean! = false", "Boolean = false")
+        .replace("args(includeDeprecated: Boolean = false): [__InputValue!]! isDeprecated: Boolean! deprecationReason: String",
+                 "args(includeDeprecated: Boolean = false): [__InputValue!]!")
+}
+
+test "import advertised extra location" {
+    let extra = "FRAGMENT_VARIABLE_DEFINITION"
+    let sdl = graphql.schema.introspection_fixture().replace("QUERY MUTATION","QUERY $extra MUTATION")
+    let data = catalog_snapshot(sdl,"")
+    for mode in [Mode.Strict,Mode.Compatible] {
+        let o = Options { mode }
+        let .Ok(s) = load(snapshot(data),o) else { assert false
+            return }
+        let v = s.view()
+        assert v.enum_value("__DirectiveLocation",extra).is_none()
+        assert v.import_info() is .Some(info) && info.notice_count() == 1
+            && info.notice_at(0) is .Some(n) && n.kind == .UnsupportedLocation
+            && n.path == "/__schema/types/9/enumValues/1" && n.coordinate == "__DirectiveLocation.$extra"
+        assert v.reported_catalog_at(8) is .Some(reported) && reported.member(.Values,extra).is_some()
+        expect_code(catalog_snapshot(sdl,directive_record("bad",std.json.encode(extra),"")),o,"INTROSPECTION_SHAPE")
+        expect_code(catalog_snapshot(sdl.replace(extra,"$extra $extra"),""),o,"BUILTIN_CONFLICT")
+    }
+}
+
+test "import older server normalizations" {
+    let data = catalog_snapshot(legacy_sdl(),standard_directives(true))
+    rejects(data,"BUILTIN_CONFLICT")
+    let .Ok(s) = load(snapshot(data), Options { mode: .Compatible }) else { assert false
+        return }
+    let v = s.view()
+    check_catalog(v)
+    let .Some(info) = v.import_info() else { assert false
+        return }
+    let coords = ["__Schema.directives(includeDeprecated:)","__Type.fields(includeDeprecated:)",
+                  "__Type.enumValues(includeDeprecated:)","__Type.inputFields(includeDeprecated:)",
+                  "__Field.args(includeDeprecated:)","__Directive.args(includeDeprecated:)",
+                  "__Directive.isDeprecated","__Directive.deprecationReason","@deprecated(reason:)","@deprecated"]
+    let paths = ["types/2/fields/5/args","types/3/fields/4/args/0/type","types/3/fields/7/args/0/type",
+                 "types/3/fields/8/args/0/type","types/5/fields/2/args/0/type","types/8/fields/4/args/0/type",
+                 "types/8/fields","types/8/fields","directives/2/args/0/type","directives/2/locations"]
+    assert info.notice_count() == 10
+    for i in 0..10 {
+        let .Some(n) = info.notice_at(i) else { assert false
+            return }
+        let path = paths[i]
+        assert n.kind == .CatalogNormalization && n.coordinate == coords[i] && n.path == "/__schema/$path"
+        assert !n.property.is_empty() && !n.effective.is_empty()
+        if i > 0 && i < 6 { assert n.effective == "Boolean! = false" }
+    }
+    let names = ["__Schema","__Type","__Type","__Type","__Field","__Directive"]
+    let fields = ["directives","fields","enumValues","inputFields","args","args"]
+    for i in 0..6 {
+        let .Some(a) = v.argument(names[i],fields[i],"includeDeprecated") else { assert false
+            return }
+        assert a.type_ref() is .Some(t) && t.text() == "Boolean!" && a.required() == .Some(false)
+        assert a.default_value() is .Some(val) && val.syntax().value == "false"
+        if i == 0 { assert a.origin() == .Synthetic && a.json_path().is_none() }
+    }
+    assert v.field("__Directive","isDeprecated") is .Some(dep) && dep.origin() == .Synthetic
+    assert v.field("__Directive","deprecationReason").is_some()
+    assert v.directive("deprecated") is .Some(dir) && dir.allows("DIRECTIVE_DEFINITION")
+    assert v.directive_argument("deprecated","reason") is .Some(r) && r.type_ref() is .Some(t) && t.text() == "String!"
+    assert v.reported_catalog_at(11) is .Some(given) && given.member(.Arguments,"reason") is .Some(reason)
+        && graphql.ast.type_text(reason.syntax()) == .Some("String") && reason.original().is_some()
+}
+
+test "import older catalog near misses" {
+    let o = Options { mode: .Compatible }
+    let sdl = legacy_sdl()
+    let q = simple("Query")
+    assert load(snapshot(schema_json(q,deprecated_record(true,"No longer supported"))),o).is_ok()
+    expect_code(schema_json(q,deprecated_record(true,"different")),o,"BUILTIN_CONFLICT")
+    let mixed = sdl.replace("fields(includeDeprecated: Boolean = false)","fields(includeDeprecated: Boolean! = false)")
+    expect_code(catalog_snapshot(mixed,""),o,"BUILTIN_CONFLICT")
+    expect_code(catalog_snapshot(sdl.replace("Boolean = false","Boolean = true"),""),o,"BUILTIN_CONFLICT")
+    expect_code(schema_json(q,deprecated_record(false,"No longer supported").replace(",\"DIRECTIVE_DEFINITION\"","")),
+                o,"BUILTIN_CONFLICT")
+}

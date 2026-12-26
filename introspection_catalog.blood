@@ -1,0 +1,140 @@
+namespace graphql.introspection
+
+// Compare the fixed, shallow catalog against supplied declarations. Count
+// children as well as finding each required name to rule out duplicates.
+// Descriptions, field order and literal spelling are not signature data.
+priv fn signature(expected: graphql.Node, actual: graphql.Node) -> bool {
+    if expected.kind != actual.kind || expected.repeatable != actual.repeatable || expected.value != actual.value {
+        return false
+    }
+    let count = 0u64
+    for part in actual.children {
+        if part.role != .Description { count += 1 }
+    }
+    if expected.children.len() != count { return false }
+    for part in expected.children {
+        if part.role == .Locations {
+            let found = false
+            for loc in actual.children {
+                if loc.role == .Locations && loc.value == part.value { found = true }
+            }
+            if !found { return false }
+        } else if part.role == .Fields || part.role == .Arguments || part.role == .Values {
+            let .Some(key) = graphql.ast.name(part) else { return false }
+            let .Some(item) = graphql.ast.member(actual, part.role, key) else { return false }
+            if !signature(part, item) { return false }
+        } else {
+            let .Some(item) = graphql.ast.child(actual, part.role) else { return false }
+            if !signature(part, item) { return false }
+        }
+    }
+    true
+}
+
+fn Document.reconcile(d: Document, mut b: Builder, record: Record, coord: str,
+                      slot: u64, mut canonical: graphql.Node, move actual: graphql.Node) {
+    if b.supplied.lookup(slot) is .Some(first) {
+        let code = if actual.kind == .DirectiveDefinition { "DUPLICATE_DIRECTIVE" } else { "DUPLICATE_TYPE" }
+        d.problem(mut b.log, record.name, Problem { code: move code, coordinate: coord.clone(),
+                                                    message: "Duplicate catalog declaration", related: .Some(first) })
+        return
+    }
+    b.supplied.insert(slot, record.name)
+    let candidate = actual.clone()
+    if !signature(canonical, candidate) && (!d.adjust(mut b, coord, canonical, mut candidate)
+                                         || !signature(canonical, candidate)) {
+        d.problem(mut b.log, record.id, Problem { code: "BUILTIN_CONFLICT", coordinate: coord.clone(),
+                                                 message: "Conflicting catalog declaration $coord" })
+        return
+    }
+    b.info.catalog.push(CatalogRecord { coordinate: coord.clone(), path: d.path(record.id),
+                                        span: d.values[record.id].span, reported: move actual })
+    canonical = move candidate
+}
+
+// Resolve each changed property against its reported record, including the
+// existing array when the missing member has no index in the response.
+fn Document.difference(d: Document, mut b: Builder, n: graphql.Node, coord: str,
+                       key: str, effective: str) {
+    let .Some(span) = n.span else { return }
+    let .Some(id) = d.pointers.at_offset(span.start) else { return }
+    let site = d.get(id, key) ?? id
+    b.info.notices.push(Notice { kind: .CatalogNormalization, coordinate: coord.clone(),
+                                 path: d.path(site), property: key.clone(), effective: effective.clone() })
+}
+
+priv fn Document.extra_location(d: Document, mut b: Builder, mut node: graphql.Node) -> bool {
+    let key = "FRAGMENT_VARIABLE_DEFINITION"
+    let children = std.mem.replace(mut node.children, [])
+    let found = false
+    for part in move children {
+        if part.role == .Values && graphql.ast.name(part) is .Some(name) && name == key {
+            if found { return false }
+            let .Some(span) = part.span else { return false }
+            let .Some(i) = d.pointers.at_offset(span.start) else { return false }
+            b.info.notices.push(Notice { kind: .UnsupportedLocation, property: "enumValues",
+                                         coordinate: "__DirectiveLocation.$key", path: d.path(i), effective: "unsupported" })
+            found = true
+        } else { node.children.push(move part) }
+    }
+    found
+}
+
+// An old argument must have the unwrapped named type. The normal signature
+// comparison still checks its name, default, target and surrounding fields.
+priv fn Document.strengthen(d: Document, mut b: Builder, mut owner: graphql.Node,
+                            coordinate: str, effective: str) -> bool {
+    for arg in mut owner.children {
+        if arg.role != .Arguments { continue }
+        if graphql.ast.nullable(arg) != .Some(true) { return false }
+        d.difference(mut b, arg, coordinate, "type", effective)
+        for t in mut arg.children {
+            if t.role != .Type { continue }
+            let inner = std.mem.replace(mut t, graphql.Node { kind: .NonNullType, role: .Type })
+            t.add(.Type, move inner)
+            return true
+        }
+    }
+    false
+}
+
+fn Document.adjust(d: Document, mut b: Builder, coord: str, canonical: graphql.Node,
+                   mut node: graphql.Node) -> bool {
+    if coord == "__DirectiveLocation" { return d.extra_location(mut b, mut node) }
+    if b.options.mode != .Compatible { return false }
+    if coord == "@deprecated" {
+        for part in node.children {
+            if part.role == .Locations && part.value == "DIRECTIVE_DEFINITION" { return false }
+        }
+        if !d.strengthen(mut b, mut node, "@deprecated(reason:)", "String! = \"No longer supported\"") { return false }
+        d.difference(mut b, node, coord, "locations", "DIRECTIVE_DEFINITION")
+        node.add(.Locations, graphql.Node { kind: .Name, value: "DIRECTIVE_DEFINITION" })
+        return true
+    }
+    if coord != "__Schema" && coord != "__Type" && coord != "__Field" && coord != "__Directive" { return false }
+
+    // Require a complete older declaration. A mixture of new and old filters
+    // on __Type or a partial __Directive cannot qualify.
+    for field in mut node.children {
+        if field.role != .Fields { continue }
+        let .Some(name) = graphql.ast.name(field) else { return false }
+        let .Some(expected) = graphql.ast.member(canonical, .Fields, name) else { return false }
+        let .Some(arg) = graphql.ast.child(expected, .Arguments) else { continue }
+        let argument = "$coord.$name(includeDeprecated:)"
+        if coord == "__Schema" {
+            if graphql.ast.child(field,.Arguments).is_some() { return false }
+            d.difference(mut b, field, argument, "args", "includeDeprecated: Boolean! = false")
+            field.add(.Arguments, arg.to_owned())
+        } else if !d.strengthen(mut b, mut field, argument, "Boolean! = false") { return false }
+    }
+    if coord == "__Directive" {
+        for name in ["isDeprecated","deprecationReason"] {
+            if graphql.ast.member(node, .Fields, name).is_some() { return false }
+            let .Some(extra) = graphql.ast.member(canonical, .Fields, name) else { return false }
+            let typ = graphql.ast.type_text(extra) ?? ""
+            d.difference(mut b, node, "$coord.$name", "fields", "$name: $typ")
+            node.add(.Fields, extra.to_owned())
+        }
+    }
+    true
+}

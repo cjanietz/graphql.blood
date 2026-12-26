@@ -1,0 +1,51 @@
+namespace graphql.introspection
+
+// Only these assertions survive the JSON walk, and only until linking.
+// Never infer an interface edge from possibleTypes.
+struct Claim {
+    name: str
+    span: graphql.Span
+    members: Vec<graphql.Node> = []
+}
+
+fn Document.claim(d: Document, mut b: Builder, list: u64, name: str) {
+    let claim = Claim { name: name.clone(), span: d.values[list].span }
+    for i in d.values[list].children {
+        if move d.reference(mut b, i, name) is .Some(n) { claim.members.push(move n) }
+    }
+    b.claims.push(move claim)
+}
+
+priv fn Claim.reject(c: Claim, v: graphql.schema.SchemaView, mut log: graphql.IssueLog,
+                     span: graphql.Span, prior: Option<graphql.Span>, message: str) {
+    let .Some(info) = v.import_info() else { return }
+    let issue = graphql.DocumentIssue {
+        code: "INTROSPECTION_POSSIBLE_TYPES", coordinate: .Some(c.name.clone()), message: message.clone(),
+        primary: .Source { name: info.name.clone(), span }
+    }
+    if prior is .Some(first) { issue.related.push(.Source { name: info.name.clone(), span: first }) }
+    graphql.record_issue(mut log, move issue)
+}
+
+fn Claim.check(c: Claim, v: graphql.schema.SchemaView, mut log: graphql.IssueLog) {
+    let .Some(possible) = v.possible_types(c.name) else { return }
+    let seen = Map.new<str, graphql.Span>()
+    let valid = true
+    for member in c.members {
+        let .Some(n) = graphql.ast.child(member, .Name) else { continue }
+        let span = n.span ?? c.span
+        if seen.lookup(n.value) is .Some(first) {
+            c.reject(v, mut log, span, .Some(first), "Repeated possible type")
+            valid = false
+        } else if v.definition(n.value) is .Some(t) && t.kind() == .ObjectTypeDefinition
+                  && v.is_subtype(n.value,c.name) {
+            seen.insert(n.value.clone(), span)
+        } else {
+            c.reject(v, mut log, span, .None, "Expected an explicit object implementer")
+            valid = false
+        }
+    }
+    if valid && seen.len() != possible.len() {
+        c.reject(v, mut log, c.span, .None, "Missing a concrete implementation")
+    }
+}

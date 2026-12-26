@@ -37,7 +37,7 @@ priv fn directive_node(key: str, locations: Vec<str>) -> graphql.Node {
     move directive
 }
 
-priv fn catalog() -> Vec<graphql.Node> {
+fn catalog() -> Vec<graphql.Node> {
     let nodes: Vec<graphql.Node> = [graphql.Node { kind: .SchemaDefinition }]
     for key in ["Int","Float","String","Boolean","ID"] {
         nodes.push(named(.ScalarTypeDefinition, key))

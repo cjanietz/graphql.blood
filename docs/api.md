@@ -274,7 +274,9 @@ Load each named SDL file once with `graphql.load_sources`. Then call
 `Result<graphql.schema.Schema, graphql.DocumentReport>`. A failure
 returns [diagnostics](diagnostics.md#schema-compilation) and no schema.
 The loader and ordinary parsing continue to accept mixed documents.
-Compilation requires SDL alone. It uses no host capabilities.
+`compile` accepts only SDL and uses no host capabilities. For a saved
+JSON response, [load an introspection result](#importing-a-saved-introspection-result)
+to obtain the same schema and lookup API.
 
 `graphql.schema.CompileOptions` applies to one compilation. The first
 two allowances default to the maximum unsigned 64-bit count.
@@ -906,3 +908,210 @@ three use links, branch, group and occurrence take ten records. See the
 tests](../tests/analysis_stress_tests.blood) for larger examples. Each
 [failed request](diagnostics.md#analysis-issues) can be retried on the same
 validated document.
+
+## Importing a saved introspection result
+
+Use `graphql.introspection.load(input, options)` for a single
+`graphql.SourceInput`. The caller supplies a nonempty logical name and the
+UTF-8 response text in memory. Loading never opens the name as a path or
+URL. The result is an owning `graphql.schema.Schema` or an owned
+`graphql.DocumentReport`. A partial response cannot produce a schema.
+
+The [standalone example](../examples/introspection.blood.example) uses
+these signatures with an empty dependency grant.
+
+```blood
+graphql.introspection.load(input: graphql.SourceInput, options: graphql.introspection.Options)
+    -> Result<graphql.schema.Schema, graphql.DocumentReport>
+graphql.introspection.load_with(input: graphql.SourceInput, options: graphql.introspection.Options,
+                                checker: |str, graphql.Node| -> bool)
+    -> Result<graphql.schema.Schema, graphql.DocumentReport>
+```
+
+Both calls borrow the input and options during the call. The schema or
+report owns its retained text. Keep the schema alive while borrowing a view,
+declaration or import information. A strict scalar checker receives the
+scalar name and each applicable non-null literal synchronously. The loader
+retains neither the closure nor its captures. Plain `load` rejects unchecked
+custom literals. With `compile.scalar_policy` set to `.Opaque`, either loader
+records them for `view.unchecked_at(i)` and skips the callback. Snapshot
+compatibility does not change scalar policy.
+
+Here is a minimal input. The one line takes 255 UTF-8 bytes without a
+trailing newline.
+
+```json
+{"__schema":{"queryType":{"name":"Query"},"mutationType":null,"subscriptionType":null,"types":[{"kind":"OBJECT","name":"Query","interfaces":[],"fields":[{"name":"id","args":[],"type":{"kind":"SCALAR","name":"ID"},"isDeprecated":false}]}],"directives":[]}}
+```
+
+The same content also works as the `data` property of a response.
+
+```json
+{"extensions":{},"data":{"__schema":{"queryType":{"name":"Query"},"mutationType":null,"subscriptionType":null,"types":[{"kind":"OBJECT","name":"Query","interfaces":[],"fields":[{"name":"id","args":[],"type":{"kind":"SCALAR","name":"ID"},"isDeprecated":false}]}],"directives":[]}},"errors":[]}
+```
+
+Both resolve `Query.id` to `ID`. The query root name is at
+`/__schema/queryType/name` in the first example and
+`/data/__schema/queryType/name` in the second. Provide all three root
+properties, using JSON null for an unsupported operation. Supply arrays for
+`types` and `directives` even when empty. An inner schema object by itself
+has no envelope. Object property order is immaterial. All properties,
+including ignored extensions, must be valid JSON with unique decoded keys.
+See [import diagnostics](diagnostics.md#introspection-import).
+
+### Snapshot roots and order
+
+Root mappings are explicit. If `queryType` is `{"name":"Read"}` and
+`mutationType` is null, only `Read` supplies query meta-fields. An object
+named `Mutation` remains an ordinary application type. The ordered
+`schema.view().types()` list includes that object and unused custom scalars.
+It excludes standard scalars and introspection types. Members, arguments,
+implemented interfaces, union references, enum values and directive
+locations keep their array order. A query with declared fields `second`
+then `first` exposes those two members in that order, even after reordering
+the type definitions. Implicit fields remain accessible through lookup.
+
+### Snapshot types and defaults
+
+Select `kind` and `name` at each type reference and enough nested
+`ofType` links to reach the named type. A chain of `NON_NULL`, `LIST`,
+`NON_NULL`, `OBJECT Post` resolves to `[Post!]!`. A list contributes one
+level to `max_type_depth`. A non-null wrapper contributes none. The JSON
+container depth still counts both wrappers.
+
+Every input field, field argument and directive argument needs a
+`defaultValue` property. A non-null value is a JSON string containing
+one GraphQL constant.
+
+| Input | JSON value | Result | Required |
+| --- | --- | --- | --- |
+| `a: Int` | `null` | No default | No |
+| `b: Int` | `"null"` | Null literal | No |
+| `c: Boolean!` | `"false"` | Boolean false | No |
+| `d: String` | `"\"null\""` | String containing the word null | No |
+| `e: Boolean!` | `null` | No default | Yes |
+
+Read the constant through `declaration.default_value()`. A nested value's
+`syntax()` gives its own kind and value. Its `original()` recovers the
+entire quoted JSON token so that escapes cannot misplace the excerpt.
+
+### Producing a complete snapshot
+
+When exporting with the [pinned GraphQL.js query builder](https://github.com/graphql/graphql-js/blob/a58e1fb9c38e3483ee7ac9380e11cd1715ebe5e6/src/utilities/getIntrospectionQuery.ts),
+use the following options on a server that supports them. Run the query in
+the producer and save the complete response. Blood only consumes the text.
+
+```js
+import { getIntrospectionQuery } from "graphql"
+const query = getIntrospectionQuery({
+  descriptions: true,
+  schemaDescription: true,
+  specifiedByUrl: true,
+  directiveIsRepeatable: true,
+  inputValueDeprecation: true,
+  experimentalDirectiveDeprecation: true,
+  oneOf: true,
+  typeDepth: 16,
+})
+```
+
+Check for `includeDeprecated: true` at **six** sites. They are
+`__Schema.directives`, `__Type.fields`, `__Type.enumValues`,
+`__Type.inputFields`, `__Field.args` and `__Directive.args`. Request
+`isOneOf`, `isRepeatable` and deprecation state and reasons. A producer can
+otherwise hide an entire argument. Even a strict load cannot detect such a
+filter. Control the export if completeness matters.
+
+Each list and each non-null wrapper needs an `ofType` link. Five lists with
+non-null items can need ten links. The builder's default nine would stop
+early. If `INTROSPECTION_TRUNCATED_TYPE` occurs, increase `typeDepth` to
+cover the deepest chain and regenerate the snapshot. Choose a depth appropriate for the schema.
+
+### Snapshot fidelity
+
+`graphql.introspection.Options {}` uses `.Strict`. Choose
+`Options { mode: .Compatible }` explicitly for older responses.
+
+| Property or condition | Strict | Compatible |
+| --- | --- | --- |
+| Missing `isOneOf` on an input object, `isRepeatable` on a directive or `isDeprecated` on a field, argument or input field | `INTROSPECTION_MISSING_FEATURE` | Use false and record one `AssumedFalse` notice per omission |
+| Explicit Boolean at those positions | Use the reported value | Same |
+| Null or wrong kind for a Boolean, reason without reported deprecation, missing structure or invalid schema | Fail | Fail |
+| Missing description, reason, scalar URL, enum member or directive deprecation flag | Retain omitted coverage | Same |
+| Extra `FRAGMENT_VARIABLE_DEFINITION` value on `__DirectiveLocation` | Record `UnsupportedLocation` and exclude it from lookup | Same |
+| A directive using that location | Fail | Fail |
+| Exact older server signatures below | `BUILTIN_CONFLICT` | Report each `CatalogNormalization` and use the local signature |
+| Other conflicting or duplicate built-ins | Fail | Fail |
+
+The [older fixture](../tests/import_catalog_tests.blood) has a nullable
+`@deprecated(reason: String = "No longer supported")` with no
+`DIRECTIVE_DEFINITION` location, no filter on `__Schema.directives`,
+nullable `Boolean = false` on the other five filters and no
+`__Directive.isDeprecated` or `__Directive.deprecationReason`. Each supplied
+definition must match a complete accepted shape, including defaults. Local
+lookups retain the non-null defaulted reason, six non-null defaulted filters
+and both deprecation fields. These lookups describe the local catalog.
+They cannot establish which introspection queries a remote server supports.
+
+`view.import_info()` borrows the snapshot's `name`, `mode` and ordered
+notices. Iterate `notice_count()` and `notice_at(i)` for `kind`, `property`,
+`coordinate`, `path` and `effective`. Inspect the producer's original
+catalog records through `catalog_count()`, `catalog_at(i)` and
+`view.reported_catalog_at(i)`. The last returns a located node whose
+`original()` recovers the JSON record, including any older signature.
+Out-of-range access returns absence. SDL views have no import information.
+
+`declaration.json_path()` points into the actual envelope. Ask
+`declaration.coverage("description")` or use the property names
+`specifiedByURL`, `isOneOf`, `isRepeatable`, `isDeprecated`,
+`deprecationReason` and `defaultValue`. Applicable properties distinguish
+`.Reported` (including an empty string or false), `.Null`, `.Omitted` and
+`.Assumed`. Inapplicable properties, SDL and synthetic declarations return
+absence. A deprecated member can have no reported reason.
+
+`applications_available()`, `extensions_available()`,
+`sdl_locations_available()` and `deprecated_inclusion_verified()` all
+return false on import information. A merged type still exposes its fields.
+An empty application or extension list provides no history of the original
+SDL. Catalog entries supplied only by the compiler have synthetic origins.
+
+### Choosing import limits
+
+Set each allowance for the inputs you accept. The defaults trust the caller
+for byte and value counts and use a maximum of 128 open JSON containers and
+64 list levels. `constants` inherits the parser defaults. `compile` inherits
+the compiler defaults, including one retained issue. Here is a finite
+example for an application with a known export size.
+
+```blood
+let options = graphql.introspection.Options {
+    max_bytes: 8388608, max_json_values: 500000, max_json_depth: 96, max_type_depth: 32,
+    constants: graphql.Options { max_bytes: 65536, max_tokens: 8192, max_comments: 64, max_depth: 32 },
+    compile: graphql.schema.CompileOptions { max_definitions: 10000, max_work: 2000000, max_issues: 20 }
+}
+```
+
+1. Check the name and total UTF-8 bytes before decoding. Count each JSON
+   value, including the root and ignored subtrees, in textual preorder.
+   Count empty objects and arrays as containers. Keys take no value units.
+   The JSON depth ceiling is 128 even with a larger requested limit.
+2. Check the envelope, records and references. Each reference has a fresh
+   list-depth budget capped at 64. Each default has fresh byte, token,
+   comment and depth limits applied to decoded GraphQL text. The importer
+   supplies the name and location handling. The parser ceiling is 64.
+3. Charge normalized syntax under `compile`. Count the explicit schema,
+   then application types and custom directives in their array order.
+   Check the definition allowance before charging that definition's nodes,
+   including names, descriptions, wrappers and constants. Supplied catalog
+   records count toward the JSON limits. Catalog nodes cost no compiler
+   units. Defaults, omissions, dependency edges and interface comparisons
+   use the remaining shared [compiler budget](#schema-compilation).
+4. Retain up to `max_issues` across the load. A zero allowance still returns
+   a failed report on error. Retry with a fresh budget. Scalar checker work
+   belongs to the caller.
+
+The [minimal snapshot](#importing-a-saved-introspection-result) needs 20
+JSON values, seven containers, two definitions and ten compiler work units.
+The schema mapping takes four units and the query object takes six. See
+[boundary diagnostics](diagnostics.md#snapshot-limit-examples) and the
+[aggregate tests](../tests/import_limits_tests.blood).

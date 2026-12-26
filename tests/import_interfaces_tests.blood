@@ -1,0 +1,85 @@
+namespace graphql.introspection
+
+priv fn union_record(name: str, members: str) -> str {
+    "{\"kind\":\"UNION\",\"name\":\"$name\",\"possibleTypes\":[$members]}"
+}
+
+priv fn relationships(possibilities: str) -> str {
+    let field_def = field("id",scalar("ID"),"")
+    let node = iface("Node",field_def,"")
+    if !possibilities.is_empty() { node = plus(node,"\"possibleTypes\":$possibilities") }
+    let base = ref("INTERFACE","Node")
+    let resource = plus(iface("Resource",field_def,base),"\"possibleTypes\":[{\"name\":\"Post\"}]")
+    let post_ref = ref("OBJECT","Post")
+    let user_ref = ref("OBJECT","User")
+    let search = union_record("Search","$user_ref,$post_ref")
+    let unused = plus(iface("Unused",field_def,""),"\"possibleTypes\":[]")
+    let via = ref("INTERFACE","Resource")
+    let post = object("Post",field("id",non_null(scalar("ID")),""),"$via,$base")
+    let user = object("User",field_def,base)
+    let parent = iface("Feed",field("items",list_ref(base),""),"")
+    let q = object("Query",field("items",non_null(list_ref(non_null(post_ref))),""),ref("INTERFACE","Feed"))
+    schema_json("$q,$node,$resource,$post,$user,$search,$unused,$parent","")
+}
+
+test "import inherited interfaces and covariance" {
+    let first = ref("OBJECT","User")
+    let second = ref("OBJECT","Post")
+    for list in ["","[$first,$second]","[$second,$first]"] {
+        let .Ok(s) = loaded(relationships(list)) else { assert false
+            return }
+        let v = s.view()
+        for key in ["Node","Search"] {
+            let .Some(types) = v.possible_types(key) else { assert false
+                return }
+            assert types.len() == 2 && types.at(0) is .Some(a) && a.name() == "Post"
+                && types.at(1) is .Some(b) && b.name() == "User"
+        }
+        assert v.definition("Search") is .Some(union_type) && union_type.members().at(0) is .Some(member)
+            && member.name() == "User" && member.json_path() == .Some("/__schema/types/5/possibleTypes/0")
+        assert v.is_subtype("Resource","Node") && v.is_subtype("Post","Resource")
+        assert v.overlaps("Resource","Search") && !v.overlaps("Unused","Node")
+        assert v.definition("Post") is .Some(p) && p.interfaces().at(0) is .Some(via) && via.name() == "Resource"
+        assert v.possible_types("Unused") is .Some(empty) && empty.len() == 0 && v.possible_types("Unknown").is_none()
+    }
+}
+
+test "import possible type assertions" {
+    let a = ref("OBJECT","User")
+    let b = ref("OBJECT","Post")
+    for extra in [ref("OBJECT","Query"),ref("OBJECT","Missing"),ref("INTERFACE","Resource"),scalar("String")] {
+        rejects(relationships("[$a,$b,$extra]"),"INTROSPECTION_POSSIBLE_TYPES")
+    }
+    rejects(relationships("[]"),"INTROSPECTION_POSSIBLE_TYPES")
+    rejects(relationships("[$a]"),"INTROSPECTION_POSSIBLE_TYPES")
+    let .Err(r) = loaded(relationships("[$a,$b,$a]")) else { assert false
+        return }
+    assert r.issues()[0].code == "INTROSPECTION_POSSIBLE_TYPES" && r.issues()[0].coordinate == .Some("Node")
+    assert r.json_path(0) == .Some("/__schema/types/1/possibleTypes/2/name") && r.excerpt(0) == .Some("\"User\"")
+    assert r.related_json_path(0,0) == .Some("/__schema/types/1/possibleTypes/0/name")
+    rejects(relationships("[{\"kind\":\"SCALAR\",\"name\":\"User\"}]"),"INTROSPECTION_TYPE_REF")
+    rejects(relationships("[null]"),"INTROSPECTION_SHAPE")
+    rejects(relationships("null"),"INTROSPECTION_SHAPE")
+    rejects(returning(ref("ENUM","__Type")),"INTROSPECTION_TYPE_REF")
+}
+
+test "import shared inheritance and union rules" {
+    let f = field("id",scalar("ID"),"")
+    let parent = ref("INTERFACE","Node")
+    let node = iface("Node",f,"")
+    let resource = iface("Resource",f,parent)
+    let via = ref("INTERFACE","Resource")
+    let missing = object("Post",f,via)
+    rejects(with_extra("$node,$resource,$missing"),"INVALID_INTERFACE")
+    rejects(with_extra(iface("Node",f,parent)),"INTERFACE_CYCLE")
+    let union_type = union_record("Results",parent)
+    rejects(with_extra("$node,$union_type"),"INVALID_UNION_MEMBER")
+    let extra = argument("more",non_null(scalar("ID")),"null")
+    for bad in [field("id",scalar("Int"),""),field("id",scalar("ID"),extra)] {
+        let obj = object("Post",bad,parent)
+        rejects(with_extra("$node,$obj"),"INVALID_INTERFACE")
+    }
+    let post = ref("OBJECT","Query")
+    assert loaded(with_extra(union_record("Search",post))).is_ok()
+    rejects(with_extra(union_record("Search","$post,$post")),"DUPLICATE_MEMBER")
+}

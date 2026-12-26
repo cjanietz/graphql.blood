@@ -71,7 +71,7 @@ test "compiler reconcile explicit standard directives" {
 
 // Separate SDL fixture for the September 2026 introspection schema. Read with
 // the grammar alone so mismatches in the catalog builder cannot mask errors.
-priv fn introspection_fixture() -> str {
+fn introspection_fixture() -> str {
     "type __Schema {
         description: String types: [__Type!]! queryType: __Type! mutationType: __Type subscriptionType: __Type
         directives(includeDeprecated: Boolean! = false): [__Directive!]!

@@ -1,0 +1,147 @@
+namespace graphql.introspection
+
+@derive(Copy, Eq)
+pub enum Coverage { Reported, Null, Omitted, Assumed }
+
+@derive(Copy, Eq)
+pub enum NoticeKind { AssumedFalse, CatalogNormalization, UnsupportedLocation }
+
+pub struct Notice {
+    pub kind: NoticeKind
+    pub property: str
+    pub coordinate: str
+    pub path: str
+    pub effective: str
+}
+
+// A declaration can have either a deprecation reason or a URL. An offset
+// identifies the record in this single, immutable source.
+struct Fact {
+    description: Coverage = .Omitted
+    flag: Coverage = .Omitted
+    deprecation: Coverage = .Omitted
+    positive: Option<graphql.Span> = .None
+    detail: Coverage = .Omitted
+    text: str = ""
+    default_value: Coverage = .Omitted
+}
+
+/// Exact record supplied by the producer, before any catalog reconciliation.
+pub struct CatalogRecord {
+    pub coordinate: str
+    pub path: str
+    pub span: graphql.Span
+    pub reported: graphql.Node
+}
+
+pub struct ImportInfo {
+    pub name: str
+    pub mode: Mode
+    priv notices: Vec<Notice> = []
+    priv catalog: Vec<CatalogRecord> = []
+    priv facts: Map<u64, Fact> = Map.new<u64, Fact>()
+}
+
+// These limits apply even to a strict import with no notices.
+pub fn ImportInfo.applications_available(info: ImportInfo) -> bool { false }
+pub fn ImportInfo.extensions_available(info: ImportInfo) -> bool { false }
+pub fn ImportInfo.sdl_locations_available(info: ImportInfo) -> bool { false }
+pub fn ImportInfo.deprecated_inclusion_verified(info: ImportInfo) -> bool { false }
+
+pub fn ImportInfo.notice_count(info: ImportInfo) -> u64 { info.notices.len() }
+pub fn ImportInfo.notice_at(info: ImportInfo, i: u64) -> Option<view Notice> { info.notices.get_view(i) }
+
+pub fn ImportInfo.catalog_count(info: ImportInfo) -> u64 { info.catalog.len() }
+pub fn ImportInfo.catalog_at(info: ImportInfo, i: u64) -> Option<view CatalogRecord> { info.catalog.get_view(i) }
+
+fn ImportInfo.fact(info: ImportInfo, span: Option<graphql.Span>) -> Option<view Fact> {
+    let .Some(s) = span else { return .None }
+    info.facts.get_view(s.start)
+}
+
+priv fn deprecable(kind: graphql.Kind) -> bool {
+    kind == .FieldDefinition || kind == .InputValueDefinition
+        || kind == .EnumValueDefinition || kind == .DirectiveDefinition
+}
+
+fn Fact.coverage(f: Fact, kind: graphql.Kind, key: str) -> Option<Coverage> {
+    if key == "description" { return .Some(f.description) }
+    if key == "isOneOf" && kind == .InputObjectTypeDefinition { return .Some(f.flag) }
+    if key == "isRepeatable" && kind == .DirectiveDefinition { return .Some(f.flag) }
+    if key == "defaultValue" && kind == .InputValueDefinition { return .Some(f.default_value) }
+    if key == "specifiedByURL" && kind == .ScalarTypeDefinition { return .Some(f.detail) }
+    if deprecable(kind) {
+        if key == "isDeprecated" { return .Some(f.deprecation) }
+        if key == "deprecationReason" { return .Some(f.detail) }
+    }
+    .None
+}
+
+priv fn Document.coverage(d: Document, id: u64, key: str) -> Coverage {
+    let .Some(i) = d.get(id, key) else { return .Omitted }
+    if d.values[i].kind == .Null { .Null } else { .Reported }
+}
+
+priv fn Document.boolean(d: Document, mut b: Builder, id: u64, coord: str,
+                         key: str, required: bool) -> (Coverage, Option<graphql.Span>) {
+    if d.get(id, key) is .Some(i) {
+        let v = d.values[i]
+        if v.kind != .Bool {
+            d.problem(mut b.log, i, Problem { message: "Expected a Boolean for $key", coordinate: coord.clone() })
+        }
+        if v.flag { return (.Reported, .Some(v.span)) }
+        return (.Reported, .None)
+    }
+    if !required { return (.Omitted, .None) }
+    if b.options.mode == .Strict {
+        d.problem(mut b.log, id, Problem { code: "INTROSPECTION_MISSING_FEATURE", message: "Missing $key",
+                                          coordinate: coord.clone(), missing: key.clone() })
+        return (.Omitted, .None)
+    }
+    let path = d.path(id)
+    b.info.notices.push(Notice { kind: .AssumedFalse, property: key.clone(), coordinate: coord.clone(),
+                                 path: "$path/$key", effective: "false" })
+    (.Assumed, .None)
+}
+
+fn Document.annotations(d: Document, mut b: Builder, id: u64, coord: str, mut node: graphql.Node) {
+    let kind = node.kind
+    d.check_shape(mut b, id, kind, coord)
+    let fact = Fact { description: d.coverage(id, "description") }
+    if fact.description == .Reported && d.required(mut b.log, id, "description", .Str, coord) is .Some(i) {
+        node.add(.Description, graphql.Node { kind: .StringValue, value: d.values[i].text.clone(),
+                                             span: .Some(d.values[i].span) })
+    }
+    if kind == .InputObjectTypeDefinition || kind == .DirectiveDefinition {
+        let key = if kind == .DirectiveDefinition { "isRepeatable" } else { "isOneOf" }
+        let (flag, positive) = d.boolean(mut b, id, coord, key, true)
+        fact.flag = flag
+        if kind == .DirectiveDefinition { node.repeatable = positive.is_some() }
+        else { fact.positive = positive }
+    }
+    if kind == .InputValueDefinition { fact.default_value = d.coverage(id, "defaultValue") }
+    if deprecable(kind) {
+        let required = kind == .InputValueDefinition || kind == .FieldDefinition
+        let (flag, positive) = d.boolean(mut b, id, coord, "isDeprecated", required)
+        fact.deprecation = flag
+        fact.positive = positive
+        fact.detail = d.coverage(id, "deprecationReason")
+        if fact.detail == .Reported && d.required(mut b.log, id, "deprecationReason", .Str, coord) is .Some(i) {
+            if positive.is_none() {
+                d.problem(mut b.log, i, Problem { message: "Reason without reported deprecation", coordinate: coord.clone() })
+            }
+            fact.text = d.values[i].text.clone()
+        }
+    }
+    if kind == .ScalarTypeDefinition {
+        fact.detail = d.coverage(id, "specifiedByURL")
+        if fact.detail == .Reported && d.required(mut b.log, id, "specifiedByURL", .Str, coord) is .Some(i) {
+            if graphql.schema.builtin_scalar(coord) {
+                d.problem(mut b.log, i, Problem { code: "BUILTIN_CONFLICT", message: "Built-in scalar with URL",
+                                                 coordinate: coord.clone() })
+            }
+            fact.text = d.values[i].text.clone()
+        }
+    }
+    b.info.facts.insert(d.values[id].span.start, move fact)
+}

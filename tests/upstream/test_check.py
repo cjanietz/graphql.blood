@@ -2,10 +2,34 @@ import unittest
 from check import (audit, evidence, coverage, schema_evidence, printer_evidence,
                    compiler_evidence, FAMILIES, PRINTER_CASES, COMPILER_CASES,
                    validation_evidence, VALIDATION_RULES, VALIDATION_CASES, VALIDATION_REGRESSIONS,
-                   analysis_evidence, ANALYSIS_CASES)
+                   analysis_evidence, ANALYSIS_CASES, import_evidence, IMPORT_CASES)
 
 
 class Audit(unittest.TestCase):
+    def test_import_controls(self):
+        self.assertEqual(len(set(IMPORT_CASES)), 74)
+        prefix = 'graphql.introspection.import '
+        rows = [dict(name=prefix + name, cached=False, observation=dict(stop='Complete', ran=1))
+                for name in IMPORT_CASES]
+        compiler = [dict(rows[0], name='graphql.schema.compiler ' + name)
+                    for name in COMPILER_CASES]
+        self.assertEqual(import_evidence(dict(choices=compiler + rows)), [])
+        target = rows.pop(0)
+        name = target['name'][len(prefix):]
+        missing = [f'import: missing or failed {name}']
+        for damaged, expected in [
+                ([], missing),
+                ([target, target], [f'import: duplicate {name}']),
+                ([target, dict(target, name=prefix + 'extra')], ['import: unlisted extra']),
+                ([dict(target, cached=True)], missing),
+                ([dict(target, observation=dict(stop='Skipped', ran=0))], missing),
+                ([dict(target, observation=dict(stop='Failed', ran=1))], missing),
+                ([dict(target, observation=dict(stop='Complete', ran=0))], missing)]:
+            with self.subTest(damaged=damaged):
+                report = dict(choices=compiler + rows + damaged)
+                self.assertEqual(compiler_evidence(report), [])
+                self.assertEqual(import_evidence(report), expected)
+
     def test_analysis_controls(self):
         prefix = 'graphql.analyze.analysis '
         names = [name for cases in ANALYSIS_CASES.values() for name in cases]

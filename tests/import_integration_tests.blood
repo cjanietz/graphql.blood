@@ -1,0 +1,189 @@
+namespace graphql.introspection
+
+test "import Profile validation" {
+    for i in 2..4 {
+        let .Ok(s) = profile_schema(i) else { assert false
+            return }
+        assert s.view().import_info().is_some()
+        graphql.validate.profile_validation(s)
+    }
+}
+
+priv fn lookup_data(filtered: bool, omit_flags: bool) -> str {
+    let id = argument("id",scalar("ID"),"null")
+    let slug = argument("slug",scalar("String"),"null")
+    let key = input_type("Key","$id,$slug").replace("\"isOneOf\":false","\"isOneOf\":true")
+    let arg = argument("key",ref("INPUT_OBJECT","Key"),"null")
+    let prior = plus(old(argument("old",scalar("ID"),"null")),"\"deprecationReason\":\"No longer supported\"")
+    let args = if filtered { arg.clone() } else { "$arg,$prior" }
+    let q = query(field("lookup",scalar("ID"),args))
+    let tag = directive_record("tag","\"FIELD\"","").replace("false","true")
+    let text = schema_json("$q,$key",tag)
+    if !omit_flags { return move text }
+    text.replace(",\"isOneOf\":true","").replace(",\"isRepeatable\":true","").replace(",\"isDeprecated\":false","")
+}
+
+priv fn operation_index(text: str) -> Result<graphql.DocumentIndex, graphql.DocumentReport> {
+    let inputs: Vec<graphql.SourceInput> = [graphql.SourceInput { name: "query.graphql", text: text.clone() }]
+    match move graphql.load_sources(inputs,graphql.Options {},4) {
+        .Err(r) => .Err(move r),
+        .Ok(sources) => graphql.index_documents(move sources,100,4)
+    }
+}
+
+priv fn check_lookup(move v: graphql.schema.SchemaView, text: str, error: str, deprecated: bool) needs { std.test.Asserts } {
+    let .Ok(index) = operation_index(text) else { assert false
+        return }
+    let .Ok(tree) = graphql.parse(text) else { assert false
+        return }
+    for detached in [false,true] {
+        let input: graphql.validate.Input = if detached { .Detached(tree.root) } else { .Indexed(index) }
+        let result = graphql.validate.document(v,input,graphql.validate.Options { max_issues: 10 })
+        if !error.is_empty() {
+            let .Err(r) = result else { assert false
+                return }
+            assert r.issues().len() == 1 && r.issues()[0].code == error
+            continue
+        }
+        let .Ok(doc) = result else { assert false
+            return }
+        assert doc.operation_count() == 1
+        let observations = doc.deprecated_uses()
+        if deprecated {
+            assert observations.len() == 1 && observations[0].at.original().is_none() == detached
+            let d = observations[0].declaration
+            assert d.coordinate() == .Some("Query.lookup(old:)") && d.deprecation_reason() == .Some("No longer supported")
+            assert d.json_path().is_some() == v.import_info().is_some()
+        } else { assert observations.is_empty() }
+    }
+}
+
+test "import validation with effective flags" {
+    let .Ok(sdl) = from_sdl("input Key @oneOf { id: ID slug: String } directive @tag repeatable on FIELD type Query { lookup(key: Key, old: ID @deprecated): ID }") else {
+        assert false
+        return
+    }
+    let .Ok(s) = loaded(lookup_data(false,false)) else { assert false
+        return }
+    assert same_schema(sdl.view(),s.view())
+    for imported in [false,true] {
+        let v = if imported { s.view() } else { sdl.view() }
+        check_lookup(v,"{ lookup(key: {}) }","INVALID_ONE_OF",false)
+        check_lookup(v,"{ lookup @tag @tag }","",false)
+        check_lookup(v,"{ lookup(old: \"42\") }","",true)
+    }
+}
+
+test "import omitted and filtered validation" {
+    let missing = lookup_data(true,true)
+    rejects(missing,"INTROSPECTION_MISSING_FEATURE")
+    let .Ok(s) = load(snapshot(missing),Options { mode: .Compatible }) else { assert false
+        return }
+    let v = s.view()
+    assert v.import_info() is .Some(info) && info.notice_count() == 6 && !info.deprecated_inclusion_verified()
+    assert v.definition("Key") is .Some(k) && !k.is_one_of() && k.coverage("isOneOf") == .Some(.Assumed)
+    assert v.directive("tag") is .Some(t) && !t.repeatable() && t.coverage("isRepeatable") == .Some(.Assumed)
+    check_lookup(v,"{ lookup(key: {}) }","",false)
+    check_lookup(v,"{ lookup @tag @tag }","DUPLICATE_DIRECTIVE",false)
+    check_lookup(v,"{ lookup(old: \"42\") }","UNKNOWN_ARGUMENT",false)
+    let .Ok(filtered) = loaded(lookup_data(true,false)) else { assert false
+        return }
+    let f = filtered.view()
+    assert f.import_info() is .Some(meta) && meta.notice_count() == 0 && !meta.deprecated_inclusion_verified()
+    assert f.argument("Query","lookup","old").is_none()
+    check_lookup(f,"{ lookup(key: {}) }","INVALID_ONE_OF",false)
+    check_lookup(f,"{ lookup @tag @tag }","",false)
+    check_lookup(f,"{ lookup(old: \"42\") }","UNKNOWN_ARGUMENT",false)
+}
+
+test "import Profile analysis" {
+    let .Ok(index) = operation_index(graphql.print.profile_text()) else { assert false
+        return }
+    let root = graphql.print.profile_document("label")
+    for i in 2..4 {
+        let .Ok(s) = profile_schema(i) else { assert false
+            return }
+        let .Ok(a) = graphql.validate.document(s.view(),.Indexed(index),graphql.validate.Options {}) else { assert false
+            return }
+        let .Ok(b) = graphql.validate.document(s.view(),.Detached(root),graphql.validate.Options {}) else { assert false
+            return }
+        assert a.operation_count() == 1 && b.operation_count() == 1
+        graphql.analyze.check_profile(a,true,i)
+        graphql.analyze.check_profile(b,false,i)
+    }
+}
+
+priv fn branch_schema(i: u64) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    if i == 0 {
+        return from_sdl("interface Node { id: ID } type User implements Node { id: ID }
+            type Post implements Node { id: ID legacy: String! @deprecated(reason:\"retired\") }
+            type Query { node: Node }")
+    }
+    let id = field("id",scalar("ID"),"")
+    let edge = ref("INTERFACE","Node")
+    let node = plus(iface("Node",id,""),"\"possibleTypes\":[{\"name\":\"User\"},{\"name\":\"Post\"}]")
+    let user = object("User",id,edge)
+    let legacy = plus(old(field("legacy",non_null(scalar("String")),"")),"\"deprecationReason\":\"retired\"")
+    let post = object("Post","$id,$legacy",edge)
+    let q = query(field("node",edge,""))
+    let data = schema_json("$q,$node,$user,$post","")
+    if i == 1 { return loaded(data) }
+    loaded("{\"data\":$data}")
+}
+
+priv fn check_branches(doc: view graphql.validate.ValidatedDocument, source: u64, detached: bool)
+        needs { std.test.Asserts } {
+    let .Ok(plan) = graphql.analyze.operation(doc,.Named("Browse"),graphql.analyze.Options {}) else { assert false
+        return }
+    assert plan.variables().len() == 1 && plan.variables().at(0) is .Some(show)
+        && show.name() == "show" && show.type_ref().text() == "Boolean!" && show.required()
+    let .Some(q) = plan.result().branch("Query") else { assert false
+        return }
+    let .Some(node) = q.field("node") else { assert false
+        return }
+    assert node.type_ref().nullable() && node.presence() is .Always
+    let .Some(shape) = node.children() else { assert false
+        return }
+    assert shape.definition().name() == "Node" && shape.len() == 2
+    let .Some(post) = shape.at(0) else { assert false
+        return }
+    let .Some(user) = shape.at(1) else { assert false
+        return }
+    assert post.object().name() == "Post" && post.len() == 2 && user.object().name() == "User" && user.len() == 1
+    assert user.field("legacy").is_none() && user.at(0) is .Some(t) && t.key() == "__typename" && t.presence() is .Always
+    assert post.at(0) is .Some(t) && t.key() == "__typename" && t.type_ref().text() == "String!"
+    let .Some(f) = post.at(1) else { assert false
+        return }
+    assert f.key() == "legacy" && f.declaration().coordinate() == .Some("Post.legacy") && !f.type_ref().nullable()
+    assert f.presence() is .Conditional(c) && c.kind() == .Variable && c.variable() is .Some(v) && v.name() == "show"
+    let deps = plan.dependencies()
+    assert deps.fragments().len() == 1 && deps.deprecated_count() == 1 && doc.deprecated_uses().len() == 1
+    let .Some(observed) = deps.deprecated_at(0) else { assert false
+        return }
+    assert observed.at.original().is_none() == detached && observed.declaration.deprecation_reason() == .Some("retired")
+    assert observed.declaration.origin() == f.declaration().origin()
+    if source > 0 {
+        let prefix = if source == 2 { "/data" } else { "" }
+        assert observed.declaration.json_path() == .Some("$prefix/__schema/types/3/fields/1")
+        assert observed.declaration.located().original() is .Some(raw) && raw.contains("\"isDeprecated\":true")
+    } else { assert observed.declaration.json_path().is_none() }
+}
+
+test "import conditional abstract analysis" {
+    let text = "query Browse($$show: Boolean!) { node { __typename ... on Post @include(if: $$show) { ...Old ...Old } } }
+        fragment Old on Post { legacy }"
+    let .Ok(index) = operation_index(text) else { assert false
+        return }
+    let .Ok(tree) = graphql.parse(text) else { assert false
+        return }
+    for i in 0..3 {
+        let .Ok(s) = branch_schema(i) else { assert false
+            return }
+        let .Ok(a) = graphql.validate.document(s.view(),.Indexed(index),graphql.validate.Options {}) else { assert false
+            return }
+        let .Ok(b) = graphql.validate.document(s.view(),.Detached(tree.root),graphql.validate.Options {}) else { assert false
+            return }
+        check_branches(a,i,false)
+        check_branches(b,i,true)
+    }
+}

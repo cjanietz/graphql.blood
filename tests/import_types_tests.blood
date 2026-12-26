@@ -1,0 +1,88 @@
+namespace graphql.introspection
+
+priv fn list_ref(t: str) -> str { "{\"kind\":\"LIST\",\"name\":null,\"ofType\":$t}" }
+priv fn non_null(t: str) -> str { "{\"kind\":\"NON_NULL\",\"ofType\":$t}" }
+priv fn returning(t: str) -> str { schema_json(query(field("posts", t, "")), "") }
+priv fn input_type(name: str, fields: str) -> str {
+    "{\"kind\":\"INPUT_OBJECT\",\"name\":\"$name\",\"isOneOf\":false,\"inputFields\":[$fields]}"
+}
+
+test "import complete type references" {
+    let extra = simple("Post")
+    for named in [ref("OBJECT","Post"), "{\"kind\":\"OBJECT\",\"name\":\"Post\",\"ofType\":null}"] {
+        let t = non_null(list_ref(non_null(named)))
+        let root = query(field("posts",t,""))
+        let .Ok(s) = loaded(schema_json("$root,$extra","")) else { assert false
+            return }
+        let .Some(f) = s.view().field("Query","posts") else { assert false
+            return }
+        let .Some(r) = f.type_ref() else { assert false
+            return }
+        assert r.text() == "[Post!]!" && !r.nullable() && r.definition().name() == "Post"
+        assert r.element_type() is .Some(item) && !item.nullable() && item.definition().name() == "Post"
+    }
+    let mismatch = query(field("posts",ref("ENUM","Post"),""))
+    rejects(schema_json("$mismatch,$extra",""), "INTROSPECTION_TYPE_REF")
+}
+
+test "import contradictory wrapper and terminal" {
+    let id = scalar("ID")
+    assert loaded(returning(id)).is_ok()
+    for bad in [non_null(non_null(id)),ref("OBJECT","ID"),ref("WHAT","ID"),
+                "{\"kind\":\"LIST\",\"name\":\"T\",\"ofType\":$id}",
+                "{\"kind\":\"SCALAR\",\"name\":\"ID\",\"ofType\":$id}"] {
+        rejects(returning(bad),"INTROSPECTION_TYPE_REF")
+    }
+    rejects(returning("{\"kind\":\"SCALAR\"}"),"INTROSPECTION_SHAPE")
+    rejects(returning("{\"name\":\"ID\"}"),"INTROSPECTION_SHAPE")
+    rejects(returning(non_null(ref("OBJECT","Missing"))), "UNKNOWN_TYPE")
+    let extra = input_type("Filter", argument("n",scalar("Int"),"null"))
+    let q = query(field("search",list_ref(ref("INPUT_OBJECT","Filter")),""))
+    rejects(schema_json("$q,$extra",""), "INVALID_TYPE_POSITION")
+    let a = argument("filter",list_ref(ref("OBJECT","Query")),"null")
+    rejects(schema_json(query(field("search",id,a)),""),"INVALID_TYPE_POSITION")
+}
+
+test "import wrapper limits" {
+    let id = scalar("ID")
+    let one = non_null(list_ref(non_null(id)))
+    assert load(snapshot(returning(non_null(id))),Options { max_type_depth: 0 }).is_ok()
+    assert load(snapshot(returning(one)),Options { max_type_depth: 1 }).is_ok()
+    expect_code(returning(list_ref(one)), Options { max_type_depth: 1 },"INTROSPECTION_LIMIT")
+    let deep = id.clone()
+    for _ in 0..64 { deep = list_ref(deep) }
+    assert loaded(returning(deep)).is_ok()
+    expect_code(returning(list_ref(deep)), Options { max_type_depth: 200 }, "INTROSPECTION_LIMIT")
+}
+
+test "import truncated wrappers" {
+    for mode in [Mode.Strict, Mode.Compatible] {
+        for value in ["{\"kind\":\"LIST\"}","{\"kind\":\"NON_NULL\",\"ofType\":null}"] {
+            let outer = returning(list_ref(value))
+            let .Err(r) = load(snapshot("{\"data\":$outer}"),Options { mode }) else { assert false
+                return }
+            assert r.issues()[0].code == "INTROSPECTION_TRUNCATED_TYPE"
+            assert r.issues()[0].coordinate == .Some("Query.posts")
+            assert r.json_path(0) == .Some("/data/__schema/types/0/fields/0/type/ofType/ofType")
+            let expected = if value.contains("null") { "null" } else { value.clone() }
+            assert r.excerpt(0) == .Some(expected)
+        }
+    }
+}
+
+test "import missing inner path on fourth record" {
+    let a = scalar("A")
+    let b = scalar("B")
+    let c = scalar("C")
+    for t in ["{\"kind\":\"LIST\"}","{\"kind\":\"LIST\",\"ofType\":null}"] {
+        let q = query(field("bad",t,""))
+        let response = schema_json("$a,$b,$c,$q","")
+        let .Err(r) = loaded("{\"data\":$response}") else { assert false
+            return }
+        assert r.issues()[0].code == "INTROSPECTION_TRUNCATED_TYPE"
+        let at = if t.contains("null") { 303u64 } else { 279u64 }
+        assert r.position(0) == .Some(graphql.Position { offset: at, column: at+1 })
+        assert r.json_path(0) == .Some("/data/__schema/types/3/fields/0/type/ofType")
+        assert r.excerpt(0) == .Some(if t.contains("null") { "null" } else { "{\"kind\":\"LIST\"}" })
+    }
+}

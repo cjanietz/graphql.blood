@@ -1,0 +1,61 @@
+namespace graphql.introspection
+
+priv fn chain_data(defaults: bool, looped: bool, count: u64) -> str fails { std.Malformed } {
+    let items = std.bytes.Bytes.new()
+    for i in 0..count {
+        let last = i + 1 == count
+        let j = if last { 0u64 } else { i + 1 }
+        let base = if last && !looped { scalar("Int") } else { ref("INPUT_OBJECT","T$j") }
+        let t = if defaults { base.clone() } else { non_null(base) }
+        let value = if defaults { if last && !looped { "\"0\"" } else { "\"{}\"" } } else { "null" }
+        if i != 0 { items.push_str(",") }
+        items.push_str(input_type("T$i",argument("next",t,value)))
+    }
+    with_extra(std.bytes.Bytes.into_str(move items)?)
+}
+
+// Separate attempts give each graph a full VM allocation allowance. The
+// native benchmark preflight runs these same checks at 1,000 vertices.
+priv fn verify_chain(count: u64, defaults: bool, short: bool) needs { std.test.Asserts } fails { std.Malformed } {
+    let source = snapshot(chain_data(defaults,false,count)?)
+    // Seven syntax nodes per input. Each activated default adds an
+    // omission check and a dependency edge.
+    let cost = 10 + count * 7 + (if defaults { (count-1)*2 } else { 0u64 })
+    let work = if short { cost-1 } else { cost }
+    let opts = Options { compile: graphql.schema.CompileOptions { max_definitions: count+2, max_work: work } }
+    let result = load(source,opts)
+    let last = count-1
+    if short {
+        let .Err(r) = result else { assert false
+            return }
+        assert r.failed() && !r.truncated() && r.issues()[0].code == "SCHEMA_LIMIT"
+        let path = if defaults { "/__schema/types/$last/inputFields/0/defaultValue" }
+                   else { "/__schema/types/$count/inputFields/0/type/ofType/name" }
+        assert r.json_path(0) == .Some(move path)
+    } else {
+        let .Ok(s) = result else { assert false
+            return }
+        assert s.view().types().len() == count+1
+        assert s.view().input_field("T$last","next") is .Some(t) && t.required() == .Some(!defaults)
+    }
+}
+
+priv fn verify_cycle(count: u64, defaults: bool) needs { std.test.Asserts } fails { std.Malformed } {
+    let .Err(r) = loaded(chain_data(defaults,true,count)?) else { assert false
+        return }
+    let key = if defaults { "defaultValue" } else { "name" }
+    let last = count-1
+    assert r.issues()[0].code == (if defaults { "DEFAULT_CYCLE" } else { "INPUT_CYCLE" })
+    assert r.issues()[0].related.len() == last && r.json_path(0) == .Some("/__schema/types/$count/inputFields/0/$key")
+    assert r.related_json_path(0,0) == .Some("/__schema/types/1/inputFields/0/$key")
+    assert r.related_json_path(0,last-1) == .Some("/__schema/types/$last/inputFields/0/$key")
+    assert r.related_excerpt(0,last-1) == .Some(if defaults { "\"{}\"" } else { "\"next\"" })
+    assert r.related_json_path(0,last).is_none()
+}
+
+test "import shallow input chain" { verify_chain(128,false,false)? }
+test "import shallow input budget" { verify_chain(128,false,true)? }
+test "import finite input cycle report" { verify_cycle(128,false)? }
+test "import default dependency chain" { verify_chain(128,true,false)? }
+test "import default dependency budget" { verify_chain(128,true,true)? }
+test "import default cycle report" { verify_cycle(128,true)? }

@@ -1,0 +1,152 @@
+namespace graphql.introspection
+
+@derive(Copy, Eq)
+pub enum Mode { Strict, Compatible }
+
+/// Limits are inclusive. JSON limits cover the entire input, including extensions.
+pub struct Options {
+    pub mode: Mode = .Strict
+    pub max_bytes: u64 = 18446744073709551615
+    pub max_json_values: u64 = 18446744073709551615
+    pub max_json_depth: u64 = 128
+    pub max_type_depth: u64 = 64
+    pub constants: graphql.Options = graphql.Options {}
+    pub compile: graphql.schema.CompileOptions = graphql.schema.CompileOptions {}
+}
+
+priv fn preflight(input: graphql.SourceInput, options: Options) -> Option<graphql.DocumentReport> {
+    let (code, message) = if input.name.is_empty() {
+        ("EMPTY_SOURCE_NAME", "Source name is empty")
+    } else if input.text.len() > options.max_bytes {
+        ("INTROSPECTION_LIMIT", "Snapshot exceeds max_bytes")
+    } else { return .None }
+    let log = graphql.IssueLog { limit: options.compile.max_issues }
+    graphql.record_issue(mut log, graphql.DocumentIssue {
+        code: move code, message: move message, primary: .Label(input.name.clone())
+    })
+    .Some(graphql.finish_report(move log))
+}
+
+fn Document.required(d: Document, mut log: graphql.IssueLog, owner: u64,
+                     key: str, kind: std.json.Kind, coordinate: str) -> Option<u64> {
+    let .Some(id) = d.get(owner, key) else {
+        d.problem(mut log, owner, Problem { message: "Missing $key", coordinate: coordinate.clone(),
+                                           missing: key.clone() })
+        return .None
+    }
+    if d.values[id].kind != kind {
+        d.problem(mut log, id, Problem { message: "Expected $kind for $key", coordinate: coordinate.clone() })
+        return .None
+    }
+    .Some(id)
+}
+
+priv fn Document.envelope(d: Document, mut log: graphql.IssueLog) -> Option<u64> {
+    let code = "INTROSPECTION_ENVELOPE"
+    if d.get(0, "errors") is .Some(errors) {
+        if d.values[errors].kind != .Array {
+            d.problem(mut log, errors, Problem { code, message: "Expected an errors array" })
+            return .None
+        }
+        if !d.values[errors].children.is_empty() {
+            d.problem(mut log, errors, Problem { code: "INTROSPECTION_RESPONSE_ERRORS",
+                                                 message: "Cannot import a response containing errors" })
+            return .None
+        }
+    }
+    let container = d.get(0, "data") ?? 0
+    if d.values[container].kind != .Object || (container != 0 && d.get(0, "__schema").is_some()) {
+        d.problem(mut log, container, Problem { code, message: "Expected one schema envelope" })
+        return .None
+    }
+    let .Some(root) = d.get(container, "__schema") else {
+        d.problem(mut log, container, Problem { code, message: "Missing __schema", missing: "__schema" })
+        return .None
+    }
+    if d.values[root].kind != .Object {
+        d.problem(mut log, root, Problem { code, message: "Expected a schema object" })
+        return .None
+    }
+    for key in ["queryType", "mutationType", "subscriptionType"] {
+        if key != "queryType" && d.get(root, key) is .Some(i) && d.values[i].kind == .Null { continue }
+        let _ = d.required(mut log, root, key, .Object, "")
+    }
+    for key in ["types", "directives"] {
+        if d.required(mut log, root, key, .Array, "") is .Some(list) {
+            for i in d.values[list].children {
+                if d.values[i].kind != .Object {
+                    d.problem(mut log, i, Problem { message: "Expected a record in $key" })
+                }
+            }
+        }
+    }
+    .Some(root)
+}
+
+priv fn open_snapshot(input: graphql.SourceInput, options: Options) -> Result<Document, graphql.DocumentReport> {
+    let d = match move decode(input, options) {
+        .Err(r) => return .Err(move r),
+        .Ok(doc) => move doc
+    }
+    let log = graphql.IssueLog { limit: options.compile.max_issues }
+    let root = d.envelope(mut log)
+    if log.count != 0 { return .Err(graphql.decoded_report(input, d.pointers, move log)) }
+    d.root = root ?? 0
+    .Ok(move d)
+}
+
+/// Load a named response using the compiler's ordinary scalar policy.
+pub fn load(input: graphql.SourceInput, options: Options) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    load_with(input, options, |_, _| { false })
+}
+
+/// The checker borrows the decoded constant only during this load.
+pub fn load_with(input: graphql.SourceInput, options: Options, checker: |str, graphql.Node| -> bool)
+        -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    let d = match move open_snapshot(input, options) {
+        .Err(r) => return .Err(move r),
+        .Ok(doc) => move doc
+    }
+    let b = Builder { options, log: graphql.IssueLog { limit: options.compile.max_issues },
+                      info: ImportInfo { name: input.name.clone(), mode: options.mode } }
+    let catalog = graphql.schema.catalog()
+    for i in 1..catalog.len() {
+        let entry = catalog[i]
+        if entry.kind == .FieldDefinition { continue }
+        let .Some(k) = graphql.ast.name(entry) else { continue }
+        if entry.kind == .DirectiveDefinition { b.standards.insert("@$k", i) }
+        else {
+            b.standards.insert(k.to_owned(), i)
+            b.kinds.insert(k.to_owned(), Target { kind: entry.kind })
+        }
+    }
+    let records = d.records(mut b)
+    let root = graphql.Node { kind: .Document }
+    root.add(.Definitions, d.schema_node(mut b))
+    for record in records {
+        let before = b.log.count
+        let definition = d.definition(mut b, record)
+        if b.exhausted { break }
+        if b.log.count != before { continue }
+        let key = d.values[record.name].text
+        let coord = if record.kind == .DirectiveDefinition { "@$key" } else { key.clone() }
+        if b.standards.lookup(coord) is .Some(slot) {
+            d.reconcile(mut b, record, coord, slot, mut catalog[slot], move definition)
+        } else { root.add(.Definitions, move definition) }
+    }
+    if b.log.count != 0 {
+        let Builder { log, .. } = move b
+        return .Err(graphql.decoded_report(input, d.pointers, move log))
+    }
+    let Document { pointers, .. } = move d
+    let sources = graphql.snapshot_sources(input, move root, move pointers)
+    let Builder { info, claims, log, .. } = move b
+    let data = graphql.schema.Syntax { sources: move sources, catalog: move catalog, imported: [move info] }
+    let schema = match move graphql.schema.assemble_with(move data, options.compile, checker) {
+        .Err(report) => return .Err(move report),
+        .Ok(s) => move s
+    }
+    for claim in claims { claim.check(schema.view(), mut log) }
+    if log.count != 0 { return .Err(graphql.source_report(schema.view().sources(), move log, |_| { [] })) }
+    .Ok(move schema)
+}

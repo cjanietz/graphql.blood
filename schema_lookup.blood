@@ -215,7 +215,7 @@ pub fn Declaration.location_at(move d: Declaration, index: u64) -> Option<graphq
 
 pub fn Declaration.is_one_of(d: Declaration) -> bool { d.owner.registry.entries[d.id].one_of }
 pub fn Declaration.is_deprecated(d: Declaration) -> bool {
-    d.owner.registry.entries[d.id].deprecation.is_some()
+    deprecated(d.owner.data, d.owner.registry.entries[d.id])
 }
 
 priv fn argument_string(move d: Declaration, index: u64, name: str) -> Option<view str> {
@@ -227,12 +227,19 @@ priv fn argument_string(move d: Declaration, index: u64, name: str) -> Option<vi
 }
 
 pub fn Declaration.deprecation_reason(move d: Declaration) -> Option<view str> {
+    if d.fact() is .Some(f) {
+        if f.deprecation == .Reported && f.positive.is_some() && f.detail == .Reported { return .Some(f.text) }
+        return .None
+    }
     let .Some(index) = d.owner.registry.entries[d.id].deprecation else { return .None }
     if argument_string(d, index, "reason") is .Some(reason) { return .Some(reason) }
     .Some("No longer supported")
 }
 
 pub fn Declaration.specified_by_url(move d: Declaration) -> Option<view str> {
+    if d.kind() == .ScalarTypeDefinition && d.fact() is .Some(f) && f.detail == .Reported {
+        return .Some(f.text)
+    }
     let .Some(index) = d.owner.registry.entries[d.id].specification else { return .None }
     argument_string(d, index, "url")
 }

@@ -1,0 +1,57 @@
+namespace graphql.introspection
+
+priv fn snapshot(text: str) -> graphql.SourceInput {
+    graphql.SourceInput { name: "snapshots/shop.json", text: text.clone() }
+}
+
+priv fn minimal() -> str {
+    "{\"__schema\":{\"queryType\":{\"name\":\"Query\"},\"mutationType\":null,\"subscriptionType\":null,\"types\":[{\"kind\":\"OBJECT\",\"name\":\"Query\",\"interfaces\":[],\"fields\":[{\"name\":\"id\",\"args\":[],\"type\":{\"kind\":\"SCALAR\",\"name\":\"ID\"},\"isDeprecated\":false}]}],\"directives\":[]}}"
+}
+
+test "import named preflight" {
+    let input = snapshot(minimal())
+    assert input.text.len() == 255
+    assert preflight(input, Options { max_bytes: 255 }).is_none()
+    let .Some(r) = preflight(input, Options { max_bytes: 254 }) else { assert false
+        return }
+    assert r.issues()[0].code == "INTROSPECTION_LIMIT" && r.position(0).is_none()
+    assert r.issues()[0].primary == graphql.Origin.Label("snapshots/shop.json")
+    let unnamed = graphql.SourceInput { name: "", text: "invalid" }
+    let .Some(bad) = preflight(unnamed, Options { max_bytes: 0 }) else { assert false
+        return }
+    assert bad.issues()[0].code == "EMPTY_SOURCE_NAME" && Options {}.mode == Mode.Strict
+}
+
+priv fn schema_json(types: str, directives: str) -> str {
+    "{\"__schema\":{\"queryType\":{\"name\":\"Query\"},\"mutationType\":null,\"subscriptionType\":null,\"types\":[$types],\"directives\":[$directives]}}"
+}
+
+priv fn ref(kind: str, name: str) -> str { "{\"kind\":\"$kind\",\"name\":\"$name\"}" }
+priv fn scalar(name: str) -> str { ref("SCALAR", name) }
+priv fn field(name: str, t: str, args: str) -> str {
+    "{\"name\":\"$name\",\"args\":[$args],\"type\":$t,\"isDeprecated\":false}"
+}
+priv fn argument(name: str, t: str, value: str) -> str {
+    "{\"name\":\"$name\",\"type\":$t,\"defaultValue\":$value,\"isDeprecated\":false}"
+}
+priv fn object(name: str, fields: str, interfaces: str) -> str {
+    "{\"kind\":\"OBJECT\",\"name\":\"$name\",\"interfaces\":[$interfaces],\"fields\":[$fields]}"
+}
+priv fn simple(name: str) -> str { object(name, field("id",scalar("ID"),""), "") }
+priv fn query(fields: str) -> str { object("Query", fields, "") }
+priv fn with_extra(extra: str) -> str {
+    let q = simple("Query")
+    schema_json("$q,$extra","")
+}
+priv fn loaded(text: str) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    load(snapshot(text), Options {})
+}
+priv fn expect_code(text: str, o: Options, code: str) needs { std.test.Asserts } {
+    let .Err(r) = load(snapshot(text), o) else { assert false
+        return }
+    assert r.failed() && r.issues().len() == 1
+    assert r.issues()[0].code == code
+}
+priv fn rejects(text: str, code: str) needs { std.test.Asserts } {
+    expect_code(text, Options {}, code)
+}
