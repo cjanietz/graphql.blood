@@ -7,7 +7,7 @@ from check import (audit, evidence, coverage, schema_evidence, printer_evidence,
 
 class Audit(unittest.TestCase):
     def test_import_controls(self):
-        self.assertEqual(len(set(IMPORT_CASES)), 74)
+        self.assertEqual(len(set(IMPORT_CASES)), 76)
         prefix = 'graphql.introspection.import '
         rows = [dict(name=prefix + name, cached=False, observation=dict(stop='Complete', ran=1))
                 for name in IMPORT_CASES]

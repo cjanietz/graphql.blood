@@ -33,6 +33,9 @@ test "import invalid JSON" {
     let .Ok(d) = decode(snapshot(" \n {\"name\":\"\\uD83C\\uDF4F\"} \t\r\n"), Options {}) else { assert false
         return }
     assert d.values[1].text == "🍏"
+    for bad in ["[{\"x\":0},{},{\"x\":", "[{\"x\":0},{},{\"x\":1,}]"] {
+        json_reject(bad, Options {}, "INTROSPECTION_JSON", "/2")
+    }
 }
 
 test "import ignored subtree limits" {
@@ -55,6 +58,46 @@ test "import duplicate decoded keys" {
         return }
     assert d.get(0, "name") == .Some(1) && d.values[1].text == "valid"
     json_reject("{\"extensions\": {\"x\":0,\"x\":1}}", Options {}, "INTROSPECTION_DUPLICATE_KEY", "/extensions/x")
+}
+
+test "import JSON sibling key scopes" {
+    let text = "[{},{\"name\":0},[{},{\"name\":1}],[],{\"na\\u006de\":\"last\"}]"
+    let .Ok(d) = decode(snapshot(text), Options { max_json_values: 11, max_json_depth: 3 }) else { assert false
+        return }
+    assert d.values.len() == 11 && d.path(10) == "/4/name" && d.values[10].text == "last"
+    assert d.values[9].span.end == text.len() - 1
+    json_reject(text, Options { max_json_values: 10 }, "INTROSPECTION_LIMIT", "/4/name")
+    json_reject(text, Options { max_json_depth: 2 }, "INTROSPECTION_LIMIT", "/2/0")
+
+    // Closing children with the same key must leave the parent's first site intact.
+    let escaped = "\"\\uD83C\\uDF4F\\/\\u007e\""
+    let duplicate = "{\"🍏/~\":[{\"🍏/~\":0},{},{\"🍏/~\":1}],$escaped:2}"
+    let .Err(r) = decode(snapshot(duplicate), Options { max_json_values: 7 }) else { assert false
+        return }
+    assert r.issues()[0].code == "INTROSPECTION_DUPLICATE_KEY"
+    assert r.json_path(0) == .Some("/🍏~1~0") && r.related_json_path(0,0) == r.json_path(0)
+    assert r.excerpt(0) == .Some(escaped) && r.related_excerpt(0,0) == .Some("\"🍏/~\"")
+    assert r.related_position(0,0) == .Some(graphql.Position { offset: 1, column: 2 })
+}
+
+test "import large ignored object then small siblings" {
+    let fields: Vec<str> = []
+    for i in 0..1024 { fields.push("\"k$i\":$i") }
+    let wide = std.text.join(fields, ",")
+    let prefix = "{\"extensions\":[{$wide}"
+    for i in 0..64 { prefix.push(",{\"k0\":$i}") }
+    assert decode(snapshot("$prefix]}"), Options {}).is_ok()
+
+    let input = snapshot("$prefix,{\"\\u006b0\":1,\"k0\":2}]}")
+    let .Err(r) = decode(input, Options {}) else { assert false
+        return }
+    assert r.issues()[0].code == "INTROSPECTION_DUPLICATE_KEY"
+    assert r.json_path(0) == .Some("/extensions/65/k0") && r.related_json_path(0,0) == r.json_path(0)
+    assert r.excerpt(0) == .Some("\"k0\"") && r.related_excerpt(0,0) == .Some("\"\\u006b0\"")
+    let capped = Options { compile: graphql.schema.CompileOptions { max_issues: 0 } }
+    let .Err(hidden) = decode(input, capped) else { assert false
+        return }
+    assert hidden.failed() && hidden.truncated() && hidden.issues().is_empty()
 }
 
 priv fn envelope_error(s: str, code: str) needs { std.test.Asserts } {
