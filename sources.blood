@@ -58,7 +58,11 @@ pub fn load_sources(inputs: Vec<SourceInput>, options: Options, max_issues: u64)
         }
         sources.names.insert(input.name.clone(), SourceId { index: i })
         match move parse_with(input.text, opts) {
-            .Ok(tree) => sources.documents.push(DocumentSource { name: input.name.clone(), tree: move tree }),
+            .Ok(tree) => {
+                let checkpoints = position_index(tree.source, tree.token_count)
+                sources.documents.push(DocumentSource { name: input.name.clone(), tree: move tree,
+                    checkpoints: move checkpoints })
+            }
             .Err(error) => record_issue(mut log, parser_issue(error))
         }
     }

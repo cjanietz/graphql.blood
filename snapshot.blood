@@ -55,7 +55,9 @@ fn snapshot_sources(input: SourceInput, move root: Node, move pointers: JsonInde
     let sources = SourceSet { pointers: move pointers }
     let tree = Tree { source: input.text.clone(), root: move root }
     sources.names.insert(input.name.clone(), SourceId { index: 0 })
-    sources.documents.push(DocumentSource { name: input.name.clone(), tree: move tree, snapshot: true })
+    let checkpoints = position_index(tree.source, sources.pointers.parts.len())
+    sources.documents.push(DocumentSource { name: input.name.clone(), tree: move tree, snapshot: true,
+        checkpoints: move checkpoints })
     move sources
 }
 

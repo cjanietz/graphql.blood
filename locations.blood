@@ -12,6 +12,7 @@ pub struct DocumentSource {
     priv name: str
     priv tree: Tree
     priv snapshot: bool = false
+    priv checkpoints: Vec<Checkpoint> = []
 }
 
 /// Child lookups preserve the owner, including its absence for generated nodes.
@@ -77,7 +78,7 @@ pub fn LocatedNode.original(loc: LocatedNode) -> Option<str> {
 pub fn LocatedNode.position(loc: LocatedNode) -> Option<Position> {
     let .Some(owner) = loc.owner else { return .None }
     let .Some(span) = loc.node.span else { return .None }
-    checked_position(owner.tree.source, span)
+    indexed_position(owner.tree.source, span, owner.checkpoints)
 }
 
 priv fn checked_position(text: str, span: Span) -> Option<Position> {

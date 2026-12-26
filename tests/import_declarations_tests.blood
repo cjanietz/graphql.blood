@@ -168,3 +168,19 @@ test "import inapplicable member properties" {
         }
     }
 }
+
+test "locations in indexed JSON use original bytes and omit synthetic catalog positions" {
+    let fields: Vec<str> = []
+    for i in 0..24 { fields.push(field("item$i", scalar("ID"), "")) }
+    let text = schema_json(query(std.text.join(fields, ",\r\n  ")), "")
+    let .Ok(s) = loaded(text) else { assert false
+        return }
+    let .Some(d) = s.view().field("Query", "item23") else { assert false
+        return }
+    let .Some(n) = d.located().child(.Name) else { assert false
+        return }
+    let offset = text.find("\"item23\"")?
+    assert n.position() == .Some(graphql.position(text, offset))
+    assert n.original() == .Some("\"item23\"")
+    assert s.view().definition("String") is .Some(t) && t.located().position().is_none()
+}
