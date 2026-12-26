@@ -16,3 +16,20 @@ cd "$dir"
 blood test -k 'consumer ' >results.log || { cat results.log; exit 1; }
 cat results.log
 grep -q "passed=$# " results.log
+
+# Editing the borrowed root before the last print must fail ownership checking.
+cat >client/stale.blood <<'EOF'
+namespace client
+
+pub fn stale() -> bool {
+    let root = graphql.Node { kind: .Document }
+    let .Ok(printer) = graphql.print.prepare_detached(root, graphql.print.Options {}) else { return false }
+    root.children.push(graphql.Node { kind: .Field })
+    printer.operation(.Sole).is_ok()
+}
+EOF
+if blood check >stale.log 2>&1 || ! grep -q 'live_view' stale.log; then
+    cat stale.log
+    echo 'Expected the compiler to reject editing the root before the last print' >&2
+    exit 1
+fi
