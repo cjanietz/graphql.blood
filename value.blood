@@ -49,10 +49,10 @@ fn Cursor.read_value(mut p: Cursor, constant: bool) -> Node {
 }
 
 pub fn parse_value_with(text: str, options: Options, constant: bool) -> Result<Tree, Diagnostic> {
-    let p = Cursor { text: text.clone(), options: options.clone() }
+    let p = Cursor { text, options: options.clone() }
     p.advance()
     let node = p.read_value(constant)
-    p.result(move node)
+    p.result(text, move node)
 }
 
 pub fn parse_value(text: str) -> Result<Tree, Diagnostic> {
