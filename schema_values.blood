@@ -23,8 +23,9 @@ priv fn literal_node(data: Syntax, item: LiteralSite) -> graphql.LocatedNode {
 }
 
 priv fn child_index(node: graphql.LocatedNode, role: graphql.Role) -> Option<u64> {
-    for i in 0..node.syntax().children.len() {
-        if node.syntax().children[i].role == role { return .Some(i) }
+    let syntax: view graphql.Node = node.syntax()
+    for i in 0..syntax.children.len() {
+        if syntax.children[i].role == role { return .Some(i) }
     }
     .None
 }
