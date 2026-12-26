@@ -24,7 +24,7 @@ priv fn graph_failure(input: str, sites: u64, code: str, excerpt: str, related: 
         let .Ok(t) = graphql.parse_with(input, graphql.Options { locations }) else { assert false
             return }
         let before = snapshot_of(t.root)
-        let .Err(report) = prepare(t.root, Options { max_spreads: sites }) else { assert false
+        let .Err(report) = prepare_detached(t.root, Options { max_spreads: sites }) else { assert false
             return }
         assert report.issues().len() == 1 && report.issues()[0].code == code
         assert report.issues()[0].primary == graphql.Origin.Synthetic
@@ -59,9 +59,10 @@ priv fn selection_case(source: str, selector: Selector, expected: Result<str, st
         return }
     let .Ok(index) = indexed([file("input", source)], 10) else { assert false
         return }
-    let inputs: Vec<Input> = [.Indexed(index), .Detached(t.root)]
-    for input in inputs {
-        let result = operation(input, selector, Options {})
+    let .Ok(printer) = prepare_detached(t.root, Options {}) else { assert false
+        return }
+    for result in [operation(.Indexed(index), selector, Options {}),
+                   operation(.Detached(t.root), selector, Options {}), printer.operation(selector)] {
         match expected {
             .Ok(wire) => {
                 let .Ok(text) = result else { assert false
@@ -109,6 +110,21 @@ test "printer checks all definitions before selection" {
     assert operation(.Detached(t.root), .Named("Good"), Options {}) is .Ok("query Good { a }")
     t.root.children[1].children[1].children[0].kind = .Argument
     invalid(operation(.Detached(t.root), .Named("Good"), Options {}), "PRINT_INVALID_SYNTAX")
+    let .Err(syntax) = prepare_detached(t.root, Options {}) else { assert false
+        return }
+    assert syntax.issues()[0].code == "PRINT_INVALID_SYNTAX"
+
+    let root = document([query("Good", [field_node("id")]), query("Bad", [spread_node("X"), spread_node("Y")])])
+    for limit in 0..3 {
+        let .Err(report) = prepare_detached(root, Options { max_spreads: 2, max_issues: limit }) else { assert false
+            return }
+        assert report.failed() && report.truncated() == (limit < 2)
+        assert report.issues().len() == limit
+        for i in 0..limit {
+            assert report.issues()[i].code == "UNKNOWN_FRAGMENT"
+            assert report.issues()[i].primary == graphql.Origin.Synthetic
+        }
+    }
 }
 
 priv fn located_error(result: Result<str, graphql.DocumentReport>, code: str, file_name: str,

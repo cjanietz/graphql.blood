@@ -170,6 +170,36 @@ priv fn check_shared(input: Input) needs { std.test.Asserts } {
     reprint(text, shared_document(false))
 }
 
+priv fn check_prepared(root: graphql.Node) needs { std.test.Asserts } {
+    let opts = Options { max_bytes: 155, max_depth: 2, max_spreads: 5 }
+    let .Ok(exact) = prepare_detached(root, opts) else { assert false
+        return }
+    opts.max_bytes -= 1
+    let .Ok(short) = prepare_detached(root, opts) else { assert false
+        return }
+    opts.max_issues = 0
+    let .Ok(silent) = prepare_detached(root, opts) else { assert false
+        return }
+    opts.max_spreads -= 1
+    let .Err(limit) = prepare_detached(root, opts) else { assert false
+        return }
+    assert limit.failed() && limit.truncated() && limit.issues().is_empty()
+    let .Ok(shallow) = prepare_detached(root, Options { max_depth: 1 }) else { assert false
+        return }
+
+    let choice = Selector.Named("Profile")
+    invalid(exact.operation(.Sole), "PRINT_AMBIGUOUS_OPERATION")
+    invalid(exact.operation(.Named("profile")), "PRINT_OPERATION_NOT_FOUND")
+    for attempt in 0..2 {
+        invalid(short.operation(choice), "PRINT_BYTE_LIMIT")
+        suppressed(silent.operation(choice))
+        invalid(shallow.operation(choice), "PRINT_DEPTH_LIMIT")
+        assert shallow.operation(.Named("Other")) is .Ok("query Other { id }")
+        assert short.operation(.Named("Other")) is .Ok("query Other { id }")
+        assert exact.operation(choice) is .Ok(text) && text == shared_text()
+    }
+}
+
 test "printer first use across files and constructed graph" {
     for reverse in [false, true] {
         let .Ok(index) = indexed(shared_files(reverse), 5) else { assert false
@@ -180,6 +210,7 @@ test "printer first use across files and constructed graph" {
     let root = shared_document(true)
     let before = snapshot_of(root)
     check_shared(.Detached(root))
+    check_prepared(root)
     assert snapshot_of(root) == before
 }
 

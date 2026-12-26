@@ -267,6 +267,30 @@ trailing newline, comments or selections. Changing a token, alias or
 selection order can change the identifier. The [consumer example](../examples/printing.blood.example)
 prints the same text from a two-file index and a span-free document.
 
+### Printing several operations from one detached root
+
+For a generated document, move the checks outside the loop over operation
+names. Call `graphql.print.prepare_detached(root, options)` once, then call
+`printer.operation(.Named(name))` on the successful result for each name.
+The [printing example](../examples/printing.blood.example) builds two queries
+without source text. For a single print, keep using `.Detached(root)`.
+An `.Indexed(index)` input already reuses its graph.
+
+```blood
+graphql.print.prepare_detached(root: view graphql.Node, options: graphql.print.Options)
+    -> Result<graphql.print.PreparedDocument, graphql.DocumentReport>
+printer.operation(selector: graphql.print.Selector) -> Result<str, graphql.DocumentReport>
+```
+
+Preparation performs the same whole-document syntax and graph checks as
+`.Detached`. The printer owns the graph, copies the options and borrows the
+root. Keep the root alive and unchanged through the last call. Prepare
+again after editing the tree or to change limits.
+
+Each `.Sole` or `.Named` selection starts with fresh limits and returns
+owned text or a report with synthetic origins. A missing name, ambiguous
+selection or output limit failure leaves the printer ready for another call.
+
 ## Schema compilation
 
 Load each named SDL file once with `graphql.load_sources`. Then call

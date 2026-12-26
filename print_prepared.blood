@@ -1,0 +1,21 @@
+namespace graphql.print
+
+/// Owns the checked graph and borrows the detached root for repeated prints.
+pub struct PreparedDocument {
+    priv document: graphql.DetachedDocument
+    priv options: Options
+}
+
+/// Check all executable definitions once and keep a copy of the print limits.
+pub fn prepare_detached(root: view graphql.Node, options: Options)
+    -> Result<PreparedDocument, graphql.DocumentReport> from { root } {
+    match move prepare(root, options) {
+        .Ok(doc) => .Ok(PreparedDocument { document: move doc, options }),
+        .Err(report) => .Err(move report)
+    }
+}
+
+/// Each selection gets fresh budgets, including after a failed print.
+pub fn PreparedDocument.operation(printer: PreparedDocument, selector: Selector) -> Result<str, graphql.DocumentReport> {
+    selected(printer.document.executable(), selector, printer.options)
+}
