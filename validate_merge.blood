@@ -4,13 +4,19 @@ namespace graphql.validate
 // field sites. Only inline and named spreads inherit contributions. A field
 // starts a separate child set, even when it shares its key with a sibling.
 priv struct Groups {
+    owner: u64
+    site_count: u64 = 0
     names: Map<str, u64> = Map.new<str, u64>()
     keys: Vec<str> = []
     fields: Vec<Vec<u64>> = []
 }
 
+// Share only the buckets. Merge frames and cache keys keep the original set IDs.
+priv fn groups_for(all: Vec<Groups>, set: u64) -> view Groups { all[all[set].owner] }
+
 priv fn add_field(mut groups: Groups, tree: Selections, id: u64) {
     let .Some(key) = graphql.ast.response_key(tree.sites[id].at.syntax()) else { return }
+    groups.site_count += 1
     if groups.names.lookup(key) is .Some(i) { groups.fields[i].push(id) }
     else {
         groups.names.insert(key.to_owned(), groups.fields.len())
@@ -51,16 +57,24 @@ priv fn group_order(tree: Selections, mut c: Checks) -> Vec<u64> fails { Limit }
 priv fn group_fields(tree: Selections, mut c: Checks) -> Vec<Groups> fails { Limit } {
     let order = group_order(tree, mut c)?
     let seen = Vec.filled<u64>(tree.sites.len(), tree.sets.len())
-    let groups: Vec<Groups> = []
-    for _i in 0..tree.sets.len() { groups.push(Groups {}) }
+    let groups: Vec<Groups> = Vec.with_capacity(tree.sets.len())
+    for i in 0..tree.sets.len() { groups.push(Groups { owner: i }) }
     for set in order {
-        let local = Groups {}
+        let local = Groups { owner: set }
         for id in tree.sets[set] {
             let site = tree.sites[id]
             if site.at.syntax().kind == .Field {
                 add_field(mut local, tree, id)
             } else if site.child is .Some(target) {
-                for bucket in groups[target].fields {
+                let inherited: view Groups = groups_for(groups, target)
+                // A sole spread inherits the exact ordered, deduplicated buckets.
+                // On short budgets walk them below to find the first excess site.
+                if tree.sets[set].len() == 1 && c.work >= inherited.site_count {
+                    c.work -= inherited.site_count
+                    local.owner = inherited.owner
+                    continue
+                }
+                for bucket in inherited.fields {
                     for field in bucket {
                         c.charge(tree.sites[field].at)?
                         if seen[field] == set { continue }
@@ -173,8 +187,8 @@ priv struct MergeFrame {
 // Yield one pair at a time. Internal groups need only the upper triangle.
 // Cross-set comparisons take the product for each shared response key.
 priv fn candidate(mut frame: MergeFrame, all: Vec<Groups>, tree: Selections, mut c: Checks) -> Option<Pair> fails { Limit } {
-    let a: view Groups = all[frame.sets.a]
-    let b: view Groups = all[frame.sets.b]
+    let a: view Groups = groups_for(all, frame.sets.a)
+    let b: view Groups = groups_for(all, frame.sets.b)
     let same = frame.sets.a == frame.sets.b
     while frame.key < a.keys.len() {
         let k = frame.key
