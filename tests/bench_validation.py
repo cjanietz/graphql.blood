@@ -33,6 +33,11 @@ if "--keys" in sys.argv:
     for size in (2, 1024):
         FIXTURES[f"repeated{size}"] = (IDS, "{ " + "k:id " * size + "}", "")
         FIXTURES[f"distinct{size}"] = (IDS, "{ " + " ".join(f"k{i}:id" for i in range(size)) + " }", "")
+    with_arg = [("root.graphqls", "type Query { id(n: Int): ID }")]
+    for size in (2, 64, 256):
+        FIXTURES[f"argument{size}"] = (with_arg, "{ " + "k:id(n:1) " * size + "}", "")
+    FIXTURES["variable256"] = (with_arg, "query Q($x: Int) { " + "k:id(n:$x) " * 256 + "}", "")
+    FIXTURES["distinctArg256"] = (with_arg, "{ " + " ".join(f"k{i}:id(n:1)" for i in range(256)) + " }", "")
 
 HARNESS = r"""
 namespace graphql.validate

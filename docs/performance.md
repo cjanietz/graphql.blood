@@ -364,9 +364,39 @@ the six pairs. Timings varied between processes. The distinct-key and
 Profile controls allocated the same number of bytes in both revisions.
 
 The wide repeated group still costs 3,074 syntax units, 523,776 candidate
-units and 523,776 field pairs. Only direct groups of the same resolved
-leaf without arguments or directives qualify. Named or inline spreads
-disable batching for the entire document.
+units and 523,776 field pairs. Direct groups of the same resolved leaf
+without arguments, directives or child selections can batch every pair.
+Named or inline spreads disable batching for the entire document.
+
+### Repeated leaf fields with arguments
+
+Both revisions used the extended `--keys` driver on the same host with
+the six-pair method above. The baseline `b16a041` already batches
+argument-free leaves. Parsing, indexing and schema compilation are untimed.
+
+| Input | `b16a041` (µs) | Batched (µs) | Bytes before | Bytes after |
+| --- | ---: | ---: | ---: | ---: |
+| 2 × `k:id(n:1)`, indexed | 1.334 | 1.396 | 8,026 | 8,026 |
+| 64 × `k:id(n:1)`, indexed | 355.84 | 30.80 | 1,782,707 | 150,074 |
+| 256 × `k:id(n:1)`, indexed | 7,022.12 | 123.14 | 27,522,173 | 583,866 |
+| 256 × `k:id(n:1)`, detached | 6,823.24 | 132.10 | 27,522,454 | 584,147 |
+| 256 × `k:id(n:$x)`, indexed | 7,838.64 | 141.86 | 27,622,270 | 683,963 |
+| 256 distinct keys with `n:1`, indexed | 79.82 | 83.41 | 449,050 | 449,050 |
+| 1,024 × `k:id`, indexed | 129.11 | 145.55 | 602,730 | 602,730 |
+| Profile, indexed | 2.438 | 2.459 | 14,294 | 14,294 |
+
+The indexed 256-repeat literal case ran 51× to 80× faster across the
+six pairs. Process timings varied. Seven additional runs alternating
+implementations within each process measured 55× for this case. In those
+runs the distinct argument keys took 0.5% longer and the argument-free
+1,024 repeats took 1.4% less time. Both controls allocated the same bytes.
+
+For 256 equal `k:id(n:1)` selections the normal comparator checks all 255
+pairs involving the first field. If no issues have been reported and the
+group contains only the same direct leaf without directives or child
+selections, the remaining pairs cost the same as the last checked pair.
+Validation still charges all 32,640 pairs and 164,994 work units. A limit
+inside a pair still points to the exact response key, argument or value.
 
 ### Clean parser-only builds
 

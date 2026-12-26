@@ -175,7 +175,7 @@ priv struct MergeFrame {
 
 // Within a direct set the declared parent is fixed, so the same resolved
 // name implies the same type and wrappers. Check the entire bucket first.
-priv fn repeated_leaf(tree: Selections, fields: Vec<u64>) -> bool {
+priv fn repeated_leaf(tree: Selections, fields: Vec<u64>, arguments_checked: bool) -> bool {
     let .Some(first) = tree.sites[fields[0]].field else { return false }
     let .Some(t) = first.type_ref() else { return false }
     if !t.definition().is_leaf() { return false }
@@ -185,7 +185,8 @@ priv fn repeated_leaf(tree: Selections, fields: Vec<u64>) -> bool {
         if field.name() != first.name() { return false }
         let node: view graphql.Node = site.at.syntax()
         for child in node.children {
-            if child.role != .Name && child.role != .Alias { return false }
+            if child.role == .Name || child.role == .Alias { continue }
+            if !arguments_checked || child.role != .Arguments { return false }
         }
     }
     true
@@ -193,19 +194,23 @@ priv fn repeated_leaf(tree: Selections, fields: Vec<u64>) -> bool {
 
 // Each upper-triangle row starts at left + 1. Leave the first unaffordable
 // pair for compare_fields so its normal work/pair precedence and site apply.
-priv fn charge_rows(mut frame: MergeFrame, count: u64, mut c: Checks) {
+priv fn charge_rows(mut frame: MergeFrame, count: u64, cost: u64, mut c: Checks) {
+    let affordable = std.num.min(c.work / cost, c.pairs)
+    let remaining = affordable
     while frame.right < count {
         let width = count - frame.right
-        let paid = std.num.min(width, std.num.min(c.work, c.pairs))
-        c.work -= paid
-        c.pairs -= paid
-        if paid < width {
-            frame.right += paid
-            return
+        if remaining < width {
+            frame.right += remaining
+            remaining = 0
+            break
         }
+        remaining -= width
         frame.left += 1
         frame.right += 1
     }
+    let paid = affordable - remaining
+    c.work -= paid * cost
+    c.pairs -= paid
 }
 
 // Yield one pair at a time. Internal groups need only the upper triangle.
@@ -226,8 +231,8 @@ priv fn candidate(mut frame: MergeFrame, all: Vec<Groups>, tree: Selections, mut
             frame.right = if same { 1 } else { 0 }
             // Without named or inline spreads each site occurs in one set
             // and one key. Cross-set products cannot repeat a local pair.
-            if same && frame.direct && a.fields[k].len() > 1 && repeated_leaf(tree, a.fields[k]) {
-                charge_rows(mut frame, a.fields[k].len(), mut c)
+            if same && frame.direct && a.fields[k].len() > 1 && repeated_leaf(tree, a.fields[k], false) {
+                charge_rows(mut frame, a.fields[k].len(), 1, mut c)
             }
         }
         if frame.target is .Some(j) {
@@ -320,9 +325,22 @@ priv fn merge_fields(tree: Selections, mut c: Checks) fails { Limit } {
                 if frame.sets.a != frame.sets.b { cache.sets.insert(pair_key(frame.sets, frame.shape), true) }
                 continue
             }
-            let shape = frame.shape
+            let before = c.work
+            let child = compare_fields(tree, pair, frame.shape, mut cache, mut c)?
+            // A clean first row proves equality to the first field. With
+            // no duplicate argument or object keys reported by supplied,
+            // equality is transitive and every pair visits the same number
+            // of members and values. Reuse the last pair's work cost.
+            if frame.direct && frame.left == 0 && frame.right > 2 && c.log.count == 0 {
+                let fields: view Vec<u64> = groups[frame.sets.a].fields[frame.key]
+                if frame.right == fields.len() && repeated_leaf(tree, fields, true) {
+                    frame.left = 1
+                    frame.right = 2
+                    charge_rows(mut frame, fields.len(), before - c.work, mut c)
+                }
+            }
             stack.push(frame)
-            if compare_fields(tree, pair, shape, mut cache, mut c)? is .Some(child) { stack.push(child) }
+            if child is .Some(next) { stack.push(next) }
         }
     }
 }

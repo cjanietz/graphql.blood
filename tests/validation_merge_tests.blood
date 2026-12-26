@@ -104,18 +104,26 @@ test "validation merge structural argument equality" {
     let .Ok(s) = schema_for("input Filter { a: Int b: [Int] child: Filter }
         type Query { search(n: Int = 2 filter: Filter id: ID x: Float s: String): ID }") else { assert false
         return }
-    let ordered = "{ search(n: 2, filter: {a: 1, b: [2, 3]}) search(filter: {b: [2, 3], a: 1}, n: 2) }"
-    round_trip(s, ordered, "{ search(n: 2, filter: { a: 1, b: [2, 3] }) search(filter: { b: [2, 3], a: 1 }, n: 2) }", "")
+    let a = "search(n: 2, filter: {a: 1, b: [2, 3]})"
+    let b = "search(filter: {b: [2, 3], a: 1}, n: 2)"
+    round_trip(s, "{ $a $b }", "{ search(n: 2, filter: { a: 1, b: [2, 3] }) search(filter: { b: [2, 3], a: 1 }, n: 2) }", "")
+    // 74 units before merging, then 21 per pair including list elements.
+    exact_work(s, "{ $a $b $a }", 137)
     both(s, "{ search(filter:{child:{a:1 b:[1]}}) search(filter:{child:{b:[1] a:1}}) }", "")
     both(s, "{ search(s:\"\\u0041\") search(s:\"A\") }", "")
     both(s, "query Q($$a: Int!) { search(n:$$a) search(n:$$a) }", "")
     both(s, "{ search search search(n:1 n:1) }", "DUPLICATE_ARGUMENT")
     both(s, "{ search search search(n:1 n:1) }", "FIELD_CONFLICT")
+    // A duplicated name on the left can match both later sites even
+    // though they conflict with each other. Keep that last comparison.
+    both(s, "{ search(n:1 n:1) search(n:1 id:1) search(n:1 id:2) }", "FIELD_CONFLICT")
+    both(s, "{ search(filter:{a:1 a:1}) search(filter:{a:1 b:[1]}) search(filter:{a:1 b:[2]}) }", "FIELD_CONFLICT")
     for query in ["{ search(filter:{b:[1,2]}) search(filter:{b:[2,1]}) }",
                   "{ search(filter:{child:{b:[1]}}) search(filter:{child:{b:[1,2]}}) }",
                   "query Q($$a: Int = 1 $$b: Int = 1) { search(n:$$a) search(n:$$b) }",
                   "{ search(id:1) search(id:\"1\") }", "{ search(x:1) search(x:1.0) }",
-                  "{ search(x:1.0) search(x:1.00) }", "{ search search(n:2) }", "{ search(n:null) search }"] {
+                  "{ search(x:1.0) search(x:1.00) }", "{ search search(n:2) }", "{ search(n:null) search }",
+                  "{ search(n:1) search(n:1) search(n:1) search(n:2) }"] {
         both(s, query, "FIELD_CONFLICT")
     }
 }
@@ -251,6 +259,33 @@ priv fn merge_limits(s: graphql.schema.Schema, move input: Input) needs { std.te
     }
 }
 
+priv fn argument_limits(s: graphql.schema.Schema) needs { std.test.Asserts } {
+    let query = "{ k:f(n:1) k:f(n: 1) k:f (n:1) k:f(n : 1) }"
+    exact_work(s, query, 60)
+    exact_pairs(s, query, 6)
+    exact_work(s, "{ f(n:null) f(n:null) f(n:null) f(n:null) }", 56)
+    exact_work(s, "query Q($$x: Int) { f(n:$$x) f(n:$$x) f(n:$$x) f(n:$$x) }", 70)
+    let .Ok(index) = indexed([file("query", query)]) else { assert false
+        return }
+    // 30 initial units and four complete pairs leave us partway through
+    // row two. Visit the key, right and left arguments, then both values.
+    let offsets = [31u64, 35, 15, 18, 39]
+    for i in 0..offsets.len() {
+        let opts = Options { max_work: 50 + i, max_field_pairs: 5 }
+        let .Err(r) = document(s.view(), .Indexed(index), opts) else { assert false
+            return }
+        assert r.issues()[0].message == "Validation work limit exceeded"
+        assert r.position(0) is .Some(p) && p.offset == offsets[i]
+    }
+    for work in [50u64, 51] {
+        let opts = Options { max_work: work, max_field_pairs: 4 }
+        let .Err(r) = document(s.view(), .Indexed(index), opts) else { assert false
+            return }
+        let expected = if work == 50 { "Validation work limit exceeded" } else { "Field comparison limit exceeded" }
+        assert r.issues()[0].message == expected && r.position(0) is .Some(p) && p.offset == 31
+    }
+}
+
 test "validation merge pair and work budgets" {
     let .Ok(s) = schema_for("type Query { id: ID f(n: Int): ID }") else { assert false
         return }
@@ -290,4 +325,5 @@ test "validation merge pair and work budgets" {
         return }
     merge_limits(s, .Indexed(keys))
     merge_limits(s, .Detached(parsed.root))
+    argument_limits(s)
 }
