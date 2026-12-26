@@ -1,0 +1,25 @@
+namespace graphql.introspection
+
+test "default graph preserves imported limit and cycle paths" {
+    let n = argument("n",scalar("Int"),"\"0\"")
+    let b = argument("b",list_ref(non_null(ref("INPUT_OBJECT","B"))),"\"[{}]\"")
+    let a = argument("a",ref("INPUT_OBJECT","A"),"\"{}\"")
+    let left = input_type("A","$b,$n")
+    let right = input_type("B","$n,$a")
+    let input = snapshot(with_extra("$left,$right"))
+    // The last of 45 units activates A.n, after the edge closing the cycle.
+    for work in [44u64,45] {
+        let opts = Options { compile: graphql.schema.CompileOptions { max_work: work } }
+        let .Err(r) = load(input,opts) else { assert false
+            return }
+        assert !r.truncated() && r.issues().len() == 1
+        assert r.json_path(0) == .Some("/__schema/types/2/inputFields/1/defaultValue")
+        if work == 44 {
+            assert r.issues()[0].code == "SCHEMA_LIMIT" && r.issues()[0].related.is_empty()
+        } else {
+            assert r.issues()[0].code == "DEFAULT_CYCLE" && r.issues()[0].coordinate == .Some("A.b")
+            assert r.related_json_path(0,0) == .Some("/__schema/types/1/inputFields/0/defaultValue")
+            assert r.related_excerpt(0,0) == .Some("\"[{}]\"")
+        }
+    }
+}
