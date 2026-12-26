@@ -170,7 +170,12 @@ test "locations checkpoints match scalar scanning even inside dense CRLF and UTF
     text.push("\r")
     // A 17-byte pattern puts successive checkpoints at different byte offsets.
     while text.len() < 2048 { text.push("\n\té🚀猫\r\r\n\n\t\r") }
-    while text.len() < 2560 { text.push("x") }
+    while text.len() < 2304 { text.push("x") }
+    // Split CRLF between two words.
+    while text.len() < 2544 { text.push("xxxxxxx\r\nxxxxxxx") }
+    // A borrow from the tab can flag the following byte as well. Both
+    // controls count as ordinary columns.
+    text.push("\t\x0exxxxxx\t\x0exxxxxx")
     let checkpoints = position_index(text, 64)
     assert checkpoints.len() == text.len() / POSITION_STRIDE
     for i in 0..checkpoints.len() {
