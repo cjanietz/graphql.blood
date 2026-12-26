@@ -26,11 +26,40 @@ priv fn SchemaSites.owns(sites: SchemaSites, j: Option<u64>) -> bool {
     false
 }
 
+// Count sites beyond block zero and the blocks needed to reach the last one.
+priv struct ReportIndex {
+    file: u64
+    sites: u64 = 0
+    blocks: u64 = 0
+    checkpoints: Vec<Checkpoint> = []
+}
+
+struct ReportFiles {
+    by_name: Map<str, str> = Map.new<str, str>()
+    // Only files with checkpoints, in the text map's insertion order.
+    indexes: Vec<ReportIndex> = []
+}
+
+fn ReportFiles.insert(mut files: ReportFiles, move name: str, move text: str) {
+    files.by_name.insert(move name, move text)
+}
+
+fn ReportFiles.get_view(files: ReportFiles, name: str) -> Option<view str> { files.by_name.get_view(name) }
+fn ReportFiles.len(files: ReportFiles) -> u64 { files.by_name.len() }
+fn ReportFiles.is_empty(files: ReportFiles) -> bool { files.by_name.is_empty() }
+fn ReportFiles.contains(files: ReportFiles, name: str) -> bool { files.by_name.contains(name) }
+
+priv fn report_index(files: ReportFiles, file: u64) -> Option<u64> {
+    let i = files.indexes.view_of().partition_point { index => index.file < file }
+    if i < files.indexes.len() && files.indexes[i].file == file { return .Some(i) }
+    .None
+}
+
 /// Source buffers are shared within each source collection.
 pub struct DocumentReport {
     priv issues: Vec<DocumentIssue> = []
-    priv texts: Map<str, str> = Map.new<str, str>()
-    priv schema_texts: Map<str, str> = Map.new<str, str>()
+    priv texts: ReportFiles = ReportFiles {}
+    priv schema_texts: ReportFiles = ReportFiles {}
     priv bindings: Map<u64, SchemaSites> = Map.new<u64, SchemaSites>()
     priv paths: Map<u64, JsonSites> = Map.new<u64, JsonSites>()
     priv failed: bool = false
@@ -84,20 +113,25 @@ pub fn DocumentReport.failed(report: DocumentReport) -> bool { report.failed }
 
 pub fn DocumentReport.truncated(report: DocumentReport) -> bool { report.truncated }
 
-priv fn buffers(report: DocumentReport, i: u64, j: Option<u64>) -> view Map<str, str> {
+priv fn buffers(report: DocumentReport, i: u64, j: Option<u64>) -> view ReportFiles {
     if report.bindings.get_view(i) is .Some(sites) && sites.owns(j) { return report.schema_texts }
     report.texts
 }
 
-priv fn excerpt_of(texts: Map<str, str>, origin: Origin) -> Option<str> {
+priv fn excerpt_of(texts: ReportFiles, origin: Origin) -> Option<str> {
     let .Source { name, span } = origin else { return .None }
     let .Some(text) = texts.get_view(name) else { return .None }
     original_text(text, span)
 }
 
-priv fn position_of(texts: Map<str, str>, origin: Origin) -> Option<Position> {
+priv fn position_of(files: ReportFiles, origin: Origin) -> Option<Position> {
     let .Source { name, span } = origin else { return .None }
-    let .Some(text) = texts.get_view(name) else { return .None }
+    let .Some(i) = files.by_name.index_of_str_opt(name) else { return .None }
+    let text: view str = files.by_name.values_view()[i]
+    if report_index(files, i) is .Some(slot) {
+        let points: view Vec<Checkpoint> = files.indexes[slot].checkpoints
+        if span.start / POSITION_STRIDE <= points.len() { return indexed_position(text, span, points) }
+    }
     checked_position(text, span)
 }
 
@@ -109,6 +143,7 @@ pub fn DocumentReport.excerpt(report: DocumentReport, i: u64) -> Option<str> {
 
 pub fn DocumentReport.position(report: DocumentReport, i: u64) -> Option<Position> {
     let .Some(issue) = report.issues.get_view(i) else { return .None }
+    if issue.primary is .Synthetic { return .None }
     position_of(buffers(report, i, .None), issue.primary)
 }
 
@@ -121,6 +156,7 @@ pub fn DocumentReport.related_excerpt(report: DocumentReport, i: u64, j: u64) ->
 pub fn DocumentReport.related_position(report: DocumentReport, i: u64, j: u64) -> Option<Position> {
     let .Some(issue) = report.issues.get_view(i) else { return .None }
     let .Some(origin) = issue.related.get_view(j) else { return .None }
+    if origin is .Synthetic { return .None }
     position_of(buffers(report, i, .Some(j)), origin)
 }
 
@@ -266,18 +302,21 @@ priv fn retain_pointers(mut report: DocumentReport, sources: SourceSet, mixed: b
 fn validation_report(input: Option<view SourceSet>, schema: SourceSet, move log: IssueLog) -> DocumentReport {
     let report = finish_report(move log)
     retain_pointers(mut report, schema, true)
+    let track = many_sites(report.issues)
     for i in 0..report.issues.len() {
         let issue = report.issues[i]
         let sites = report.bindings.get_view(i)
         if sites is .Some(s) && s.primary {
-            retain_origin(mut report.schema_texts, schema, issue.primary)
-        } else if input is .Some(files) { retain_origin(mut report.texts, files, issue.primary) }
+            retain_origin(mut report.schema_texts, schema, issue.primary, track)
+        } else if input is .Some(files) { retain_origin(mut report.texts, files, issue.primary, track) }
         for j in 0..issue.related.len() {
             if sites is .Some(s) && s.owns(.Some(j)) {
-                retain_origin(mut report.schema_texts, schema, issue.related[j])
-            } else if input is .Some(files) { retain_origin(mut report.texts, files, issue.related[j]) }
+                retain_origin(mut report.schema_texts, schema, issue.related[j], track)
+            } else if input is .Some(files) { retain_origin(mut report.texts, files, issue.related[j], track) }
         }
     }
+    if input is .Some(files) { retain_checkpoints(mut report.texts, files) }
+    retain_checkpoints(mut report.schema_texts, schema)
     move report
 }
 
