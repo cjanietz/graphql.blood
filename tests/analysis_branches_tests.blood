@@ -201,6 +201,18 @@ test "analysis discriminator coverage" {
     assert pet.discriminator_at(1) is .Some(z) && z.key == "z" && z.coverage == .Unrestricted
     assert pet.discriminator_at(2) is .Some(a) && a.key == "a" && a.coverage == .Unrestricted
     assert graphql.print.operation(.Detached(t.root), .Sole, graphql.print.Options {}) is .Ok(after) && after == before
+
+    let dog = "... on Dog { kind: __typename }"
+    let text = "{ pet { $dog ...C } } fragment C on Cat { kind: __typename }"
+    check_keys(s, text, .Some(.KnownTypes))
+    let .Ok(index) = indexed([file("pets", text)]) else { assert false
+        return }
+    let .Ok(doc) = validated(s, .Indexed(index)) else { assert false
+        return }
+    // Cat is projected first. Charge the nonmatching condition on each branch.
+    excess(doc, Options { max_work: 18 }, "max_work", dog)
+    excess(doc, Options { max_work: 32 }, "max_work", "...C")
+    check_exact(doc, Options { max_work: 43, max_records: 35, max_spreads: 1 })
 }
 
 test "analysis subscription alias is not a discriminator" {
