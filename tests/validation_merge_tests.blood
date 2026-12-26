@@ -280,6 +280,8 @@ test "validation merge pair and work budgets" {
 
     exact_pairs(s, "{ ... { k:id k:id k:id } }", 3)
     exact_pairs(s, "{ ...F ...F } fragment F on Query { k:id k:id k:id }", 3)
+    // The target may already be ordered when its first spread is visited.
+    exact_pairs(s, "fragment F on Query { k:id k:id k:id } query Q { ...F }", 3)
     exact_work(s, "{ k:id k:id k:id @skip(if:true) }", 20)
     let mixed = "{ id b:id id:id b:id id b:id id:id }"
     let .Ok(keys) = indexed([file("query", mixed)]) else { assert false

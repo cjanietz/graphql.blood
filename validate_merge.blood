@@ -24,10 +24,11 @@ priv struct CollectFrame { set: u64, next: u64 = 0 }
 
 // The input graph has already passed cycle checks. Process each target
 // before its users without recursing down a chain of fragment references.
-priv fn group_order(tree: Selections, mut c: Checks) -> Vec<u64> fails { Limit } {
+priv fn group_order(tree: Selections, mut c: Checks) -> (Vec<u64>, bool) fails { Limit } {
     let done = Vec.filled<bool>(tree.sets.len(), false)
     let stack: Vec<CollectFrame> = []
     let order: Vec<u64> = []
+    let direct = true
     for root in 0..tree.sets.len() {
         if done[root] { continue }
         stack.push(CollectFrame { set: root })
@@ -41,18 +42,18 @@ priv fn group_order(tree: Selections, mut c: Checks) -> Vec<u64> fails { Limit }
             stack.push(CollectFrame { set, next: frame.next + 1 })
             let site = tree.sites[tree.sets[set][frame.next]]
             if site.at.syntax().kind == .Field { continue }
+            direct = false
             c.charge(site.at)?
             if site.child is .Some(target) && !done[target] { stack.push(CollectFrame { set: target }) }
         }
     }
-    move order
+    (move order, direct)
 }
 
 priv fn group_fields(tree: Selections, mut c: Checks) -> (Vec<Groups>, bool) fails { Limit } {
-    let order = group_order(tree, mut c)?
+    let (order, direct) = group_order(tree, mut c)?
     let seen = Vec.filled<u64>(tree.sites.len(), tree.sets.len())
     let groups: Vec<Groups> = []
-    let direct = true
     for _i in 0..tree.sets.len() { groups.push(Groups {}) }
     for set in order {
         let local = Groups {}
@@ -61,7 +62,6 @@ priv fn group_fields(tree: Selections, mut c: Checks) -> (Vec<Groups>, bool) fai
             if site.at.syntax().kind == .Field {
                 add_field(mut local, tree, id)
             } else if site.child is .Some(target) {
-                direct = false
                 for bucket in groups[target].fields {
                     for field in bucket {
                         c.charge(tree.sites[field].at)?

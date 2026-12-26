@@ -352,12 +352,16 @@ These are medians of process medians and cumulative heap bytes per call.
 
 | Input | `f5f2c9b` (µs) | Batched (µs) | Bytes before | Bytes after |
 | --- | ---: | ---: | ---: | ---: |
-| 2 × `k:id`, indexed | 0.667 | 0.542 | 5,178 | 4,594 |
-| 64 × `k:id`, indexed | 126.09 | 5.60 | 329,883 | 34,786 |
-| 1,024 × `k:id`, indexed | 47,956.17 | 88.40 | 61,019,376 | 602,730 |
-| 1,024 × `k:id`, detached | 48,714.45 | 101.22 | 61,019,657 | 603,011 |
-| 1,024 distinct keys, indexed | 109.33 | 110.69 | 840,102 | 840,102 |
-| Profile, indexed | 1.625 | 1.666 | 14,294 | 14,294 |
+| 2 × `k:id`, indexed | 0.813 | 0.625 | 5,178 | 4,594 |
+| 64 × `k:id`, indexed | 156.32 | 6.54 | 329,883 | 34,786 |
+| 1,024 × `k:id`, indexed | 60,010.99 | 102.70 | 61,019,376 | 602,730 |
+| 1,024 × `k:id`, detached | 59,570.24 | 120.54 | 61,019,657 | 603,011 |
+| 1,024 distinct keys, indexed | 134.84 | 127.70 | 840,102 | 840,102 |
+| Profile, indexed | 2.062 | 1.938 | 14,294 | 14,294 |
+
+The speedup for 1,024 indexed repeats ranged from 554× to 639× across
+the six pairs. Timings varied between processes. The distinct-key and
+Profile controls allocated the same number of bytes in both revisions.
 
 The wide repeated group still costs 3,074 syntax units, 523,776 candidate
 units and 523,776 field pairs. Only direct groups of the same resolved
