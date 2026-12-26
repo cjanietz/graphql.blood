@@ -100,6 +100,14 @@ fn Registry.coordinate(reg: Registry, id: u64) -> str {
     "${owner.name}.${e.name}"
 }
 
+fn Declaration.is_required_input(d: Declaration) -> bool { d.owner.registry.entries[d.id].required_input }
+
+// A saturated count cannot prove that all required inputs were supplied.
+fn Declaration.all_required_supplied(d: Declaration, supplied: u64) -> bool {
+    let count = d.owner.registry.entries[d.id].required_input_count
+    count != std.u32.MAX && supplied == count.to_u64()
+}
+
 // Only definitions, fields and their arguments are declaration containers.
 // The data and registry are disjoint, so growing the registry cannot move a node.
 priv fn contribute(data: Syntax, mut reg: Registry, mut c: Checks, owner: u64, site: Site) {
@@ -143,6 +151,11 @@ priv fn contribute(data: Syntax, mut reg: Registry, mut c: Checks, owner: u64, s
         }
         if role == .Interfaces { insert_member(mut reg.entries[owner].interfaces, key.to_owned(), id) }
         else { insert_member(mut reg.entries[owner].members, key.to_owned(), id) }
+        if graphql.ast.required(child.syntax()) == .Some(true) {
+            reg.entries[id].required_input = true
+            let count = reg.entries[owner].required_input_count
+            reg.entries[owner].required_input_count = count.saturating_add(1)
+        }
         contribute(data, mut reg, mut c, id, child_site)
     }
 }
