@@ -169,7 +169,17 @@ fn bound_type(node: view graphql.Node, move target: Declaration) -> TypeRef {
 
 pub fn Declaration.type_ref(move d: Declaration) -> Option<TypeRef> {
     let .Some(id) = d.owner.registry.entries[d.id].target else { return .None }
-    let .Some(node) = graphql.ast.type_ref(d.located().syntax()) else { return .None }
+    let syntax: view graphql.Node = d.located().syntax()
+    // A field's single return type normally precedes only its directives.
+    // Compatible imports can append a synthetic argument, so check the role.
+    if syntax.kind == .FieldDefinition {
+        let trailing = d.application_count()
+        if trailing < syntax.children.len() {
+            let candidate: view graphql.Node = syntax.children[syntax.children.len() - trailing - 1]
+            if candidate.role == .Type { syntax = candidate }
+        }
+    }
+    let .Some(node) = graphql.ast.type_ref(syntax) else { return .None }
     .Some(TypeRef { node, target: Declaration { owner: d.owner, id } })
 }
 
