@@ -204,9 +204,10 @@ pub fn Declaration.application_at(move d: Declaration, i: u64) -> Option<graphql
 
 pub fn Declaration.location_at(move d: Declaration, index: u64) -> Option<graphql.LocatedNode> {
     let n = d.located()
+    let node: view graphql.Node = n.syntax()
     let count = 0u64
-    for i in 0..n.syntax().children.len() {
-        if n.syntax().children[i].role != .Locations { continue }
+    for i in 0..node.children.len() {
+        if node.children[i].role != .Locations { continue }
         if count == index { return .Some(n.indexed(i)) }
         count += 1
     }
