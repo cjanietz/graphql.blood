@@ -104,7 +104,59 @@ test "compiler interface field deprecation" {
     }
 }
 
+// Reference the original two-list walk, including the comparison that
+// finds a match or passes the singleton.
+priv fn linear_overlap(v: SchemaView, first: str, second: str, mut work: u64) -> Option<bool> {
+    let .Some(a) = v.possible_types(first) else { return .Some(false) }
+    if first == second { return .Some(true) }
+    let .Some(b) = v.possible_types(second) else { return .Some(false) }
+    let i = 0u64
+    let j = 0u64
+    while a.at(i) is .Some(left) && b.at(j) is .Some(right) {
+        if work == 0 { return .None }
+        work -= 1
+        if left.name() == right.name() { return .Some(true) }
+        if left.name().cmp(right.name()) == .Less { i += 1 } else { j += 1 }
+    }
+    .Some(false)
+}
+
+priv fn check_overlap(v: SchemaView, first: str, second: str) needs { std.test.Asserts } {
+    let unlimited = 18446744073709551615u64
+    assert linear_overlap(v, first, second, mut unlimited) == .Some(v.overlaps(first, second))
+    for budget in 0..20 {
+        let expected = budget
+        let actual = budget
+        let result = linear_overlap(v, first, second, mut expected)
+        assert v.bounded_overlap(first, second, mut actual) == result
+        assert actual == expected
+    }
+}
+
+priv fn overlap_budgets() needs { std.test.Asserts } {
+    // Alternate members and nonmembers in reverse declaration order so
+    // every hit and every gap in the sorted list has a concrete probe.
+    let sdl = "type Query { node: Node } interface Node { id: ID } interface Empty { id: ID }
+        union One = T117 union Pair = T100 | T133"
+    let probes: Vec<str> = ["Node", "One", "Pair", "Empty", "ID", "Missing"]
+    for i in 0..35 {
+        let name = "T${134 - i}"
+        let clause = if i % 2 == 1 { "implements Node" } else { "" }
+        sdl.push(" type $name $clause { id: ID }")
+        probes.push(move name)
+    }
+    let .Ok(s) = checked(sdl) else { assert false
+        return }
+    for first in ["Node", "Empty", "ID", "Missing"] {
+        for second in probes {
+            check_overlap(s.view(), first, second)
+            check_overlap(s.view(), second, first)
+        }
+    }
+}
+
 test "compiler sorted possible objects and overlap" {
+    overlap_budgets()
     let a = "interface Node { id: ID } interface Resource implements Node { id: ID }
         interface Empty { name: String } type User implements Node { id: ID } union Search = User"
     let b = "extend union Search = Post type Query { results: Search }

@@ -294,6 +294,25 @@ pub fn SchemaView.overlaps(v: SchemaView, first: str, second: str) -> bool {
     v.bounded_overlap(first, second, mut work) ?? false
 }
 
+// Against a singleton, the merge skips every smaller name. Use a lower
+// bound within the remaining budget and charge exactly the skipped prefix.
+// The merge still handles the first equal or greater name, if any.
+priv fn Declarations.skip_before(list: Declarations, id: u64, mut work: u64) -> u64 {
+    // Keep short scans and early hits on the linear path.
+    let lo = 8u64
+    let hi = std.num.min(list.len(), work)
+    if hi <= lo || list.ids[0] == id { return 0 }
+    let entries = list.owner.registry.entries
+    let name = entries[id].name
+    if entries[list.ids[lo - 1]].name.cmp(name) != .Less { return 0 }
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if entries[list.ids[mid]].name.cmp(name) == .Less { lo = mid + 1 } else { hi = mid }
+    }
+    work -= lo
+    lo
+}
+
 // Each nontrivial membership comparison consumes one validation work unit.
 fn SchemaView.bounded_overlap(v: SchemaView, first: str, second: str, mut work: u64) -> Option<bool> {
     let .Some(a) = v.possible_types(first) else { return .Some(false) }
@@ -301,6 +320,8 @@ fn SchemaView.bounded_overlap(v: SchemaView, first: str, second: str, mut work: 
     let .Some(b) = v.possible_types(second) else { return .Some(false) }
     let i = 0u64
     let j = 0u64
+    if b.len() == 1 { i = a.skip_before(b.ids[0], mut work) }
+    else if a.len() == 1 { j = b.skip_before(a.ids[0], mut work) }
     while i < a.len() && j < b.len() {
         if work == 0 { return .None }
         work -= 1
