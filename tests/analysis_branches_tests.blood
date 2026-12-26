@@ -177,6 +177,14 @@ test "analysis discriminator coverage" {
     check_keys(s, "$op { pet @include(if: $$show) { ...F } } fragment F on Pet { ... { kind: __typename } }",
         .Some(.Unrestricted))
     check_keys(s, "{ pet { ... on Dog { kind: __typename } ... on Cat { kind: __typename } } }", .Some(.KnownTypes))
+    // The last root has the same guard as the third. Only the normal
+    // coverage walk can reach it through the concrete type conditions.
+    check_keys(s, "query Q($$x:Boolean! $$y:Boolean! $$z:Boolean!) {
+        pet @include(if: $$x) { ...F }
+        pet @include(if: $$y) { ...G }
+        pet @include(if: $$z) { ...F }
+        pet @include(if: $$z) { ... on Dog { ...F } ... on Cat { ...F } }
+    } fragment F on Pet { ...G } fragment G on Pet { kind: __typename }", .Some(.KnownTypes))
     check_keys(s, "{ pet { ... on Dog { kind: __typename } ... on Cat { type: __typename } } }", .None)
     check_keys(s, "{ pet { ... on Dog { __typename: bark } ... on Cat { __typename: meow } } }", .None)
     check_keys(s, "{ pet { ... on Dog { bark } } }", .None)

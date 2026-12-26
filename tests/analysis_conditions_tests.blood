@@ -269,13 +269,14 @@ test "analysis mutation encounter order" {
 test "analysis parent coverage through regrouped paths" {
     let .Ok(s) = condition_schema() else { assert false
         return }
-    // The parent joins (x OR y) OR z. The shared fragment reaches id as
-    // (x OR z) OR y. Every parent occurrence selects id unconditionally.
+    // The parent joins (x OR y) OR z. The fields join (x OR z) OR y,
+    // both across two sites (id) and through a shared fragment (a, b).
     let .Ok(t) = graphql.parse("query Q($$x:Boolean! $$y:Boolean! $$z:Boolean!) {
         viewer @include(if: $$x) { ...F }
-        viewer @include(if: $$y) { id name }
+        viewer @include(if: $$y) { id name ...Shared }
         viewer @include(if: $$z) { ...F }
-    } fragment F on User { id }") else { assert false
+    } fragment F on User { id ...Shared }
+      fragment Shared on User { a:id b:id }") else { assert false
         return }
     let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
         return }
@@ -284,6 +285,9 @@ test "analysis parent coverage through regrouped paths" {
     let .Some(user) = viewer(p.result()) else { assert false
         return }
     assert user.field("id") is .Some(id) && id.presence() is .Always && id.occurrence_count() == 2
+    for key in ["a", "b"] {
+        assert user.field(key) is .Some(f) && f.presence() is .Always && f.occurrence_count() == 1
+    }
     assert user.field("name") is .Some(name) && name.presence() is .Conditional(c)
         && c.variable() is .Some(y) && y.name() == "y"
 }
