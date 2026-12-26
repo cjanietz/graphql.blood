@@ -1,0 +1,115 @@
+namespace graphql.analyze
+
+// Dependencies describe the written operation even when a selection
+// cannot contribute a response field for any current concrete object.
+priv struct DependencyTable {
+    operation: u64
+    spreads: Vec<graphql.SpreadEdge> = []
+    deprecated: Vec<u64> = []
+    unchecked: Vec<u64> = []
+}
+
+@derive(Copy)
+pub struct Dependencies { priv plan: view OperationPlan }
+
+pub fn OperationPlan.dependencies(p: OperationPlan) -> Dependencies { Dependencies { plan: p } }
+
+pub fn Dependencies.deprecated_count(d: Dependencies) -> u64 { d.plan.deps.deprecated.len() }
+
+pub fn Dependencies.deprecated_at(move d: Dependencies, i: u64) -> Option<graphql.validate.DeprecatedUse> {
+    let .Some(id) = d.plan.deps.deprecated.get_cloned(i) else { return .None }
+    .Some(d.plan.doc.deprecated_uses()[id])
+}
+
+pub fn Dependencies.unchecked_count(d: Dependencies) -> u64 { d.plan.deps.unchecked.len() }
+
+pub fn Dependencies.unchecked_at(move d: Dependencies, i: u64) -> Option<view graphql.validate.UncheckedLiteral> {
+    let .Some(id) = d.plan.deps.unchecked.get_cloned(i) else { return .None }
+    d.plan.doc.unchecked_literals().get_view(id)
+}
+
+@derive(Copy)
+pub struct Fragments { priv plan: view OperationPlan }
+
+pub fn Dependencies.fragments(move d: Dependencies) -> Fragments { Fragments { plan: d.plan } }
+pub fn Fragments.len(f: Fragments) -> u64 { f.plan.doc.reader().reached[f.plan.deps.operation].len() }
+
+pub fn Fragments.at(move f: Fragments, i: u64) -> Option<graphql.LocatedNode> {
+    let .Some(id) = f.plan.doc.reader().reached[f.plan.deps.operation].get_cloned(i) else { return .None }
+    .Some(f.plan.doc.reader().definitions[id].at)
+}
+
+@derive(Copy)
+pub struct Spreads { priv plan: view OperationPlan }
+
+pub struct SpreadUse {
+    pub source: graphql.LocatedNode
+    pub selection: graphql.LocatedNode
+    pub target: graphql.LocatedNode
+}
+
+pub fn Dependencies.spreads(move d: Dependencies) -> Spreads { Spreads { plan: d.plan } }
+pub fn Spreads.len(s: Spreads) -> u64 { s.plan.deps.spreads.len() }
+
+pub fn Spreads.at(move s: Spreads, i: u64) -> Option<SpreadUse> {
+    let .Some(edge) = s.plan.deps.spreads.get_cloned(i) else { return .None }
+    let r = s.plan.doc.reader()
+    .Some(SpreadUse {
+        source: r.definitions[edge.source].at, target: r.definitions[edge.target].at,
+        selection: s.plan.doc.spread_site(edge)
+    })
+}
+
+priv fn dependencies(doc: graphql.validate.ValidatedDocument, id: u64, mut b: Budget)
+    -> DependencyTable fails { Limit } {
+    let r = doc.reader()
+    let deps = DependencyTable { operation: id }
+    // Validation used the same depth-first walk. A first visit must be
+    // the next entry in its unique list, so no second visited set is needed.
+    let reached = r.reached[id]
+    let next = 0u64
+    let walk = graphql.spread_walk(id)
+    while doc.next_spread(mut walk) is .Some(edge) {
+        let at = doc.spread_site(edge)
+        if b.left.max_spreads == 0 {
+            b.exceeded(at.child(.Name) ?? at, "SPREAD_LIMIT", "Spread limit exceeded")?
+        }
+        b.left.max_spreads -= 1
+        b.record(at)?
+        deps.spreads.push(edge)
+        let first = next < reached.len() && reached[next] == edge.target
+        if first {
+            let definition = r.definitions[edge.target].at
+            b.work(definition)?
+            b.record(definition)?
+            next += 1
+        }
+        walk.follow(edge, first)
+    }
+    // Definition ranges in the validated owner avoid scanning sibling
+    // operations. Sort only retained ordinals to recover validation order.
+    for i in 0..(reached.len() + 1) {
+        let current = if i == 0 { id } else { reached[i - 1] }
+        let def = r.definitions[current]
+        let last = current + 1 == r.definitions.len()
+        let end = if last { doc.deprecated_uses().len() } else { r.definitions[current + 1].first_deprecated }
+        for j in def.first_deprecated..end {
+            let at = doc.deprecated_uses()[j].at
+            b.work(at)?
+            b.record(at)?
+            deps.deprecated.push(j)
+        }
+        // Strict validation clears the list after running its checker.
+        if doc.unchecked_literals().is_empty() { continue }
+        let stop = if last { doc.unchecked_literals().len() } else { r.definitions[current + 1].first_unchecked }
+        for j in def.first_unchecked..stop {
+            let at = doc.unchecked_literals()[j].at
+            b.work(at)?
+            b.record(at)?
+            deps.unchecked.push(j)
+        }
+    }
+    deps.deprecated.sort_by { a, b => a.cmp(b) }
+    deps.unchecked.sort_by { a, b => a.cmp(b) }
+    move deps
+}

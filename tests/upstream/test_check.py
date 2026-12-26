@@ -1,10 +1,36 @@
 import unittest
 from check import (audit, evidence, coverage, schema_evidence, printer_evidence,
                    compiler_evidence, FAMILIES, PRINTER_CASES, COMPILER_CASES,
-                   validation_evidence, VALIDATION_RULES, VALIDATION_CASES, VALIDATION_REGRESSIONS)
+                   validation_evidence, VALIDATION_RULES, VALIDATION_CASES, VALIDATION_REGRESSIONS,
+                   analysis_evidence, ANALYSIS_CASES)
 
 
 class Audit(unittest.TestCase):
+    def test_analysis_controls(self):
+        prefix = 'graphql.analyze.analysis '
+        names = [name for cases in ANALYSIS_CASES.values() for name in cases]
+        self.assertEqual(len(ANALYSIS_CASES), 5)
+        self.assertEqual(len(set(names)), 41)
+        rows = [dict(name=prefix + name, cached=False, observation=dict(stop='Complete', ran=1))
+                for name in names]
+        validators = [dict(rows[0], name='graphql.validate.validation ' + name) for name in VALIDATION_CASES]
+        self.assertEqual(analysis_evidence(dict(choices=rows + validators)), [])
+        extra = dict(rows[0], name=prefix + 'extra')
+        self.assertEqual(analysis_evidence(dict(choices=rows + [extra])), ['analysis: unlisted extra'])
+        for group, cases in ANALYSIS_CASES.items():
+            with self.subTest(capability=group):
+                name = cases[0]
+                target = dict(rows[0], name=prefix + name)
+                remaining = [row for row in rows if row != target] + validators
+                self.assertEqual(validation_evidence(dict(choices=remaining)), [])
+                missing = [f'analysis: missing or failed {name}']
+                self.assertEqual(analysis_evidence(dict(choices=remaining)), missing)
+                self.assertEqual(analysis_evidence(dict(choices=rows + [target])), [f'analysis: duplicate {name}'])
+                for stop, ran, cached in [('Skipped', 0, False), ('Failed', 1, False),
+                                          ('Complete', 1, True), ('Complete', 0, False)]:
+                    result = dict(target, cached=cached, observation=dict(stop=stop, ran=ran))
+                    self.assertEqual(analysis_evidence(dict(choices=remaining + [result])), missing)
+
     def test_validation_controls(self):
         self.assertEqual(len(set(VALIDATION_RULES)), 27)
         self.assertEqual(len(set(VALIDATION_REGRESSIONS)), 6)

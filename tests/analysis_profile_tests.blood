@@ -1,0 +1,76 @@
+namespace graphql.analyze
+
+priv fn check_profile(v: view graphql.validate.ValidatedDocument, real: bool) needs { std.test.Asserts } {
+    let .Ok(p) = operation(v, .Named("Profile"), Options {}) else { assert false
+        return }
+    assert p.header().name() == .Some("Profile") && p.header().kind() == "query"
+    assert p.variables().len() == 2 && p.variables().at(0) is .Some(id) && id.type_ref().text() == "ID!"
+    let .Some(first) = p.variables().named("first") else { assert false
+        return }
+    assert first.type_ref().text() == "Int!" && first.required() && first.use_count() == 1
+    assert first.use_at(0) is .Some(u) && u.declaration() is .Some(arg) && arg.coordinate() == .Some("User.posts(first:)")
+    let .Some(q) = p.result().branch("Query") else { assert false
+        return }
+    assert q.len() == 1 && q.field("user") is .Some(field) && field.type_ref().text() == "User"
+        && field.presence() is .Always
+    let .Some(user) = children(q, "user", "User") else { assert false
+        return }
+    let keys = ["name","label","posts"]
+    let coords = ["User.name","User.nickname","User.posts"]
+    let types = ["String!","String","[Post!]!"]
+    assert user.len() == 3
+    for i in 0..3 {
+        let .Some(f) = user.at(i) else { assert false
+            return }
+        assert f.key() == keys[i] && f.type_ref().text() == types[i]
+        assert f.presence() is .Always
+        assert f.declaration().coordinate() is .Some(c) && c == coords[i]
+        let origin = if i == 0 { "root.graphqls" } else { "posts.graphqls" }
+        assert f.declaration().origin() is .Source { name, .. } && name == origin
+        assert f.occurrence_at(0) is .Some(o) && o.site().original().is_some() == real
+    }
+    assert user.field("label") is .Some(label) && label.name() == "nickname" && label.type_ref().nullable()
+    assert user.field("posts") is .Some(posts) && posts.type_ref().element_type() is .Some(item) && !item.nullable()
+    assert children(user, "posts", "Post") is .Some(post) && post.len() == 1 &&
+        post.field("title") is .Some(title) && title.type_ref().text() == "String!" && title.presence() is .Always
+        && title.declaration().coordinate() == .Some("Post.title")
+}
+
+priv fn snapshot(n: graphql.Node) -> str {
+    let out = ""
+    graphql.snapshot(n, mut out)
+    move out
+}
+
+test "analysis Profile acceptance" {
+    let expected = graphql.print.profile_text()
+    let root = graphql.print.profile_document("label")
+    let before = snapshot(root)
+    let .Ok(index) = indexed([file("profile.graphql", expected)]) else { assert false
+        return }
+    let .Some(source) = index.sources().at(0) else { assert false
+        return }
+    let original = snapshot(source.tree().root)
+    for reverse in [false, true] {
+        let files: Vec<graphql.SourceInput> = [
+            file("root.graphqls", "type Query { user(id: ID!): User } type User { name: String! }"),
+            file("posts.graphqls", "extend type User { nickname: String posts(first: Int!): [Post!]! } type Post { title: String! }")
+        ]
+        if reverse { files.reverse() }
+        let .Ok(s) = compile_files(files) else { assert false
+            return }
+        let .Ok(a) = validated(s, .Indexed(index)) else { assert false
+            return }
+        let .Ok(b) = validated(s, .Detached(root)) else { assert false
+            return }
+        check_profile(a, true)
+        check_profile(b, false)
+    }
+    let .Ok(text) = graphql.print.operation(.Indexed(index), .Sole, graphql.print.Options {}) else { assert false
+        return }
+    let .Ok(copy) = graphql.print.operation(.Detached(root), .Sole, graphql.print.Options {}) else { assert false
+        return }
+    assert graphql.print.format_version() == 1 && text.len() == 111 && text == copy && text == expected
+    assert std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text))) == "aec18ba82ca5ba9abe070f470ce3c037f9efe1527a3b253a7e9346831cb1e9f6"
+    assert snapshot(root) == before && snapshot(source.tree().root) == original
+}

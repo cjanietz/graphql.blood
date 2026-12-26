@@ -1,0 +1,222 @@
+namespace graphql.analyze
+
+priv fn result_for(move p: SelectionShape, key: str) -> Option<SelectionShape> from { p } {
+    let .Some(q) = p.at(0) else { return .None }
+    let .Some(f) = q.field(key) else { return .None }
+    f.children()
+}
+
+test "analysis intersecting branch conditions" {
+    let .Ok(s) = schema_for("type Query { a: A empty: Empty }
+        interface A { id: ID } interface B { id: ID } interface C { value: String }
+        interface Empty { name: String }
+        type Z implements B & C { id: ID value: String }
+        type Y implements A & B { id: ID }
+        type X implements A & C { id: ID value: String }") else { assert false
+        return }
+    let .Ok(t) = graphql.parse("{ a { ... on B { ... on C { value } } ... { ... on X { id } } } empty { name } }") else {
+        assert false
+        return
+    }
+    let .Ok(doc) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    let .Ok(p) = sole(doc) else { assert false
+        return }
+    let .Some(a) = result_for(p.result(), "a") else { assert false
+        return }
+    assert a.len() == 2 && a.definition().name() == "A" && a.branch("Z").is_none()
+    assert a.at(0) is .Some(x) && x.object().name() == "X" && x.len() == 1 && x.field("id").is_some()
+    assert a.at(1) is .Some(y) && y.object().name() == "Y" && y.len() == 0
+    assert a.branch("X") is .Some(obj) && obj.field("value").is_none()
+    let .Some(empty) = result_for(p.result(), "empty") else { assert false
+        return }
+    assert empty.definition().name() == "Empty" && empty.len() == 0 && empty.at(0).is_none()
+    // The dependency graph still sees the syntactically referenced field.
+    assert p.dependencies().references().named("C.value").is_some()
+}
+
+test "analysis concrete field covariance" {
+    let .Ok(s) = schema_for("schema { query: Read } scalar Body scalar Extra
+        type Read { node: Node other: Node extra: Extra }
+        interface Node { id: ID author: Node }
+        type Post implements Node { id: ID! author: User! body: Body next: Post }
+        type User implements Node { id: ID author: Node }") else { assert false
+        return }
+    let text = "query Read { node { ...F ... on Post { body } } other { ...F } meta: __type(name: \"Post\") { name } }
+                query Sibling { extra }
+                fragment F on Node { id author { id } __typename }"
+    let .Ok(index) = indexed([file("select", text)]) else { assert false
+        return }
+    let .Ok(v) = validated(s, .Indexed(index)) else { assert false
+        return }
+    let .Ok(p) = operation(v, .Named("Read"), Options {}) else { assert false
+        return }
+    let .Some(node) = result_for(p.result(), "node") else { assert false
+        return }
+    for name in ["Post","User"] {
+        let .Some(branch) = node.branch(name) else { assert false
+            return }
+        let .Some(id) = branch.field("id") else { assert false
+            return }
+        let .Some(site) = id.occurrence_at(0) else { assert false
+            return }
+        assert site.declaration() is .Some(d) && d.coordinate() == .Some("Node.id")
+            && d.type_ref() is .Some(t) && t.text() == "ID"
+        assert id.type_ref().text() == (if name == "Post" { "ID!" } else { "ID" })
+        assert id.declaration().coordinate() == .Some("$name.id")
+        let .Some(author) = branch.field("author") else { assert false
+            return }
+        let .Some(child) = author.children() else { assert false
+            return }
+        if name == "Post" {
+            assert author.type_ref().text() == "User!" && child.len() == 1 && child.branch("Post").is_none()
+        } else { assert child.len() == 2 && author.type_ref().text() == "Node" }
+        assert branch.field("__typename") is .Some(tn) && tn.declaration().coordinate() == .Some("$name.__typename")
+    }
+    let refs = p.dependencies().references()
+    assert refs.named("Read.__type") is .Some(meta) && meta.declaration().type_ref() is .Some(mt) && mt.text() == "__Type"
+    assert refs.named("Read.__type(name:)").is_some() && refs.named("Node.__typename").is_some()
+    assert refs.named("Node.author") is .Some(w) && w.use_count() == 1 && w.use_at(0) is .Some(a) && a.kind == .Written
+    assert refs.named("Post.author") is .Some(d) && d.use_count() == 1 && d.use_at(0) is .Some(b) && b.kind == .Concrete
+    assert refs.named("Post.__typename").is_some() && refs.named("User.__typename").is_some()
+    assert refs.named("Post.body").is_some() && refs.named("Body").is_some()
+    assert refs.named("Extra").is_none() && refs.named("Post.next").is_none()
+    assert refs.named("Post") is .Some(post) && post.use_at(0) is .Some(written)
+        && written.kind == .Written && written.at.original() == .Some("Post")
+    let .Some(user) = refs.named("User") else { assert false
+        return }
+    let signatures = 0u64
+    for i in 0..user.use_count() {
+        if user.use_at(i) is .Some(use) && use.kind == .ConcreteSignature {
+            assert use.at.original() == .Some("author { id }")
+            signatures += 1
+        }
+    }
+    assert signatures == 1
+}
+
+priv fn pet_schema() -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    schema_for("type Query { pet: Pet } union Pet = Dog | Cat
+        type Dog { bark: String dogNote: Note } type Cat { meow: String catNote: Note other: String! }
+        type Note { title: String text: String }")
+}
+
+test "analysis exclusive nested aliases" {
+    let .Ok(s) = pet_schema() else { assert false
+        return }
+    let dog = "... on Dog { sound: bark item: dogNote { ...D } }"
+    let cat = "... on Cat { sound: meow item: catNote { ...C } }"
+    for parts in ["$dog $cat", "$cat $dog"] {
+        let q = "{ pet { $parts } } fragment D on Note { value: title } fragment C on Note { value: text }"
+        let .Ok(t) = graphql.parse(q) else { assert false
+            return }
+        let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+            return }
+        let .Ok(p) = sole(v) else { assert false
+            return }
+        let .Some(pet) = result_for(p.result(), "pet") else { assert false
+            return }
+        let names = ["Cat","Dog"]
+        let calls = ["Cat.meow","Dog.bark"]
+        let notes = ["Note.text","Note.title"]
+        for i in 0..2 {
+            let .Some(branch) = pet.at(i) else { assert false
+                return }
+            assert branch.object().name() == names[i] && branch.len() == 2
+            assert branch.field("sound") is .Some(f) && f.declaration().coordinate() is .Some(c) && c == calls[i]
+            let .Some(note) = children(branch, "item", "Note") else { assert false
+                return }
+            assert note.len() == 1 && note.field("value") is .Some(n) && n.occurrence_count() == 1
+                && n.declaration().coordinate() is .Some(c) && c == notes[i]
+        }
+    }
+    let .Ok(bad) = graphql.parse("{ pet { ... on Dog { sound: bark } ... on Cat { sound: other } } }") else {
+        assert false
+        return
+    }
+    let .Err(report) = validated(s, .Detached(bad.root)) else { assert false
+        return }
+    assert report.issues()[0].code == "FIELD_CONFLICT"
+}
+
+priv fn check_keys(s: view graphql.schema.Schema, text: str, expected: Option<Coverage>) needs { std.test.Asserts } {
+    let .Ok(t) = graphql.parse(text) else { assert false
+        return }
+    let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    let .Ok(before) = graphql.print.operation(.Detached(t.root), .Sole, graphql.print.Options {}) else { assert false
+        return }
+    let .Ok(p) = sole(v) else { assert false
+        return }
+    let .Some(pet) = result_for(p.result(), "pet") else { assert false
+        return }
+    if expected is .Some(coverage) {
+        assert pet.discriminator_count() == 1 && pet.discriminator_at(0) is .Some(key)
+            && key.key == "kind" && key.coverage == coverage
+        for i in 0..pet.len() {
+            assert pet.at(i) is .Some(branch) && branch.field("kind") is .Some(f) && f.name() == "__typename"
+                && f.type_ref().text() == "String!" && f.presence() is .Always
+        }
+    } else { assert pet.discriminator_count() == 0 }
+    assert pet.discriminator_at(pet.discriminator_count()).is_none()
+    if pet.branch("Cat") is .Some(cat) && cat.field("detail") is .Some(detail) {
+        assert detail.presence() is .Conditional(_)
+    }
+    let .Ok(after) = graphql.print.operation(.Detached(t.root), .Sole, graphql.print.Options {}) else { assert false
+        return }
+    assert before == after
+}
+
+test "analysis discriminator coverage" {
+    let .Ok(s) = pet_schema() else { assert false
+        return }
+    let op = "query Q($$show: Boolean!)"
+    let detail = "detail: __typename @include(if: $$show)"
+    check_keys(s, "$op { pet { kind: __typename $detail } }", .Some(.Unrestricted))
+    check_keys(s, "$op { pet { $detail } }", .None)
+    check_keys(s, "$op { pet @include(if: $$show) { ...F } } fragment F on Pet { ... { kind: __typename } }",
+        .Some(.Unrestricted))
+    check_keys(s, "{ pet { ... on Dog { kind: __typename } ... on Cat { kind: __typename } } }", .Some(.KnownTypes))
+    check_keys(s, "{ pet { ... on Dog { kind: __typename } ... on Cat { type: __typename } } }", .None)
+    check_keys(s, "{ pet { ... on Dog { __typename: bark } ... on Cat { __typename: meow } } }", .None)
+    check_keys(s, "{ pet { ... on Dog { bark } } }", .None)
+    let .Ok(empty) = schema_for("type Query { pet: Pet } interface Pet { name: String }") else { assert false
+        return }
+    check_keys(empty, "{ pet { kind: __typename } }", .None)
+    let .Ok(t) = graphql.parse("{ pet { ... on Cat { k: __typename }
+        z: __typename a: __typename ... on Dog { k: __typename } } }") else { assert false
+        return }
+    let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    let .Ok(before) = graphql.print.operation(.Detached(t.root), .Sole, graphql.print.Options {}) else {
+        assert false
+        return
+    }
+    let .Ok(plan) = sole(v) else { assert false
+        return }
+    let .Some(pet) = result_for(plan.result(), "pet") else { assert false
+        return }
+    assert pet.discriminator_count() == 3 && pet.discriminator_at(3).is_none()
+    assert pet.discriminator_at(0) is .Some(k) && k.key == "k" && k.coverage == .KnownTypes
+    assert pet.discriminator_at(1) is .Some(z) && z.key == "z" && z.coverage == .Unrestricted
+    assert pet.discriminator_at(2) is .Some(a) && a.key == "a" && a.coverage == .Unrestricted
+    assert graphql.print.operation(.Detached(t.root), .Sole, graphql.print.Options {}) is .Ok(after) && after == before
+}
+
+test "analysis subscription alias is not a discriminator" {
+    let .Ok(s) = schema_for("type Query { id: ID } type Subscription { updates: String }") else { assert false
+        return }
+    let .Ok(index) = indexed([file("sub", "subscription Watch { __typename: updates }")]) else { assert false
+        return }
+    let .Ok(v) = validated(s, .Indexed(index)) else { assert false
+        return }
+    let .Ok(before) = graphql.print.operation(.Indexed(index), .Sole, graphql.print.Options {}) else { assert false
+        return }
+    let .Ok(p) = sole(v) else { assert false
+        return }
+    assert p.result().discriminator_count() == 0 && p.result().at(0) is .Some(b)
+        && b.field("__typename") is .Some(f) && f.declaration().coordinate() == .Some("Subscription.updates")
+    let .Ok(after) = graphql.print.operation(.Indexed(index), .Sole, graphql.print.Options {}) else { assert false
+        return }
+    assert before == after
+}

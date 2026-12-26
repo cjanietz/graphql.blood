@@ -1,0 +1,289 @@
+namespace graphql.analyze
+
+priv fn condition_schema() -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    schema_for("directive @tag(value: String!) on FIELD type Query { viewer: User users: [User] }
+        type User { id: ID! name: String nickname: String }")
+}
+
+priv fn viewer(move p: SelectionShape) -> Option<TypeBranch> {
+    let .Some(q) = p.at(0) else { return .None }
+    children(q, "viewer", "User")
+}
+
+test "analysis symbolic inclusion" {
+    let .Ok(s) = condition_schema() else { assert false
+        return }
+    let body = "query Card($$show: Boolean! = false, $$hide: Boolean!, $$detail: Boolean!) {
+        viewer { ...F @include(if: $$show) } }
+        fragment F on User { ... @skip(if: $$hide) { name @include(if: $$detail) } }"
+    let .Ok(t) = graphql.parse(body) else { assert false
+        return }
+    let .Ok(doc) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    let .Ok(p) = sole(doc) else { assert false
+        return }
+    let .Some(user) = viewer(p.result()) else { assert false
+        return }
+    let .Some(name) = user.field("name") else { assert false
+        return }
+    let .Conditional(c) = name.presence() else { assert false
+        return }
+    assert c.kind() == .And && c.operand_count() == 2 && c.operand_at(2).is_none()
+    assert c.variable().is_none()
+    for hide in [true,false] {
+        for detail in [true,false] {
+            let vars = Map.new<str, bool>()
+            vars.insert("hide", hide)
+            vars.insert("detail", detail)
+            assert !evaluate(c, vars)
+            for show in [true,false] {
+                vars.insert("show", show)
+                assert evaluate(c, vars) == (show && !hide && detail)
+            }
+        }
+    }
+}
+
+test "analysis directive order and custom annotation" {
+    let .Ok(s) = condition_schema() else { assert false
+        return }
+    for dirs in ["@skip(if: $$a) @include(if: $$b)", "@include(if: $$b) @skip(if: $$a)"] {
+        let q = "query Q($$a: Boolean!, $$b: Boolean!) { viewer { name $dirs @tag(value: \"card\") } }"
+        let .Ok(t) = graphql.parse(q) else { assert false
+            return }
+        let .Ok(doc) = validated(s, .Detached(t.root)) else { assert false
+            return }
+        let .Ok(p) = sole(doc) else { assert false
+            return }
+        let .Some(user) = viewer(p.result()) else { assert false
+            return }
+        let .Some(name) = user.field("name") else { assert false
+            return }
+        assert name.occurrence_at(0) is .Some(o) && o.site().member(.Directives, "tag").is_some()
+        for a in [true,false] {
+            for b in [true,false] {
+                let vars = Map.new<str, bool>()
+                vars.insert("a", a)
+                vars.insert("b", b)
+                assert evaluate(name.guard(), vars) == (!a && b)
+            }
+        }
+    }
+}
+
+test "analysis repeated spread conditions" {
+    let .Ok(s) = condition_schema() else { assert false
+        return }
+    for parts in ["...Card @include(if: $$a) ...Card @skip(if: $$b)", "...Card @skip(if: $$b) ...Card @include(if: $$a)"] {
+        let q = "query Q($$a: Boolean! $$b: Boolean!) { viewer { $parts } } fragment Card on User { label: nickname }"
+        let .Ok(index) = indexed([file("q", q)]) else { assert false
+            return }
+        let .Ok(doc) = validated(s, .Indexed(index)) else { assert false
+            return }
+        let .Ok(p) = sole(doc) else { assert false
+            return }
+        let .Some(user) = viewer(p.result()) else { assert false
+            return }
+        let .Some(label) = user.field("label") else { assert false
+            return }
+        assert label.occurrence_count() == 1 && label.guard().kind() == .Or
+        let .Some(o) = label.occurrence_at(0) else { assert false
+            return }
+        assert o.container().incoming_count() == 2 && o.local_condition().kind() == .True
+        for a in [true,false] {
+            for b in [true,false] {
+                let vars = Map.new<str, bool>()
+                vars.insert("a", a)
+                vars.insert("b", b)
+                assert evaluate(o.guard(), vars) == (a || !b)
+                assert evaluate(label.guard(), vars) == (a || !b)
+            }
+        }
+    }
+    for parts in ["...F @skip(if: true) ...F","...F ...F @skip(if: true)"] {
+        let .Ok(t) = graphql.parse("{ viewer { $parts } } fragment F on User { id }") else { assert false
+            return }
+        let .Ok(doc) = validated(s, .Detached(t.root)) else { assert false
+            return }
+        let .Ok(p) = sole(doc) else { assert false
+            return }
+        assert viewer(p.result()) is .Some(user) && user.field("id") is .Some(id) && id.presence() is .Always
+    }
+}
+
+test "analysis child guard isolation" {
+    let .Ok(s) = condition_schema() else { assert false
+        return }
+    let body = "query Q($$show: Boolean!) { viewer { id } viewer @include(if: $$show) { label: nickname } }"
+    let .Ok(t) = graphql.parse(body) else { assert false
+        return }
+    let .Ok(doc) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    let .Ok(p) = sole(doc) else { assert false
+        return }
+    let .Some(user) = viewer(p.result()) else { assert false
+        return }
+    assert p.result().at(0) is .Some(q) && q.field("viewer") is .Some(f) && f.presence() is .Always
+        && f.type_ref().nullable()
+    assert user.field("id") is .Some(id) && id.presence() is .Always && !id.type_ref().nullable()
+    let .Some(label) = user.field("label") else { assert false
+        return }
+    let .Conditional(c) = label.presence() else { assert false
+        return }
+    assert c.variable() is .Some(v) && v.name() == "show" && label.type_ref().nullable()
+    for show in [true,false] {
+        let vars = Map.new<str, bool>()
+        vars.insert("show", show)
+        assert evaluate(c, vars) == show
+    }
+}
+
+test "analysis list parent relative presence" {
+    let .Ok(s) = condition_schema() else { assert false
+        return }
+    for extra in [false,true] {
+        let def = if extra { "$$b: Boolean!" } else { "" }
+        let rest = if extra { "users @include(if: $$b) { id name }" } else { "" }
+        let .Ok(t) = graphql.parse("query Q($$a: Boolean! $def) { users @include(if: $$a) { id } $rest }") else {
+            assert false
+            return
+        }
+        let .Ok(doc) = validated(s, .Detached(t.root)) else { assert false
+            return }
+        let .Ok(p) = sole(doc) else { assert false
+            return }
+        let .Some(q) = p.result().at(0) else { assert false
+            return }
+        let .Some(users) = q.field("users") else { assert false
+            return }
+        let .Some(user) = children(q, "users", "User") else { assert false
+            return }
+        assert users.type_ref().text() == "[User]" && users.presence() is .Conditional(_)
+        assert user.field("id") is .Some(id) && id.presence() is .Always
+        for a in [true,false] {
+            for b in [true,false] {
+                let vars = Map.new<str, bool>()
+                vars.insert("a", a)
+                vars.insert("b", b)
+                assert evaluate(users.guard(), vars) == (a || (extra && b))
+                if extra {
+                    assert user.field("name") is .Some(n) && n.presence() is .Conditional(c) && evaluate(c, vars) == b
+                }
+            }
+        }
+    }
+}
+
+test "analysis constant folds and common factors" {
+    let .Ok(s) = condition_schema() else { assert false
+        return }
+    let body = "query Q($$parent: Boolean!, $$x: Boolean!) {
+        viewer @include(if: $$x) { id }
+        viewer @skip(if: $$x) { id nickname }
+        viewer @include(if: $$x) { id }
+        users @include(if: $$parent) {
+            id @include(if: $$x) id @skip(if: $$x)
+            name @include(if: $$x) @skip(if: $$x)
+            ...F @include(if: false)
+        }
+    } fragment F on User { absent: id }"
+    let .Ok(t) = graphql.parse(body) else { assert false
+        return }
+    let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    let .Ok(p) = sole(v) else { assert false
+        return }
+    let .Some(q) = p.result().at(0) else { assert false
+        return }
+    assert q.field("viewer") is .Some(f) && f.presence() is .Always && f.occurrence_count() == 3
+    let .Some(u) = viewer(p.result()) else { assert false
+        return }
+    assert u.field("id") is .Some(id) && id.presence() is .Always
+    assert u.field("nickname") is .Some(n) && n.presence() is .Conditional(c) && c.kind() == .Not
+    let .Some(item) = children(q, "users", "User") else { assert false
+        return }
+    assert item.field("id") is .Some(id) && id.presence() is .Always && id.guard().kind() == .Variable
+    assert item.field("name") is .Some(name) && name.presence() is .Never && name.occurrence_count() == 1
+    assert item.field("absent") is .Some(a) && a.presence() is .Never && !a.type_ref().nullable()
+    assert p.dependencies().fragments().len() == 1 && p.dependencies().spreads().len() == 1
+}
+
+test "analysis expression record charges" {
+    let n = graphql.Node { kind: .Field }
+    let at = graphql.LocatedNode.synthetic(n)
+    for count in 0..8 {
+        let b = Budget { left: Options { max_records: count }, log: graphql.IssueLog { limit: 1 } }
+        let table = Expressions {}
+        try {
+            let a = intern(mut table, Expr { kind: .Variable, a: 0 }, at, mut b)?
+            let c = intern(mut table, Expr { kind: .Variable, a: 1 }, at, mut b)?
+            let opposite = negate(mut table, c, at, mut b)?
+            let result = combine(mut table, true, a, opposite, at, mut b)?
+            // Two variable records, one unary and one binary with their operands.
+            assert count == 7 && table.nodes.len() == 4 && b.left.max_records == 0
+            let same = combine(mut table, true, opposite, a, at, mut b)?
+            assert same == result && b.left.max_records == 0
+        } catch { Limit {} => {
+            assert count < 7 && b.log.count == 1
+            let expected = if count < 2 { count } else if count < 4 { 2u64 } else { 3u64 }
+            assert table.nodes.len() == expected
+        } }
+    }
+}
+
+test "analysis mutation encounter order" {
+    let .Ok(s) = schema_for("type Query { id: ID } type Mutation { save: String! erase: String! }") else {
+        assert false
+        return
+    }
+    let body = "mutation M($$early: Boolean!) { a: save @include(if: $$early) b: erase a: save }"
+    let .Ok(index) = indexed([file("write", body)]) else { assert false
+        return }
+    let .Ok(v) = validated(s, .Indexed(index)) else { assert false
+        return }
+    let .Ok(p) = sole(v) else { assert false
+        return }
+    let .Some(mutation) = p.result().branch("Mutation") else { assert false
+        return }
+    assert mutation.len() == 2 && mutation.occurrence_count() == 3
+    assert mutation.at(0) is .Some(a) && a.key() == "a" && a.presence() is .Always
+    assert mutation.at(1) is .Some(b) && b.key() == "b" && b.presence() is .Always
+    for early in [false,true] {
+        let vars = Map.new<str, bool>()
+        vars.insert("early", early)
+        let order = ""
+        for i in 0..mutation.occurrence_count() {
+            let .Some(o) = mutation.occurrence_at(i) else { assert false
+                return }
+            let .Some(f) = o.field() else { assert false
+                return }
+            if evaluate(o.guard(), vars) && !order.contains(f.key()) { order.push(f.key()) }
+        }
+        assert order == (if early { "ab" } else { "ba" })
+    }
+    let .Ok(printed) = graphql.print.operation(.Indexed(index), .Sole, graphql.print.Options {}) else { assert false
+        return }
+    assert printed == body
+}
+
+test "analysis parent coverage through regrouped paths" {
+    let .Ok(s) = condition_schema() else { assert false
+        return }
+    // The parent joins (x OR y) OR z. The shared fragment reaches id as
+    // (x OR z) OR y. Every parent occurrence selects id unconditionally.
+    let .Ok(t) = graphql.parse("query Q($$x:Boolean! $$y:Boolean! $$z:Boolean!) {
+        viewer @include(if: $$x) { ...F }
+        viewer @include(if: $$y) { id name }
+        viewer @include(if: $$z) { ...F }
+    } fragment F on User { id }") else { assert false
+        return }
+    let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    let .Ok(p) = sole(v) else { assert false
+        return }
+    let .Some(user) = viewer(p.result()) else { assert false
+        return }
+    assert user.field("id") is .Some(id) && id.presence() is .Always && id.occurrence_count() == 2
+    assert user.field("name") is .Some(name) && name.presence() is .Conditional(c)
+        && c.variable() is .Some(y) && y.name() == "y"
+}

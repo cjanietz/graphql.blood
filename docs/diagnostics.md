@@ -261,3 +261,35 @@ at the later key of the first comparison beyond the allowance.
 | `SUBSCRIPTION_ROOT_COUNT` | Subscription with zero or more than one applicable root response key. |
 | `SUBSCRIPTION_INTROSPECTION` | Underlying introspection name, including when aliased. |
 | `CONDITIONAL_SUBSCRIPTION_ROOT` | Root `@skip` or `@include` application, including on an inline fragment or repeated spread. |
+
+## Analysis issues
+
+`graphql.analyze.operation` reports a single failed decision through
+`DocumentReport`. A failed request publishes no partial plan and does
+not affect another request on the same validated document.
+
+| Code | Cause and primary site |
+| --- | --- |
+| `ANALYSIS_AMBIGUOUS_OPERATION` | `.Sole` on a collection with more than one operation. Synthetic. |
+| `ANALYSIS_OPERATION_NOT_FOUND` | No exact operation name for `.Named`. Synthetic, including an empty name. |
+| `SPREAD_LIMIT` | The first excess named fragment spread in the selected operation's traversal. |
+| `ANALYSIS_LIMIT` | Work or retained records exhausted at an executable site. The message names the allowance. |
+
+These errors have no parser kind. A detached site is synthetic even with
+copied byte ranges. Retained excerpts of indexed sites outlive their owners.
+With `max_issues: 0` the report has no issues and both `failed()` and
+`truncated()` are true. A successful call can also use zero issue capacity.
+
+With the [analysis limits](api.md#choosing-analysis-limits) for `{ id }`,
+reducing work to seven or records to nine points at the field `id`.
+Setting either allowance to zero points at the operation `{ id }`.
+Selection errors take precedence even with zero work.
+
+For a file `ops` containing `query A { ...F ...F } query B { ...F }`
+and a file `lib` containing `fragment F on Query { ...G } fragment G on Query { id }`,
+the first two spread visits in `A` reach `F` and then `G`. With
+`max_spreads: 2` the next visit fails at the second `F` in `ops`.
+The [retained report](../tests/analysis_limits_tests.blood) still returns
+`F` from `excerpt(0)`, span `[18, 19)` and line 1, column 19 from
+`position(0)` after the owners are released. Reversing the file order leaves
+the site unchanged. `B` succeeds at two visits and `A` succeeds at three.

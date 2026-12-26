@@ -1,0 +1,228 @@
+namespace graphql.analyze
+
+test "analysis spread sites and definitions" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    for reverse in [false, true] {
+        let files: Vec<graphql.SourceInput> = [
+            file("ops", "query Profile($$show: Boolean!) { ...Card ...Details @skip(if: true) ...Card } query Extra { ...Other }"),
+            file("lib", "fragment Name on Query { id @include(if: $$show) } fragment Card on Query { ...Name }
+                         fragment Other on Query { id } fragment Details on Query { ...Name }")
+        ]
+        if reverse { files.reverse() }
+        let .Ok(index) = indexed(files) else { assert false
+            return }
+        let .Ok(doc) = validated(s, .Indexed(index)) else { assert false
+            return }
+        let .Ok(p) = operation(doc, .Named("Profile"), Options { max_spreads: 5 }) else { assert false
+            return }
+        let .Some(op) = index.operation("Profile") else { assert false
+            return }
+        let .Ok(printed) = op.reachable(5, 1) else { assert false
+            return }
+        let defs = p.dependencies().fragments()
+        let .Some(show) = p.variables().named("show") else { assert false
+            return }
+        assert show.use_count() == 1 && show.definition().origin() is .Source { name, .. } && name == "ops"
+        let .Some(use) = show.use_at(0) else { assert false
+            return }
+        assert use.site().origin() is .Source { name, .. } && name == "lib"
+        assert use.declaration() is .Some(arg) && arg.coordinate() == .Some("@include(if:)")
+        assert p.dependencies().references().named("Query.id") is .Some(f) && f.use_count() == 1
+        assert defs.len() == 3 && defs.at(3).is_none()
+        let order = ["Card","Name","Details"]
+        for i in 0..3 {
+            let .Some(d) = defs.at(i) else { assert false
+                return }
+            assert graphql.ast.name(d.syntax()) is .Some(name) && name == order[i]
+            assert d.original() == printed[i].original()
+        }
+        let edges = p.dependencies().spreads()
+        assert edges.len() == 5 && edges.at(5).is_none()
+        let sources = ["Profile","Card","Profile","Details","Profile"]
+        let targets = ["Card","Name","Details","Name","Card"]
+        for i in 0..5 {
+            let .Some(e) = edges.at(i) else { assert false
+                return }
+            assert graphql.ast.name(e.source.syntax()) is .Some(n) && n == sources[i]
+            assert graphql.ast.name(e.target.syntax()) is .Some(n) && n == targets[i]
+            assert e.selection.child(.Directives).is_some() == (i == 2)
+            assert e.selection.position().is_some()
+        }
+        let .Ok(other) = operation(doc, .Named("Extra"), Options { max_spreads: 1 }) else { assert false
+            return }
+        assert other.dependencies().fragments().len() == 1
+        assert p.dependencies().spreads().len() == 5
+    }
+}
+
+test "analysis variable links in shared fragment" {
+    let .Ok(s) = schema_for("type Query { page(first: Int!): ID }") else { assert false
+        return }
+    let body = "query A($$n: Int! = 1) { ...F ...F } query B($$n: Int!) { ...F } fragment F on Query { page(first: $$n) }"
+    let .Ok(index) = indexed([file("operations", body)]) else { assert false
+        return }
+    let .Ok(doc) = validated(s, .Indexed(index)) else { assert false
+        return }
+    let .Ok(keep) = operation(doc, .Named("A"), Options {}) else { assert false
+        return }
+    assert operation(doc, .Named("B"), Options { max_spreads: 0 }).is_err()
+    for name in ["B","A"] {
+        let .Ok(p) = operation(doc, .Named(name), Options {}) else { assert false
+            return }
+        let vars = p.variables()
+        assert vars.len() == 1 && vars.named("N").is_none() && vars.at(1).is_none()
+        let .Some(n) = vars.named("n") else { assert false
+            return }
+        assert n.name() == "n" && n.type_ref().text() == "Int!" && n.required() == (name == "B")
+        assert n.use_count() == 1 && n.use_at(1).is_none()
+        let .Some(u) = n.use_at(0) else { assert false
+            return }
+        assert u.site().original() == .Some("$$n")
+        assert u.variable().definition().position() == n.definition().position()
+        assert u.expected_type() is .Some(t) && t.text() == "Int!" && !u.one_of_member()
+        assert u.declaration() is .Some(d) && d.coordinate() == .Some("Query.page(first:)")
+        if name == "A" { assert n.default_value() is .Some(v) && v.original() == .Some("1") }
+        else { assert n.default_value().is_none() }
+        assert keep.variables().at(0) is .Some(original) && !original.required()
+            && original.definition().position().is_some()
+    }
+    assert keep.result().at(0) is .Some(root) && root.field("page") is .Some(page)
+        && page.occurrence_at(0) is .Some(site) && site.site().original() == .Some("page(first: $$n)")
+}
+
+test "analysis input positions and defaults" {
+    let .Ok(s) = schema_for("directive @var on VARIABLE_DEFINITION
+        input Filter { names: [String] = [\"x\"] } input Key @oneOf { name: String }
+        type Query { search(filter: Filter, key: Key, limit: Int! = 2): ID }") else { assert false
+        return }
+    let .Ok(t) = graphql.parse("query Q($$flag: Boolean! = false @var, $$a: String = null,
+        $$b: String, $$k: String!, $$n: Int) { search(filter: {names: [$$a, $$b]}, key: {name: $$k}, limit: $$n)
+        @include(if: $$flag) }") else { assert false
+        return }
+    let .Ok(doc) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    let .Ok(p) = operation(doc, .Sole, Options {}) else { assert false
+        return }
+    let vars = p.variables()
+    let names = ["flag","a","b","k","n"]
+    let coords = ["@include(if:)","Filter.names","Filter.names","Key.name","Query.search(limit:)"]
+    let types = ["Boolean!","String","String","String","Int!"]
+    assert vars.len() == 5
+    for i in 0..5 {
+        let .Some(v) = vars.at(i) else { assert false
+            return }
+        assert v.name() == names[i] && v.required() == (i == 3)
+        if i == 0 {
+            assert v.default_value() is .Some(f) && f.syntax().value == "false"
+            assert v.definition().member(.Directives, "var").is_some()
+        } else if i == 1 { assert v.default_value() is .Some(n) && n.syntax().kind == .NullValue }
+        else { assert v.default_value().is_none() }
+        let .Some(u) = v.use_at(0) else { assert false
+            return }
+        assert u.one_of_member() == (i == 3)
+        assert u.declaration() is .Some(d) && d.coordinate() is .Some(c) && c == coords[i]
+        assert u.expected_type() is .Some(position) && position.text() == types[i]
+        if i == 4 { assert u.default_value() is .Some(limit) && limit.syntax().value == "2" }
+        else { assert u.default_value().is_none() }
+    }
+}
+
+test "analysis schema uses and explicit arguments" {
+    let .Ok(s) = schema_for("directive @tag(value: String!) repeatable on FIELD
+        scalar Hidden enum Color { RED BLUE } input Filter { color: Color }
+        type Query { search(filter: Filter, limit: Int = 10): ID hidden: Hidden next: Query }") else {
+        assert false
+        return
+    }
+    let text = "query Search { hits: search(filter: {color: RED}) @tag(value: \"a\") @tag(value: \"b\") }
+                query Extra { hidden }"
+    let .Ok(index) = indexed([file("operations", text)]) else { assert false
+        return }
+    let .Ok(v) = validated(s, .Indexed(index)) else { assert false
+        return }
+    let .Ok(p) = operation(v, .Named("Search"), Options {}) else { assert false
+        return }
+    let refs = p.dependencies().references()
+    for key in ["Query", "Query.search", "ID", "Query.search(filter:)", "Filter", "Filter.color", "Color",
+                "Color.RED", "@tag", "@tag(value:)", "String"] {
+        let .Some(ref) = refs.named(key) else { assert false
+            return }
+        assert ref.declaration().coordinate() is .Some(k) && k == key
+        assert ref.use_count() > 0 && ref.use_at(ref.use_count()).is_none()
+    }
+    assert refs.len() == 11 && refs.at(11).is_none() && refs.at(0) is .Some(root) && root.declaration().name() == "Query"
+    for absent in ["Query.next", "Query.hits", "Hidden", "Color.BLUE", "Query.search(limit:)", "Int"] {
+        assert refs.named(absent).is_none()
+    }
+    let .Some(tag) = refs.named("@tag") else { assert false
+        return }
+    assert tag.use_count() == 2
+    assert tag.use_at(0) is .Some(a) && a.at.original() == .Some("@tag(value: \"a\")") && a.kind == .Written
+    assert tag.use_at(1) is .Some(b) && b.at.original() == .Some("@tag(value: \"b\")")
+    let .Some(search) = refs.named("Query.search") else { assert false
+        return }
+    assert search.use_at(0) is .Some(u) && u.at.member(.Arguments, "limit").is_none()
+    assert search.declaration().member("limit") is .Some(d) && d.default_value() is .Some(n) && n.syntax().value == "10"
+    assert refs.named("ID") is .Some(id) && id.use_at(0) is .Some(sig) && sig.kind == .Signature
+}
+
+priv fn observations(s: view graphql.schema.Schema, move input: graphql.validate.Input, real: bool)
+    needs { std.test.Asserts } {
+    let opts = graphql.validate.Options { scalar_policy: .Opaque }
+    let .Ok(doc) = graphql.validate.document(s.view(), input, opts) else { assert false
+        return }
+    for name in ["B","A","C"] {
+        let .Ok(p) = operation(doc, .Named(name), Options {}) else { assert false
+            return }
+        let d = p.dependencies()
+        if name == "C" {
+            assert d.deprecated_count() == 0 && d.unchecked_count() == 0
+            continue
+        }
+        assert d.deprecated_count() == 1 && d.deprecated_at(1).is_none()
+        let .Some(old) = d.deprecated_at(0) else { assert false
+            return }
+        assert old.declaration.deprecation_reason() == .Some("use id")
+        assert old.at.original().is_some() == real && old.at.position().is_some() == real
+        let .Some(ref) = d.references().named("Query.nickname") else { assert false
+            return }
+        let .Some(usage) = ref.use_at(0) else { assert false
+            return }
+        if real {
+            assert usage.at.original() == .Some("label: nickname")
+            assert usage.at.origin() is .Source { name: file_name, .. } && file_name == "main.graphql"
+        } else {
+            assert usage.at.origin() == graphql.Origin.Synthetic
+            assert usage.at.original().is_none() && usage.at.position().is_none()
+        }
+        assert ref.declaration().origin() is .Source { name: owner, .. } && owner == "main.graphql"
+        assert ref.declaration().located().original() == .Some("nickname: String @deprecated(reason: \"use id\")")
+        let .Some(literal) = d.unchecked_at(0) else { assert false
+            return }
+        assert literal.scalar.name() == "Slug" && literal.at.syntax().value == "fragment"
+        assert literal.declaration is .Some(arg) && arg.coordinate() == .Some("Query.find(key:)")
+        if name == "A" {
+            assert d.unchecked_count() == 2 && d.unchecked_at(2).is_none()
+            assert d.unchecked_at(1) is .Some(u) && u.at.syntax().value == "default" && u.declaration.is_none() && u.variable.is_some()
+        } else { assert d.unchecked_count() == 1 }
+    }
+    assert doc.unchecked_literals().len() == 2 && doc.deprecated_uses().len() == 1
+}
+
+test "analysis scoped observations and origins" {
+    let .Ok(s) = compile_files([
+        file("base", "scalar Slug type Query { id: ID find(key: Slug): ID }"),
+        file("main.graphql", "extend type Query { nickname: String @deprecated(reason: \"use id\") }")
+    ]) else { assert false
+        return }
+    let text = "fragment Shared on Query { label: nickname find(key: \"fragment\") }
+        query A($$key: Slug = \"default\") { ...Shared ...Shared other: find(key: $$key) }
+        query B { ...Shared } query C { id }"
+    let .Ok(index) = indexed([file("main.graphql", text)]) else { assert false
+        return }
+    let .Ok(tree) = graphql.parse(text) else { assert false
+        return }
+    observations(s, .Indexed(index), true)
+    observations(s, .Detached(tree.root), false)
+}

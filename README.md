@@ -14,6 +14,8 @@ UTF-8 from parsed or constructed syntax. The [schema compiler](docs/api.md#schem
 links named SDL files and provides read-only access to the resulting schema.
 Use [operation validation](docs/api.md#operation-validation) to check a complete
 indexed collection or a constructed document against that schema.
+[Operation analysis](docs/api.md#operation-analysis) exposes variables,
+dependencies and a typed response shape for one validated operation.
 
 ## Install from GitHub
 
@@ -55,9 +57,10 @@ Copy any example into client as a file ending in `_tests.blood` and run
 - [Print GraphQL syntax and handle a byte limit](examples/printing.blood.example)
 - [Compile a schema and inspect a report](examples/compiled_schema.blood.example)
 - [Validate operations from an index or detached tree](examples/validation.blood.example)
+- [Inspect Profile and a union with optional discriminators](examples/analysis.blood.example)
 
-These use the public `graphql`, `graphql.ast`, `graphql.print`, `graphql.schema`
-and `graphql.validate` namespaces. Helpers such as `compare_locations` in the
+These use the public `graphql`, `graphql.ast`, `graphql.print`, `graphql.schema`,
+`graphql.validate` and `graphql.analyze` namespaces. Helpers such as `compare_locations` in the
 library tests are internal. See the [API and limits](docs/api.md),
 [tree guide](docs/ast.md) and [diagnostics](docs/diagnostics.md).
 
@@ -92,6 +95,8 @@ the MIT notice, reproducible fuzzing and differential testing.
 | September 2026 Appendix C | 111 of 111 named productions have passing examples |
 | Version 1 printer | 43 [independent native cases](docs/conformance.md#printer-verification) |
 | Schema compiler | 65 [independent native cases](docs/conformance.md#schema-compiler-verification) |
+| Operation validation | 136 [independent native cases](docs/conformance.md#executable-validation) |
+| Operation analysis | 41 [independent native cases](docs/conformance.md#operation-analysis) |
 | Production lines and branches | Unmeasured with Blood 0.0.20 |
 
 The production checklist records example coverage. It cannot establish that

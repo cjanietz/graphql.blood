@@ -1,0 +1,142 @@
+namespace graphql.analyze
+
+priv fn file(name: str, text: str) -> graphql.SourceInput {
+    graphql.SourceInput { name: name.clone(), text: text.clone() }
+}
+
+priv fn compile_files(files: Vec<graphql.SourceInput>) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    match move graphql.load_sources(files, graphql.Options {}, 10) {
+        .Ok(sources) => graphql.schema.compile(move sources, graphql.schema.CompileOptions { max_issues: 10 }),
+        .Err(report) => .Err(move report)
+    }
+}
+
+priv fn schema_for(sdl: str) -> Result<graphql.schema.Schema, graphql.DocumentReport> {
+    compile_files([file("schema.graphqls", sdl)])
+}
+
+priv fn indexed(files: Vec<graphql.SourceInput>) -> Result<graphql.DocumentIndex, graphql.DocumentReport> {
+    match move graphql.load_sources(files, graphql.Options {}, 10) {
+        .Ok(sources) => graphql.index_documents(move sources, 100000, 10),
+        .Err(report) => .Err(move report)
+    }
+}
+
+priv fn validated(s: view graphql.schema.Schema, move input: graphql.validate.Input)
+    -> Result<graphql.validate.ValidatedDocument, graphql.DocumentReport> {
+    graphql.validate.document(s.view(), input, graphql.validate.Options {})
+}
+
+priv fn check_reader(v: graphql.validate.ValidatedDocument) needs { std.test.Asserts } {
+    let r = v.reader()
+    let .Some(id) = operation_row(v, 0, .Some("Q")) else { assert false
+        return }
+    assert operation_row(v, 0, .None) == .Some(id)
+    assert r.definitions[id].parent is .Some(root) && root.name() == "Query"
+    assert r.sets[id].len() == 2
+    let a = r.sites[r.sets[id][0]]
+    let b = r.sites[r.sets[id][1]]
+    assert a.field is .Some(f) && f.coordinate() == .Some("Query.viewer")
+    assert a.child != b.child && a.at.child(.Directives).is_none() && b.at.child(.Directives).is_some()
+    let .Some(child) = b.child else { assert false
+        return }
+    assert r.sets[child].len() == 2
+    let x = r.sites[r.sets[child][0]]
+    let y = r.sites[r.sets[child][1]]
+    assert x.child.is_some() && x.child == y.child && x.at.syntax().kind == .FragmentSpread
+    assert r.bindings.len() == 1 && r.bindings[0].operation == id
+    let use = r.inputs.uses[r.bindings[0].usage]
+    assert graphql.ast.name(use.at.syntax()) == .Some("show")
+    assert use.expected is .Some(p) && p.declaration is .Some(d) && d.coordinate() == .Some("@include(if:)")
+}
+
+test "analysis validated reader" {
+    let .Ok(s) = schema_for("type Query { viewer: User } type User { id: ID name: String }") else { assert false
+        return }
+    let q = "query Q($$show: Boolean!) { viewer { id } viewer @include(if: $$show) { ...F ...F } } fragment F on User { name }"
+    let .Ok(index) = indexed([file("op", q)]) else { assert false
+        return }
+    let .Ok(t) = graphql.parse(q) else { assert false
+        return }
+    let .Ok(a) = validated(s, .Indexed(index)) else { assert false
+        return }
+    let .Ok(b) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    check_reader(a)
+    check_reader(b)
+    let .Ok(bad) = indexed([file("op", q), file("other", "query Bad { missing }")]) else { assert false
+        return }
+    assert validated(s, .Indexed(bad)).is_err()
+    assert graphql.print.operation(.Indexed(bad), .Named("Q"), graphql.print.Options {}).is_ok()
+    let .Ok(fixed) = indexed([file("op", q), file("other", "query Good { viewer { id } }")]) else { assert false
+        return }
+    let .Ok(checked) = validated(s, .Indexed(fixed)) else { assert false
+        return }
+    assert operation(checked, .Named("Good"), Options {}).is_ok() && operation(checked, .Named("Q"), Options {}).is_ok()
+}
+
+test "analysis header selection" {
+    let .Ok(s) = schema_for("schema { query: Reader mutation: Writer subscription: Events }
+        type Reader { id: ID } type Writer { save: ID } type Events { updates: Reader }") else {
+        assert false
+        return
+    }
+    for reverse in [false, true] {
+        let files: Vec<graphql.SourceInput> = [file("a", "query Read { ...Read } fragment Read on Reader { id }"),
+                     file("b", "mutation Write { save } subscription Watch { event: updates { id } }")]
+        if reverse { files.reverse() }
+        let .Ok(index) = indexed(files) else { assert false
+            return }
+        let .Ok(v) = validated(s, .Indexed(index)) else { assert false
+            return }
+        assert v.operation_count() == 3 && operation_at(v, 3).is_none()
+        let names = ["Read","Write","Watch"]
+        let kinds = ["query","mutation","subscription"]
+        let roots = ["Reader","Writer","Events"]
+        let keys = ["id","save","event"]
+        let coordinates = ["Reader.id","Writer.save","Events.updates"]
+        for i in 0..3 {
+            let .Some(h) = operation_at(v, i) else { assert false
+                return }
+            assert h.name() is .Some(n) && n == names[i]
+            assert h.kind() == kinds[i] && h.root().name() == roots[i]
+            let .Ok(p) = operation(v, .Named(names[i]), Options {}) else { assert false
+                return }
+            assert p.header().definition().original() == h.definition().original()
+            assert p.result().branch(roots[i]) is .Some(root) && root.len() == 1
+                && root.field(keys[i]) is .Some(f) && f.declaration().coordinate() is .Some(c) && c == coordinates[i]
+        }
+        let opts = Options { max_work: 0, max_records: 0 }
+        let .Err(a) = operation(v, .Sole, opts) else { assert false
+            return }
+        let .Err(b) = operation(v, .Named("read"), opts) else { assert false
+            return }
+        assert a.issues()[0].code == "ANALYSIS_AMBIGUOUS_OPERATION" && a.issues()[0].primary == graphql.Origin.Synthetic
+        assert b.issues()[0].code == "ANALYSIS_OPERATION_NOT_FOUND" && b.issues()[0].parser_kind.is_none()
+    }
+}
+
+test "analysis sole and fresh limits" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    for source in ["{ ...F } fragment F on Query { id }", "query A { id }"] {
+        let .Ok(t) = graphql.parse(source) else { assert false
+            return }
+        let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+            return }
+        let .Ok(p) = operation(v, .Sole, Options {}) else { assert false
+            return }
+        assert p.header().name().is_none() == (t.root.children.len() == 2)
+        assert operation(v, .Named(""), Options {}).is_err()
+        for opts in [Options { max_work: 0 }, Options { max_records: 0 }] {
+            let .Err(err) = operation(v, .Sole, opts) else { assert false
+                return }
+            assert err.failed() && err.issues()[0].code == "ANALYSIS_LIMIT" && err.excerpt(0).is_none()
+        }
+        let .Err(err) = operation(v, .Sole, Options { max_work: 0, max_issues: 0 }) else { assert false
+            return }
+        assert err.failed() && err.truncated() && err.issues().is_empty()
+        assert operation(v, .Sole, Options { max_issues: 0 }).is_ok()
+        assert p.header().root().name() == "Query"
+    }
+}

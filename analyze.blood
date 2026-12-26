@@ -1,0 +1,128 @@
+namespace graphql.analyze
+
+/// Independent inclusive limits for one selected operation.
+@derive(Copy)
+pub struct Options {
+    pub max_work: u64 = 18446744073709551615
+    pub max_spreads: u64 = 18446744073709551615
+    pub max_records: u64 = 18446744073709551615
+    pub max_issues: u64 = 1
+}
+
+@derive(Copy)
+pub struct OperationHeader {
+    priv at: graphql.LocatedNode
+    priv parent: graphql.schema.Declaration
+}
+
+pub fn OperationHeader.name(move h: OperationHeader) -> Option<view str> { graphql.ast.name(h.at.syntax()) }
+pub fn OperationHeader.kind(move h: OperationHeader) -> view str {
+    let node: view graphql.Node = h.at.syntax()
+    node.value
+}
+pub fn OperationHeader.definition(move h: OperationHeader) -> graphql.LocatedNode { h.at }
+pub fn OperationHeader.root(move h: OperationHeader) -> graphql.schema.Declaration { h.parent }
+
+priv fn operation_row(doc: graphql.validate.ValidatedDocument, i: u64, name: Option<view str>) -> Option<u64> {
+    let graph = match doc.input {
+        .Indexed(index) => index.executable(),
+        .Detached(prepared) => prepared.executable()
+    }
+    let choice = match name { .None => graph.operation_at(i), .Some(n) => graph.operation(n) }
+    let .Some(op) = choice else { return .None }
+    .Some(op.id)
+}
+
+priv fn header(doc: graphql.validate.ValidatedDocument, id: u64) -> Option<OperationHeader> {
+    let def = doc.reader().definitions[id]
+    let .Some(parent) = def.parent else { return .None }
+    .Some(OperationHeader { at: def.at, parent })
+}
+
+/// Enumerate headers in document order without building result shapes.
+pub fn operation_at(doc: graphql.validate.ValidatedDocument, i: u64) -> Option<OperationHeader> {
+    let .Some(id) = operation_row(doc, i, .None) else { return .None }
+    header(doc, id)
+}
+
+pub struct OperationPlan {
+    priv doc: view graphql.validate.ValidatedDocument
+    priv selected: OperationHeader
+    priv deps: DependencyTable
+    priv vars: VariableTable
+    priv refs: ReferenceTable
+    priv tree: Projection
+    priv expressions: Vec<Expr>
+}
+
+pub fn OperationPlan.header(p: OperationPlan) -> OperationHeader { p.selected }
+
+struct Budget {
+    left: Options
+    log: graphql.IssueLog
+}
+
+@derive(Copy)
+priv struct Limit {}
+
+fn Budget.exceeded(mut b: Budget, at: graphql.LocatedNode, code: str, message: str) fails { Limit } {
+    graphql.record_issue(mut b.log, graphql.DocumentIssue {
+        code: code.clone(), message: message.clone(), primary: at.origin()
+    })
+    fail Limit {}
+}
+
+fn Budget.work(mut b: Budget, at: graphql.LocatedNode) fails { Limit } {
+    if b.left.max_work == 0 { b.exceeded(at, "ANALYSIS_LIMIT", "Analysis max_work exceeded")? }
+    b.left.max_work -= 1
+}
+
+fn Budget.record(mut b: Budget, at: graphql.LocatedNode) fails { Limit } {
+    if b.left.max_records == 0 { b.exceeded(at, "ANALYSIS_LIMIT", "Analysis max_records exceeded")? }
+    b.left.max_records -= 1
+}
+
+priv fn selection_error(code: str, message: str, limit: u64) -> graphql.DocumentReport {
+    let log = graphql.IssueLog { limit }
+    graphql.record_issue(mut log, graphql.DocumentIssue {
+        code: code.clone(), message: message.clone(), primary: .Synthetic
+    })
+    graphql.finish_report(move log)
+}
+
+/// Inspect one operation from an immutable, successfully validated collection.
+/// Only the validated document and its original inputs must outlive the result.
+pub fn operation(doc: view graphql.validate.ValidatedDocument, selector: graphql.print.Selector, options: Options)
+    -> Result<OperationPlan, graphql.DocumentReport> from { doc } {
+    if selector is .Sole && doc.operation_count() != 1 {
+        return .Err(selection_error("ANALYSIS_AMBIGUOUS_OPERATION", "Expected one operation", options.max_issues))
+    }
+    let choice = match selector { .Sole => operation_row(doc, 0, .None), .Named(n) => operation_row(doc, 0, .Some(n)) }
+    let .Some(id) = choice else {
+        return .Err(selection_error("ANALYSIS_OPERATION_NOT_FOUND", "Unknown operation", options.max_issues))
+    }
+    let .Some(selected) = header(doc, id) else {
+        return .Err(selection_error("ANALYSIS_OPERATION_NOT_FOUND", "Missing operation root", options.max_issues))
+    }
+    let budget = Budget { left: options, log: graphql.IssueLog { limit: options.max_issues } }
+    let deps = DependencyTable { operation: id }
+    let vars = VariableTable {}
+    let refs = ReferenceTable {}
+    let tree = Projection {}
+    let expressions = Expressions {}
+    try {
+        budget.work(selected.at)?
+        budget.record(selected.at)?
+        deps = dependencies(doc, id, mut budget)?
+        let reader = doc.reader()
+        collect_variables(reader, id, mut vars, mut budget)?
+        collect_references(reader, id, mut refs, mut budget)?
+        let reached = reader.reached[id]
+        for i in 0..reached.len() { collect_references(reader, reached[i], mut refs, mut budget)? }
+        project(reader, id, selected, deps.spreads.len() > reached.len(), mut tree, mut budget)?
+        concrete_references(reader, tree, mut refs, mut budget)?
+        conditions(reader, vars, mut tree, mut expressions, mut budget)?
+    } catch { Limit {} => return .Err(doc.analysis_report(move budget.log)) }
+    .Ok(OperationPlan { doc, selected, deps: move deps, vars: move vars, refs: move refs,
+                        tree: move tree, expressions: move expressions.nodes })
+}

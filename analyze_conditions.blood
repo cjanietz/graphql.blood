@@ -1,0 +1,268 @@
+namespace graphql.analyze
+
+@derive(Copy, Eq)
+pub enum ConditionKind { False, True, Variable, Not, And, Or }
+
+@derive(Copy)
+pub struct Condition { priv plan: view OperationPlan, priv node: Expr }
+
+priv fn condition_view(plan: OperationPlan, id: u64) -> Condition {
+    if id == 0 { return Condition { plan, node: Expr { kind: .False, a: 0 } } }
+    if id == 1 { return Condition { plan, node: Expr { kind: .True, a: 0 } } }
+    Condition { plan, node: plan.expressions[id - 2] }
+}
+
+@derive(Copy)
+pub enum Presence { Always, Never, Conditional(Condition) }
+
+/// Presence on a returned object. A non-null type can still be skipped.
+pub fn FieldPlan.presence(move f: FieldPlan) -> Presence {
+    let group = f.group
+    if group.guard == 0 { return .Never }
+    if group.guard == 1 || group.guard == group.parent_guard { return .Always }
+    .Conditional(f.guard())
+}
+
+/// Full predicate, including the path to the parent.
+pub fn FieldPlan.guard(move f: FieldPlan) -> Condition {
+    condition_view(f.plan, f.group.guard)
+}
+
+pub fn Occurrence.guard(move o: Occurrence) -> Condition {
+    condition_view(o.plan, o.link.guard)
+}
+
+/// Only the standard directives written at this occurrence.
+pub fn Occurrence.local_condition(move o: Occurrence) -> Condition {
+    condition_view(o.plan, o.link.local)
+}
+
+pub fn Condition.kind(c: Condition) -> ConditionKind { c.node.kind }
+
+pub fn Condition.variable(move c: Condition) -> Option<VariablePlan> {
+    if c.kind() != .Variable { return .None }
+    c.plan.variables().at(c.node.a)
+}
+
+pub fn Condition.operand_count(c: Condition) -> u64 {
+    match c.kind() { .Not => 1, .And => 2, .Or => 2, _ => 0 }
+}
+
+pub fn Condition.operand_at(move c: Condition, i: u64) -> Option<Condition> {
+    if i >= c.operand_count() { return .None }
+    .Some(condition_view(c.plan, if i == 0 { c.node.a } else { c.node.b }))
+}
+
+// Zero and one are inline constants. All other nodes point backwards
+// into the shared table, never to paths or expanded assignment lists.
+@derive(Copy, Eq)
+priv struct Expr { kind: ConditionKind, a: u64, b: u64 = 0 }
+
+priv struct Expressions {
+    nodes: Vec<Expr> = []
+    names: Map<str, u64> = Map.new<str, u64>()
+}
+
+priv fn intern(mut table: Expressions, node: Expr, at: graphql.LocatedNode, mut b: Budget)
+    -> u64 fails { Limit } {
+    let prefix = match node.kind { .Variable => "v", .Not => "!", .And => "&", _ => "|" }
+    let key = "$prefix/${node.a}/${node.b}"
+    if table.names.lookup(key) is .Some(id) { return id }
+    b.record(at)?
+    if node.kind != .Variable { b.record(at)? }
+    if node.kind == .And || node.kind == .Or { b.record(at)? }
+    let id = table.nodes.len() + 2
+    table.names.insert(move key, id)
+    table.nodes.push(node)
+    id
+}
+
+priv fn negate(mut table: Expressions, id: u64, at: graphql.LocatedNode, mut b: Budget)
+    -> u64 fails { Limit } {
+    b.work(at)?
+    if id < 2 { return 1 - id }
+    if table.nodes[id - 2].kind == .Not { return table.nodes[id - 2].a }
+    intern(mut table, Expr { kind: .Not, a: id }, at, mut b)?
+}
+
+priv fn complements(table: Expressions, a: u64, c: u64) -> bool {
+    if a < 2 || c < 2 { return false }
+    let x = table.nodes[a - 2]
+    let y = table.nodes[c - 2]
+    (x.kind == .Not && x.a == c) || (y.kind == .Not && y.a == a)
+}
+
+// Two sides of a diamond can arrive as (parent & x) and (parent & !x).
+// Factor only adjacent nodes. Walking all ancestors at every join would
+// undo the sharing and make work grow with the number of paths.
+priv fn factor(table: Expressions, left: Expr, right: Expr) -> Option<u64> {
+    if left.a == right.a && complements(table, left.b, right.b) { return .Some(left.a) }
+    if left.a == right.b && complements(table, left.b, right.a) { return .Some(left.a) }
+    if left.b == right.a && complements(table, left.a, right.b) { return .Some(left.b) }
+    if left.b == right.b && complements(table, left.a, right.a) { return .Some(left.b) }
+    .None
+}
+
+priv fn combine(mut table: Expressions, and: bool, a: u64, c: u64, at: graphql.LocatedNode,
+                mut b: Budget) -> u64 fails { Limit } {
+    b.work(at)?
+    b.work(at)?
+    if a == c { return a }
+    let identity = if and { 1u64 } else { 0u64 }
+    let stop = 1 - identity
+    if a == stop || c == stop { return stop }
+    if a == identity { return c }
+    if c == identity { return a }
+    if complements(table, a, c) { return stop }
+    let kind: ConditionKind = if and { .And } else { .Or }
+    let left = std.num.min(a, c)
+    let right = std.num.max(a, c)
+    let node = table.nodes[right - 2]
+    if node.kind == .And || node.kind == .Or {
+        b.work(at)?
+        b.work(at)?
+        if node.a == left || node.b == left {
+            if node.kind == kind { return right }
+            return left
+        }
+        if node.kind == kind && (complements(table, left, node.a) || complements(table, left, node.b)) {
+            return stop
+        }
+        let other = table.nodes[left - 2]
+        if node.kind != kind && other.kind == node.kind {
+            b.work(at)?
+            b.work(at)?
+            if factor(table, node, other) is .Some(shared) { return shared }
+        }
+    }
+    intern(mut table, Expr { kind, a: left, b: right }, at, mut b)?
+}
+
+priv fn directives(at: graphql.LocatedNode, vars: VariableTable, mut table: Expressions, mut b: Budget)
+    -> u64 fails { Limit } {
+    let result = 1u64
+    for i in 0..at.syntax().children.len() {
+        let app = at.indexed(i)
+        if app.syntax().role != .Directives { continue }
+        b.work(app)?
+        let .Some(name) = graphql.ast.name(app.syntax()) else { continue }
+        if name != "include" && name != "skip" { continue }
+        let .Some(arg) = app.member(.Arguments, "if") else { continue }
+        let .Some(value) = arg.child(.Value) else { continue }
+        let condition = if value.syntax().value == "true" { 1u64 } else { 0u64 }
+        if value.syntax().kind == .Variable && graphql.ast.name(value.syntax()) is .Some(key)
+            && vars.names.lookup(key) is .Some(variable) {
+            condition = intern(mut table, Expr { kind: .Variable, a: variable }, value, mut b)?
+        }
+        if name == "skip" { condition = negate(mut table, condition, app, mut b)? }
+        result = combine(mut table, true, result, condition, app, mut b)?
+    }
+    result
+}
+
+// Parents precede children in the shape queue. Within one branch the
+// reverse finish order puts every spread before its target, including
+// later links to a target first reached through another selection.
+priv fn alternatives(r: graphql.validate.Reader, tree: Projection, incoming: Vec<u64>, common: bool,
+                     mut table: Expressions, mut b: Budget) -> u64 fails { Limit } {
+    if incoming.is_empty() { return 1 }
+    if incoming.len() == 1 {
+        let link = tree.links[incoming[0]]
+        return if common { link.common } else { link.guard }
+    }
+    let guard = 0u64
+    for step in incoming {
+        let link = tree.links[step]
+        let at = r.sites[link.site].at
+        b.work(at)?
+        let contribution = if common { link.common } else { link.guard }
+        guard = combine(mut table, false, guard, contribution, at, mut b)?
+    }
+    guard
+}
+
+// Sharing can regroup the same alternatives. For example, a fragment
+// reached from the first and third parent joins (x | z) before y, while
+// the parent joins (x | y) before z. If each live root has an unconditional
+// path to the field, its full guard is the parent guard. Visit each such
+// set once, even if it stands for many paths through nested diamonds.
+priv fn field_guard(r: graphql.validate.Reader, tree: Projection, branch: u64, field: u64, parent: u64,
+                    common: bool, mut table: Expressions, mut b: Budget) -> u64 fails { Limit } {
+    let guard = alternatives(r, tree, tree.groups[field].sites, common, mut table, mut b)?
+    let roots = tree.branches[branch].roots
+    if guard == 0 || guard == 1 || guard == parent || roots.len() <= 1 { return guard }
+    let covered: Set<u64> = []
+    let stack: Vec<u64> = []
+    for step in tree.groups[field].sites {
+        let link = tree.links[step]
+        b.work(r.sites[link.site].at)?
+        if link.local != 1 || (common && link.common == 0) { continue }
+        if covered.insert(link.source) { stack.push(link.source) }
+    }
+    while stack.try_pop() is .Some(set) {
+        for step in tree.contexts[set].incoming {
+            let link = tree.links[step]
+            b.work(r.sites[link.site].at)?
+            if link.target is .Field(_) || link.local != 1 || (common && link.common == 0) { continue }
+            if covered.insert(link.source) { stack.push(link.source) }
+        }
+    }
+    for root in roots {
+        let link = tree.links[tree.contexts[root].incoming[0]]
+        b.work(r.sites[link.site].at)?
+        if link.guard != 0 && !covered.contains(root) { return guard }
+    }
+    parent
+}
+
+priv fn conditions(r: graphql.validate.Reader, vars: VariableTable, mut tree: Projection,
+                   mut table: Expressions, mut b: Budget) fails { Limit } {
+    for s in 0..tree.shapes.len() {
+        let abstract = tree.shapes[s].typ.kind() != .ObjectTypeDefinition
+        let name = if abstract { tree.shapes[s].typ.name().to_owned() } else { "" }
+        let parent = 1u64
+        if tree.shapes[s].owner is .Some(group) { parent = tree.groups[group].guard }
+        for branch in tree.shapes[s].first..tree.shapes[s].end {
+            let next = tree.branches[branch].finished.len()
+            while next > 0 {
+                next -= 1
+                let current = tree.branches[branch].finished[next]
+                let entry = alternatives(r, tree, tree.contexts[current].incoming, false, mut table, mut b)?
+                // A field starts a fresh type context. Only restrictions
+                // between this object and its meta-field affect coverage.
+                let common = entry
+                if abstract && !tree.contexts[current].incoming.is_empty()
+                    && tree.links[tree.contexts[current].incoming[0]].target is .Fragment(_) {
+                    common = alternatives(r, tree, tree.contexts[current].incoming, true, mut table, mut b)?
+                }
+                for i in 0..tree.contexts[current].order.len() {
+                    let step = tree.contexts[current].order[i]
+                    let at = r.sites[tree.links[step].site].at
+                    let local = directives(at, vars, mut table, mut b)?
+                    let guard = entry
+                    if local != 1 { guard = combine(mut table, true, entry, local, at, mut b)? }
+                    let witness = 0u64
+                    if abstract && applies_to(r, tree.links[step].site, name, mut b)? {
+                        witness = guard
+                        if common != entry { witness = combine(mut table, true, common, local, at, mut b)? }
+                    }
+                    tree.links[step].local = local
+                    tree.links[step].guard = guard
+                    tree.links[step].common = witness
+                }
+            }
+            for i in 0..tree.branches[branch].fields.len() {
+                let field = tree.branches[branch].fields[i]
+                let guard = field_guard(r, tree, branch, field, parent, false, mut table, mut b)?
+                tree.groups[field].guard = guard
+                tree.groups[field].parent_guard = parent
+                if abstract && tree.signatures[field].field.name() == "__typename" {
+                    let common = field_guard(r, tree, branch, field, parent, true, mut table, mut b)?
+                    tree.groups[field].common = common
+                }
+            }
+        }
+        let keys = witnesses(r, tree, tree.shapes[s], mut b)?
+        tree.discriminators.push(move keys)
+    }
+}

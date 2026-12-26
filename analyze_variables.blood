@@ -1,0 +1,117 @@
+namespace graphql.analyze
+
+priv struct VariableData {
+    name: str
+    declaration: u64
+    uses: Vec<u64> = []
+}
+
+priv struct VariableTable {
+    names: Map<str, u64> = Map.new<str, u64>()
+    order: Vec<VariableData> = []
+}
+
+@derive(Copy)
+pub struct Variables { priv plan: view OperationPlan }
+
+@derive(Copy)
+pub struct VariablePlan { priv plan: view OperationPlan, priv data: view VariableData, priv typ: graphql.schema.TypeRef }
+
+@derive(Copy)
+pub struct VariableUse { priv variable: VariablePlan, priv usage: view graphql.validate.Usage }
+
+pub fn OperationPlan.variables(p: OperationPlan) -> Variables { Variables { plan: p } }
+pub fn Variables.len(v: Variables) -> u64 { v.plan.vars.order.len() }
+
+pub fn Variables.at(move v: Variables, i: u64) -> Option<VariablePlan> {
+    if i >= v.len() { return .None }
+    let declared = v.plan.doc.reader().inputs.variables[v.plan.vars.order[i].declaration]
+    let .Some(target) = declared.target else { return .None }
+    let typ = graphql.schema.bound_type(declared.syntax.syntax(), target)
+    .Some(VariablePlan { plan: v.plan, data: v.plan.vars.order[i], typ })
+}
+
+pub fn Variables.named(move v: Variables, name: str) -> Option<VariablePlan> {
+    let .Some(id) = v.plan.vars.names.lookup(name) else { return .None }
+    v.at(id)
+}
+
+pub fn VariablePlan.name(move v: VariablePlan) -> view str { v.data.name }
+pub fn VariablePlan.definition(move v: VariablePlan) -> graphql.LocatedNode {
+    v.plan.doc.reader().inputs.variables[v.data.declaration].at
+}
+pub fn VariablePlan.type_ref(move v: VariablePlan) -> graphql.schema.TypeRef { v.typ }
+pub fn VariablePlan.required(v: VariablePlan) -> bool { graphql.ast.required(v.definition().syntax()) == .Some(true) }
+
+pub fn VariablePlan.default_value(move v: VariablePlan) -> Option<graphql.LocatedNode> {
+    v.definition().child(.DefaultValue)
+}
+
+pub fn VariablePlan.use_count(v: VariablePlan) -> u64 { v.data.uses.len() }
+
+pub fn VariablePlan.use_at(move v: VariablePlan, i: u64) -> Option<VariableUse> {
+    let .Some(usage) = v.data.uses.get_cloned(i) else { return .None }
+    .Some(VariableUse { variable: v, usage: v.plan.doc.variable_use(usage) })
+}
+
+pub fn VariableUse.variable(move u: VariableUse) -> VariablePlan { u.variable }
+
+pub fn VariableUse.site(move u: VariableUse) -> graphql.LocatedNode {
+    u.usage.at
+}
+
+pub fn VariableUse.declaration(move u: VariableUse) -> Option<graphql.schema.Declaration> {
+    let .Some(p) = u.usage.expected else { return .None }
+    p.declaration
+}
+
+/// An opaque scalar's nested syntax can contain a use with no typed position.
+pub fn VariableUse.expected_type(move u: VariableUse) -> Option<graphql.schema.TypeRef> {
+    let .Some(p) = u.usage.expected else { return .None }
+    .Some(graphql.schema.bound_type(p.syntax.syntax(), p.target))
+}
+
+pub fn VariableUse.default_value(move u: VariableUse) -> Option<graphql.LocatedNode> {
+    let .Some(p) = u.usage.expected else { return .None }
+    if p.defaulted && p.declaration is .Some(d) { return d.default_value() }
+    .None
+}
+
+pub fn VariableUse.one_of_member(u: VariableUse) -> bool {
+    u.usage.expected is .Some(p) && p.one_of
+}
+
+// Validation emits contiguous bindings per operation in definition order.
+// Start at the selected range even if many other operations share a fragment.
+priv fn first_binding(r: graphql.validate.Reader, id: u64) -> u64 {
+    let rows = r.bindings
+    let lo = 0u64
+    let hi = rows.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if rows[mid].operation < id { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn collect_variables(move r: graphql.validate.Reader, id: u64, mut vars: VariableTable, mut b: Budget)
+    fails { Limit } {
+    let def = r.definitions[id]
+    for i in def.first_variable..def.end_variable {
+        let v = r.inputs.variables[i]
+        b.work(v.at)?
+        b.record(v.at)?
+        let .Some(n) = v.at.child(.Variable) else { continue }
+        let .Some(name) = graphql.ast.name(n.syntax()) else { continue }
+        vars.names.insert(name.to_owned(), vars.order.len())
+        vars.order.push(VariableData { name: name.to_owned(), declaration: i })
+    }
+    for i in first_binding(r, id)..r.bindings.len() {
+        let row = r.bindings[i]
+        if row.operation != id { break }
+        let at = r.inputs.uses[row.usage].at
+        b.work(at)?
+        b.record(at)?
+        vars.order[row.variable - def.first_variable].uses.push(row.usage)
+    }
+}

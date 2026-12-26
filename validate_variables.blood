@@ -1,10 +1,9 @@
 namespace graphql.validate
 
-@derive(Copy)
 priv struct Variable {
     at: graphql.LocatedNode
     syntax: graphql.LocatedNode
-    valid: bool
+    target: Option<graphql.schema.Declaration>
     non_null_default: bool
     ambiguous: bool = false
 }
@@ -36,7 +35,8 @@ priv fn variables(move schema: graphql.schema.SchemaView, move op: graphql.Locat
         let .Some(syntax) = at.child(.Type) else { continue }
         let key: view str = name_at(v).syntax().value
         let expected = variable_type(schema, syntax, at, mut c)
-        let valid = expected.is_some()
+        let target: Option<graphql.schema.Declaration> = match expected { .Some(p) => .Some(p.target), .None => .None }
+        if target is .Some(d) { inputs.references.push(Resolved { at: syntax, declaration: d }) }
         let non_null_default = false
         if at.child(.DefaultValue) is .Some(value) {
             non_null_default = value.syntax().kind != .NullValue
@@ -48,7 +48,7 @@ priv fn variables(move schema: graphql.schema.SchemaView, move op: graphql.Locat
             inputs.variables[first].ambiguous = true
         } else {
             names.insert(key.to_owned(), inputs.variables.len())
-            inputs.variables.push(Variable { at, syntax, valid, non_null_default })
+            inputs.variables.push(Variable { at, syntax, target, non_null_default })
         }
     }
 }
@@ -111,7 +111,7 @@ priv fn join_uses(facts: Facts, operation: u64, source: u64, names: Map<str, u64
         }
         used[id] = true
         let v = inputs.variables[id]
-        if v.ambiguous || !v.valid { continue }
+        if v.ambiguous || v.target.is_none() { continue }
         variable_position(mut c, use, v, key)
         bindings.push(Binding { operation, usage: i, variable: id })
     }

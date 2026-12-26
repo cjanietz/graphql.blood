@@ -1,0 +1,181 @@
+namespace graphql.analyze
+
+priv fn excess(v: view graphql.validate.ValidatedDocument, options: Options, allowance: str, excerpt: str)
+    needs { std.test.Asserts } {
+    let .Err(report) = operation(v, .Sole, options) else { assert false
+        return }
+    assert report.failed() && !report.truncated() && report.issues().len() == 1
+    let issue = report.issues()[0]
+    assert issue.parser_kind.is_none() && issue.code == "ANALYSIS_LIMIT"
+    assert issue.message == "Analysis $allowance exceeded"
+    if excerpt != "" { assert report.excerpt(0) is .Some(text) && text == excerpt }
+}
+
+priv fn check_exact(v: view graphql.validate.ValidatedDocument, options: Options) needs { std.test.Asserts } {
+    let short = options
+    short.max_work -= 1
+    excess(v, short, "max_work", "")
+    short = options
+    short.max_records -= 1
+    excess(v, short, "max_records", "")
+    assert operation(v, .Sole, options).is_ok()
+}
+
+test "analysis exact allowances and retry" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let .Ok(index) = indexed([file("one", "{ id }")]) else { assert false
+        return }
+    let .Some(src) = index.sources().at(0) else { assert false
+        return }
+    let before = snapshot(src.tree().root)
+    let .Ok(v) = validated(s, .Indexed(index)) else { assert false
+        return }
+    let exact = Options { max_work: 8, max_records: 10, max_spreads: 0 }
+    let opts = exact
+    opts.max_work = 0
+    excess(v, opts, "max_work", "{ id }")
+    opts.max_work = 7
+    excess(v, opts, "max_work", "id")
+    opts = exact
+    opts.max_records = 0
+    excess(v, opts, "max_records", "{ id }")
+    opts.max_records = 9
+    excess(v, opts, "max_records", "id")
+    opts.max_issues = 0
+    let .Err(empty) = operation(v, .Sole, opts) else { assert false
+        return }
+    assert empty.issues().is_empty() && empty.failed() && empty.truncated()
+    assert empty.excerpt(0).is_none() && empty.position(0).is_none()
+    opts.max_records = 10
+    let .Ok(p) = operation(v, .Sole, opts) else { assert false
+        return }
+    assert p.dependencies().spreads().len() == 0 && p.dependencies().references().len() == 3
+    assert p.result().at(0) is .Some(q) && q.len() == 1 && q.field("id").is_some()
+    assert snapshot(src.tree().root) == before
+}
+
+priv fn spread_attempt(v: view graphql.validate.ValidatedDocument)
+    -> Option<graphql.DocumentReport> needs { std.test.Asserts } {
+    let .Ok(a) = operation(v, .Named("A"), Options { max_spreads: 3 }) else { return .None }
+    let .Err(short) = operation(v, .Named("A"), Options { max_spreads: 2 }) else { return .None }
+    let .Ok(b) = operation(v, .Named("B"), Options { max_spreads: 2 }) else { return .None }
+    assert a.dependencies().spreads().len() == 3 && a.dependencies().fragments().len() == 2
+    assert b.dependencies().spreads().len() == 2 && b.dependencies().fragments().len() == 2
+    assert a.dependencies().spreads().at(2) is .Some(edge) && edge.selection.child(.Name) is .Some(name)
+        && name.position() == short.position(0)
+    .Some(move short)
+}
+
+priv fn retained_spread(real: bool, reverse: bool) -> Option<graphql.DocumentReport> needs { std.test.Asserts } {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { return .None }
+    let ops = "query A { ...F ...F } query B { ...F }"
+    let lib = "fragment F on Query { ...G } fragment G on Query { id }"
+    if real {
+        let files: Vec<graphql.SourceInput> = [file("ops", ops), file("lib", lib)]
+        if reverse { files.reverse() }
+        let .Ok(index) = indexed(files) else { return .None }
+        let .Some(op) = index.operation("A") else { return .None }
+        let .Err(reach) = op.reachable(2, 1) else { return .None }
+        let .Ok(v) = validated(s, .Indexed(index)) else { return .None }
+        let .Some(report) = move spread_attempt(v) else { return .None }
+        assert report.position(0) == reach.position(0) && report.excerpt(0) == reach.excerpt(0)
+        return .Some(move report)
+    }
+    let .Ok(t) = graphql.parse("$ops $lib") else { return .None }
+    let before = snapshot(t.root)
+    let .Ok(v) = validated(s, .Detached(t.root)) else { return .None }
+    let report = spread_attempt(v)
+    assert snapshot(t.root) == before
+    move report
+}
+
+test "analysis retained spread failure" {
+    for reverse in [false, true] {
+        let .Some(r) = move retained_spread(true, reverse) else { assert false
+            return }
+        assert r.failed() && !r.truncated() && r.issues().len() == 1
+        let issue = r.issues()[0]
+        assert issue.code == "SPREAD_LIMIT" && issue.parser_kind.is_none()
+        assert issue.primary is .Source { name, span } && name == "ops" && span.start == 18 && span.end == 19
+        assert r.position(0) == .Some(graphql.Position { offset: 18, line: 1, column: 19 })
+        assert r.excerpt(0) == .Some("F")
+    }
+    let .Some(r) = move retained_spread(false, false) else { assert false
+        return }
+    assert r.issues()[0].primary is .Synthetic && r.issues()[0].code == "SPREAD_LIMIT"
+    assert r.position(0).is_none() && r.excerpt(0).is_none()
+}
+
+test "analysis concrete candidate allowances" {
+    let source = "type Query { node: Node } interface Node { id: ID }"
+    for i in 0..24 { source.push(" type O$i implements Node { id: ID }") }
+    let .Ok(s) = schema_for(source) else { assert false
+        return }
+    let .Ok(index) = indexed([file("objects", "{ node { id } }")]) else { assert false
+        return }
+    let .Ok(v) = validated(s, .Indexed(index)) else { assert false
+        return }
+    // Six work units per object, seven records plus one for each
+    // extra branch link back to the same parent selection.
+    let opts = Options { max_work: 154, max_records: 205, max_spreads: 0 }
+    check_exact(v, opts)
+    let .Ok(first) = operation(v, .Sole, opts) else { assert false
+        return }
+    let .Ok(second) = operation(v, .Sole, opts) else { assert false
+        return }
+    let short = opts
+    short.max_records = 204
+    excess(v, short, "max_records", "id")
+    assert result_for(first.result(), "node") is .Some(shape) && shape.len() == 24
+    assert second.dependencies().references().named("O23.id") is .Some(field) && field.use_count() == 1
+}
+
+test "analysis repeated contribution allowances" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let fields = std.text.repeat(" k:id", 64)
+    let .Ok(t) = graphql.parse("{$fields }") else { assert false
+        return }
+    let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    // Per occurrence, two references, a selection, a contribution and
+    // three join units. All but the first use an existing response key.
+    check_exact(v, Options { max_work: 452, max_records: 199, max_spreads: 0 })
+    assert sole(v) is .Ok(p) && p.result().at(0) is .Some(q) && q.occurrence_count() == 64 && q.len() == 1
+}
+
+test "analysis shared join allowances" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let spreads = std.text.repeat(" ...F", 32)
+    let .Ok(t) = graphql.parse("{$spreads } fragment F on Query { id }") else { assert false
+        return }
+    let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    // Every hit still consumes a spread, a retained contextual link,
+    // a selection, a membership test and three join work units.
+    check_exact(v, Options { max_work: 171, max_records: 76, max_spreads: 32 })
+    assert sole(v) is .Ok(p) && p.result().at(0) is .Some(q) && q.occurrence_count() == 1
+        && q.occurrence_at(0) is .Some(id) && id.container().incoming_count() == 32
+}
+
+test "analysis independent contribution allowances" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let params = ""
+    let fields = ""
+    for i in 0..16 {
+        params.push(" $$v$i: Boolean!")
+        fields.push(" k:id @include(if: $$v$i)")
+    }
+    let .Ok(t) = graphql.parse("query Wide($params) { $fields }") else { assert false
+        return }
+    let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    // 16 variables and 15 binary joins retain 31 expression nodes and
+    // 30 operand links, even though there is only one output field.
+    check_exact(v, Options { max_work: 320, max_records: 215, max_spreads: 0 })
+    assert sole(v) is .Ok(p) && p.result().at(0) is .Some(q) && q.len() == 1 && q.field("k") is .Some(k)
+        && k.occurrence_count() == 16 && k.guard().kind() == .Or
+}

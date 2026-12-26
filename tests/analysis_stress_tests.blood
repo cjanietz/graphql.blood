@@ -1,0 +1,222 @@
+namespace graphql.analyze
+
+// Same graphs as the version 1 printer, with an explicit query root.
+priv fn chain() -> str fails { std.Malformed } {
+    let text = std.bytes.Bytes.new()
+    text.push_str("query Deep { ...F0 }")
+    for i in 0..999 {
+        let next = i + 1
+        text.push_str(" fragment F$i on T { ...F$next }")
+    }
+    text.push_str(" fragment F999 on T { id }")
+    std.bytes.Bytes.into_str(move text)?
+}
+
+priv fn diamonds(params: str, left: str, right: str, depth: u64) -> str {
+    let text = "query Diamonds$params { ...F0 }"
+    for i in 0..depth {
+        let next = i + 1
+        text.push(" fragment F$i on T { ...L$i$left ...R$i$right }")
+        text.push(" fragment L$i on T { ...F$next } fragment R$i on T { ...F$next }")
+    }
+    text.push(" fragment F$depth on T { id }")
+    move text
+}
+
+priv fn short_graph(v: view graphql.validate.ValidatedDocument, opts: Options, name: str)
+    needs { std.test.Asserts } {
+    let short = opts
+    short.max_spreads -= 1
+    let .Err(failure) = operation(v, .Sole, short) else { assert false
+        return }
+    assert failure.issues()[0].code == "SPREAD_LIMIT"
+    if name.is_empty() { assert failure.issues()[0].primary is .Synthetic }
+    else { assert failure.excerpt(0) is .Some(key) && key == name }
+}
+
+priv fn projected_graph(v: view graphql.validate.ValidatedDocument, opts: Options, defs: u64)
+    needs { std.test.Asserts } {
+    let .Ok(plan) = operation(v, .Sole, opts) else { assert false
+        return }
+    assert plan.dependencies().fragments().len() == defs && plan.dependencies().spreads().len() == opts.max_spreads
+    let .Some(root) = plan.result().branch("T") else { assert false
+        return }
+    assert root.len() == 1 && root.field("id") is .Some(f) && f.presence() is .Always && f.occurrence_count() == 1
+    assert root.occurrence_count() == 1 && root.root_count() == 1
+    let .Some(set) = root.root_at(0) else { assert false
+        return }
+    // Follow one path, observing both incoming edges of every shared join.
+    let depth = 0u64
+    while set.at(0) is .Some(edge) && edge.fragment() is .Some(child) {
+        depth += 1
+        if defs == 193 && depth > 1 && depth % 2 == 1 { assert child.incoming_count() == 2 }
+        set = child
+    }
+    assert depth == (if defs == 1000 { 1000u64 } else { 129u64 })
+    assert set.at(0) is .Some(site) && site.field() is .Some(id) && id.key() == "id"
+}
+
+priv fn diamond_graph(text: str, real: bool, opts: Options) needs { std.test.Asserts } {
+    let .Ok(s) = schema_for("schema { query: T } type T { id: ID }") else { assert false
+        return }
+    if real {
+        let .Ok(index) = indexed([file("graph", text)]) else { assert false
+            return }
+        let .Ok(v) = validated(s, .Indexed(index)) else { assert false
+            return }
+        check_exact(v, opts)
+        short_graph(v, opts, "F1")
+        projected_graph(v, opts, 193)
+    } else {
+        let .Ok(t) = graphql.parse_with(text, graphql.Options { max_depth: 1 }) else { assert false
+            return }
+        let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+            return }
+        short_graph(v, opts, "")
+        projected_graph(v, opts, 193)
+    }
+}
+
+priv fn named_node(kind: graphql.Kind, name: str) -> graphql.Node {
+    let node = graphql.Node { kind }
+    node.add(.Name, graphql.Node { kind: .Name, value: name.clone() })
+    node
+}
+
+priv fn single_set(move item: graphql.Node) -> graphql.Node {
+    let set = graphql.Node { kind: .SelectionSet }
+    set.add(.Selections, move item)
+    set
+}
+
+priv fn constructed_chain() -> graphql.Node {
+    let doc = graphql.Node { kind: .Document }
+    let op = named_node(.OperationDefinition, "Deep")
+    op.value = "query"
+    op.add(.SelectionSet, single_set(named_node(.FragmentSpread, "F0")))
+    doc.add(.Definitions, move op)
+    for i in 0..1000 {
+        let fragment = named_node(.FragmentDefinition, "F$i")
+        fragment.add(.TypeCondition, named_node(.NamedType, "T"))
+        let next = i + 1
+        let item = if i == 999 { named_node(.Field, "id") } else { named_node(.FragmentSpread, "F$next") }
+        fragment.add(.SelectionSet, single_set(move item))
+        doc.add(.Definitions, move fragment)
+    }
+    doc
+}
+
+// Each validation and planning attempt has its own VM allocation budget.
+priv fn check_chain(real: bool, short: bool) needs { std.test.Asserts } fails { std.Malformed } {
+    let .Ok(s) = schema_for("schema { query: T } type T { id: ID }") else { assert false
+        return }
+    let opts = Options { max_spreads: 1000, max_work: 5008, max_records: 4010 }
+    if real {
+        let .Ok(index) = indexed([file("graph", chain()?)]) else { assert false
+            return }
+        let .Ok(v) = validated(s, .Indexed(index)) else { assert false
+            return }
+        if short { short_graph(v, opts, "F999") } else { projected_graph(v, opts, 1000) }
+    } else {
+        let root = constructed_chain()
+        let .Ok(v) = validated(s, .Detached(root)) else { assert false
+            return }
+        if short { short_graph(v, opts, "") } else { projected_graph(v, opts, 1000) }
+    }
+}
+
+test "analysis thousand fragment chain indexed" { check_chain(true, false)? }
+test "analysis thousand fragment limit indexed" { check_chain(true, true)? }
+test "analysis thousand fragment chain detached" { check_chain(false, false)? }
+test "analysis thousand fragment limit detached" { check_chain(false, true)? }
+
+// Each of 64 joins revisits two links and inspects four operands.
+// Only 193 fragment bodies are projected despite 2^64 root-to-leaf paths.
+test "analysis diamonds indexed" {
+    diamond_graph(diamonds("", "", "", 64), true, Options { max_spreads: 257, max_work: 1485, max_records: 910 })
+}
+
+test "analysis diamonds detached" {
+    diamond_graph(diamonds("", "", "", 64), false, Options { max_spreads: 257, max_work: 1485, max_records: 910 })
+}
+
+test "analysis complementary diamonds" {
+    let source = diamonds("($$x: Boolean!)", " @include(if: $$x)", " @skip(if: $$x)", 64)
+    let opts = Options { max_spreads: 257, max_work: 2703, max_records: 1432 }
+    diamond_graph(source, true, opts)
+    diamond_graph(source, false, opts)
+}
+
+test "analysis independent diamonds" {
+    let params = ""
+    let body = "{ ...F0 }"
+    for i in 0..64 {
+        let next = i + 1
+        params.push(" $$a$i: Boolean! $$b$i: Boolean!")
+        body.push(" fragment F$i on T { ...L$i @include(if: $$a$i) ...R$i @include(if: $$b$i) }")
+        body.push(" fragment L$i on T { ...F$next } fragment R$i on T { ...F$next }")
+    }
+    let .Ok(s) = schema_for("schema { query: T } type T { id: ID }") else { assert false
+        return }
+    let .Ok(t) = graphql.parse("query Independent($params) $body fragment F64 on T { id }") else { assert false
+        return }
+    let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    let opts = Options { max_spreads: 257, max_work: 5000, max_records: 3000 }
+    let .Ok(p) = operation(v, .Sole, opts) else { assert false
+        return }
+    let .Some(q) = p.result().at(0) else { assert false
+        return }
+    let .Some(f) = q.field("id") else { assert false
+        return }
+    let .Conditional(expr) = f.presence() else { assert false
+        return }
+    // Both operands at each join refer to the same predecessor. Walk
+    // backwards once per fork, never once for each possible assignment.
+    assert p.variables().len() == 128 && p.dependencies().spreads().len() == 257
+    for i in 0..64 {
+        let index = 63 - i
+        assert expr.kind() == .Or
+        let predecessor = expr
+        let names: Set<str> = []
+        for j in 0..2 {
+            let .Some(side) = expr.operand_at(j) else { assert false
+                return }
+            if index > 0 {
+                assert side.kind() == .And
+                let .Some(parent) = side.operand_at(0) else { assert false
+                    return }
+                if j == 1 { assert parent.node == predecessor.node }
+                predecessor = parent
+                let .Some(last) = side.operand_at(1) else { assert false
+                    return }
+                side = last
+            }
+            let .Some(variable) = side.variable() else { assert false
+                return }
+            names.insert(variable.name().to_owned())
+        }
+        assert names.contains("a$index") && names.contains("b$index")
+        expr = predecessor
+    }
+}
+
+test "analysis recursive aliases hit record limit" {
+    let source = "query Wide { ...F0 }"
+    for i in 0..40 {
+        let next = i + 1
+        source.push(" fragment F$i on T { a: next { ...F$next } b: next { ...F$next } }")
+    }
+    source.push(" fragment F40 on T { id }")
+    let .Ok(s) = schema_for("schema { query: T } type T { next: T id: ID }") else { assert false
+        return }
+    let .Ok(index) = indexed([file("fanout", source)]) else { assert false
+        return }
+    let .Ok(v) = validated(s, .Indexed(index)) else { assert false
+        return }
+    // The dependency graph fits. Separate results under a and b would
+    // require more than a trillion leaves. Stop on the first excess row.
+    let opts = Options { max_work: 5000, max_records: 512, max_spreads: 81 }
+    assert index.fragment_count() == 41
+    excess(v, opts, "max_records", "...F4")
+}

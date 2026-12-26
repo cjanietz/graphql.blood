@@ -11,7 +11,7 @@ priv struct Expected {
     one_of: bool = false
 }
 
-priv struct Usage {
+struct Usage {
     at: graphql.LocatedNode
     expected: Option<Expected>
 }
@@ -33,7 +33,14 @@ pub struct UncheckedLiteral {
     pub variable: Option<graphql.LocatedNode>
 }
 
+@derive(Copy)
+priv struct Resolved {
+    at: graphql.LocatedNode
+    declaration: graphql.schema.Declaration
+}
+
 priv struct Inputs {
+    references: Vec<Resolved> = []
     variables: Vec<Variable> = []
     uses: Vec<Usage> = []
     deprecated: Vec<DeprecatedUse> = []
@@ -41,7 +48,8 @@ priv struct Inputs {
 }
 
 priv fn note_use(move at: graphql.LocatedNode, move d: graphql.schema.Declaration, mut inputs: Inputs) {
-    if d.is_deprecated() { inputs.deprecated.push(DeprecatedUse { at, declaration: d }) }
+    inputs.references.push(Resolved { at, declaration: d })
+    if d.is_deprecated() { inputs.deprecated.push(DeprecatedUse { at: name_at(at), declaration: d }) }
 }
 
 priv fn position(move member: graphql.schema.Declaration, one_of: bool) -> Option<Expected> {
@@ -132,7 +140,7 @@ priv fn supplied(move at: graphql.LocatedNode, move owner: Option<graphql.schema
         let expected: Option<Expected> = .None
         if owner is .Some(d) {
             if d.member(key) is .Some(member) {
-                note_use(name, member, mut inputs)
+                note_use(arg, member, mut inputs)
                 expected = position(member, one_of)
             } else {
                 let code = if object { "UNKNOWN_INPUT_FIELD" } else { "UNKNOWN_ARGUMENT" }
@@ -178,7 +186,7 @@ priv fn directives(move schema: graphql.schema.SchemaView, move at: graphql.Loca
         let key: view str = name.syntax().value
         let declared = schema.directive(key)
         if declared is .Some(d) {
-            note_use(name, d, mut inputs)
+            note_use(app, d, mut inputs)
             let place = location(at.syntax())
             if !d.allows(place) {
                 c.at_declaration("DIRECTIVE_LOCATION", "Directive @$key is not allowed at $place", name, d)

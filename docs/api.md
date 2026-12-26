@@ -683,3 +683,226 @@ diamonds each edge also visits one inherited field before deduplication.
 The 64 equal aliases fixture needs 194 syntax units and 2,016 candidate
 units, plus 2,016 pairs. In contrast, 1,024 distinct aliases need 3,074
 work units and zero pairs. The parser depth limit stays at 64.
+
+## Operation analysis
+
+Validate the whole collection once with `graphql.validate.document` or
+`document_with`. Use the successful document for any number of independent
+analysis calls. A document with an invalid sibling has no successful result.
+
+```text
+graphql.analyze.operation_at(doc, i) -> Option<OperationHeader>
+graphql.analyze.operation(doc, selector, options)
+    -> Result<OperationPlan, graphql.DocumentReport>
+```
+
+Enumerate from zero to `doc.operation_count()` exclusive. Indexed headers
+follow logical filename then definition order. Detached headers follow the
+document's definition order. A header provides `name()` (absent for an
+anonymous operation), `kind()`, the located `definition()` and the mapped
+schema `root()`. An out-of-range index returns `None`.
+
+Use the printer's `.Sole` for exactly one operation or `.Named("Find")` for
+a case-sensitive operation name. Empty text never selects an anonymous
+operation. Selection precedes all traversal limits. See the [failure
+codes](diagnostics.md#analysis-issues).
+
+Keep the validated document, schema and original index or detached root
+alive while using the plan. Result views borrow the plan. The selector,
+options and literal checker can go away. Use the methods on these views.
+Internal rows and offsets have no compatibility guarantee.
+
+The [external example](../examples/analysis.blood.example) selects `Find`
+and `Other` from one document and reads `first.header()` after a failed
+lookup. Planning leaves syntax, validation facts and version 1 printing
+intact. No variable values or host grants are required.
+
+### Dependencies of one operation
+
+Consider two source files named `ops` and `lib`.
+
+```graphql
+# ops
+query Profile($show: Boolean!) { ...Card ...Details @skip(if: true) ...Card }
+query Extra { ...Other }
+
+# lib
+fragment Name on Query { id @include(if: $show) }
+fragment Card on Query { ...Name }
+fragment Other on Query { id }
+fragment Details on Query { ...Name }
+```
+
+For `Profile`, `plan.dependencies().fragments()` yields `Card`, `Name`,
+`Details` once each. `spreads()` yields five sites with targets `Card`,
+`Name`, `Details`, `Name`, `Card`. Each has a located `source` definition,
+`selection` and `target` definition. The statically skipped fragment is
+still a dependency. Only `Extra` uses `Other`. Both file orders give the
+[same result](../tests/analysis_dependencies_tests.blood).
+
+`plan.variables()` follows declaration order. `named("show")` finds a
+required Boolean in `ops`. Its `use_count()` is one, with `use_at(0)`
+pointing to the use in `lib` at `@include(if:)`. Inspect the variable's
+`definition()` for directives, `type_ref()` for wrappers, and `default_value()`
+for written defaults, including false and null. Each use exposes `variable()`,
+`site()`, `declaration()`, `expected_type()`, `default_value()` and
+`one_of_member()`. A list item has its own expected type and no enclosing
+default. Nested syntax inside an opaque scalar can lack a declared position.
+
+`plan.dependencies().references()` indexes resolved schema declarations
+by exact coordinate. Use `named("Query.id")`, then `declaration()`,
+`use_count()` and `use_at(i)` to trace each link. The use's `at` is the
+original syntax. Its `kind` is `Written` for direct references,
+`Signature` for the named types in their signatures, `Concrete` for
+derived object and field declarations or `ConcreteSignature` for
+a narrower return type. Omitted arguments stay absent from the source.
+For example, find a declared default with
+`schema.view().argument("Query", "search", "limit")` and the returned
+declaration's `default_value()`. The fragment, spread, variable and reference
+collections provide `len()` and zero-based `at(i)`, returning `None` out of range.
+
+Use `deprecated_count()`, `deprecated_at(i)`, `unchecked_count()` and
+`unchecked_at(i)` on the dependencies for validation observations in
+validation order. A shared use appears once in each reaching operation.
+Read the use and declaration through their own located nodes even when
+both files have the same logical name.
+
+### Reading a response shape
+
+Start at `plan.result()`. Each `SelectionShape` has a named `definition()`
+and concrete branches accessible with `len()`, `at(i)` and `branch(name)`.
+A `TypeBranch` has an `object()` declaration and ordered fields. Look up
+a response key with `field(key)` or enumerate it with `at(i)` and `len()`.
+Keep the plan live while reading these views.
+
+In the [Profile example](../examples/analysis.blood.example), select
+`branch("Query")` and `field("user")`, then follow `children()` to
+`branch("User")`. The keys there are `name`, `label` and `posts` in order.
+
+| Field method | Result on `label` | Result on `posts` |
+| --- | --- | --- |
+| `key()` | `label` | `posts` |
+| `name()` | `nickname` | `posts` |
+| `declaration().coordinate()` | `User.nickname` | `User.posts` |
+| `type_ref().text()` | `String` | `[Post!]!` |
+| `children()` | Absent | Shape with the `Post.title` field |
+
+List nesting and item nullability are on the type reference. The child
+shape describes the object inside those wrappers. An empty composite
+selection has a child shape even when no fields are selected. Only selected
+relationships are followed, so a recursive schema yields a finite plan.
+
+For source tracing use `occurrence_count()` and `occurrence_at(i)` on a
+field or branch to enumerate field sites in encounter order. Each
+occurrence gives access to the original `site()`,
+including argument and directive syntax, the declared `parent()` and
+`declaration()`, its `container()` and its result `field()` or `fragment()`.
+Walk a branch from `root_at(i)` for each of its `root_count()` contributing
+sets. Each set has ordered `at(i)` entries for fields, inline fragments
+and named spreads, and links back through
+`incoming_at(i)` and `incoming_count()`. Repeated spreads share the same
+target set and retain separate incoming links.
+
+### Presence and field order
+
+`field.presence()` describes selection within an existing, non-null object.
+Check `field.type_ref()` separately for the value's nullability.
+
+| Query selections | Presence of the child on a returned viewer |
+| --- | --- |
+| `viewer @include(if: $show) { id }` | `id` is `Always` |
+| `viewer { id } viewer @include(if: $show) { label: nickname }` | `id` is `Always` and `label` is `Conditional` on `show` |
+| `viewer { id @include(if: $x) @skip(if: $x) }` | `id` is `Never` even if its type is `ID!` |
+
+In the middle row a missing key when false differs from a selected null
+nickname when true. The same rules apply to non-null list items. An
+excluded key retains its syntax and dependencies. A custom directive is
+available on the occurrence without any assumed inclusion behavior.
+
+`Conditional` carries a symbolic `Condition`. `kind()` gives `True`, `False`,
+`Variable`, `Not`, `And` or `Or`. Use `variable()` to find the declaration
+and its default, and `operand_count()` with `operand_at(i)` to read operands.
+A default can be overridden. Analysis never substitutes runtime values.
+Constants, direct complements and identical expressions fold locally.
+Equivalent expressions need not have identical syntax. See the [small
+test interpreter](../tests/analysis_evaluator_tests.blood) for examples.
+
+`field.guard()` and `occurrence.guard()` include the path to the parent.
+`occurrence.local_condition()` covers only that site's directives.
+Static enumeration uses first syntactic encounter in each applicable
+branch. For `a: save @include(if: $early) b: erase a: save`, both keys
+are always selected. Their first active order is `a, b` when true and
+`b, a` when false. Inspect the original ordered sets and guarded edges
+for execution-sensitive uses. In particular, a skipped spread does not
+consume the later active use of the same fragment. The plan leaves
+[printing](#executable-printing) and execution order to their callers.
+
+### Concrete branches and discriminators
+
+Objects have a single branch. Interfaces and unions have one per known
+concrete object in name order. A branch can have no fields, and an
+interface without implementing objects has no branches. Type conditions
+narrow the applicable objects at each enclosing fragment. Within a branch
+the field's declaration and type are those of the concrete object. For
+example, `Post.id: ID!` may refine `Node.id: ID`. The occurrence still
+exposes the written selection against `Node`. Keep child shapes attached
+to their branch, even for equal response keys and return type names.
+
+For an abstract shape, inspect `discriminator_count()` and
+`discriminator_at(i)` in first-branch encounter order. Each entry gives the
+response `key` of an unconditional `__typename` and its `coverage`.
+The [union example](../examples/analysis.blood.example) checks three
+variations on `Pet`, with `sound` resolving to `Dog.bark` or `Cat.meow` in
+the branches that select it.
+
+- `kind: __typename` on `Pet` has `Unrestricted` coverage.
+- The same alias inside separate fragments on every known object has
+  `KnownTypes` coverage. Adding another object can invalidate that choice.
+- Without a shared guaranteed meta-field, the list is empty. A conditional
+  key, different aliases or an ordinary field aliased to `__typename`
+  cannot establish a discriminator on their own.
+
+A client that needs a type tag chooses how to handle missing coverage.
+If it changes the document, validate and analyze the new syntax and print
+that same document for transport or persisted queries. Analysis never
+inserts a field or rewrites an alias.
+
+### Choosing analysis limits
+
+Each request starts with fresh inclusive `graphql.analyze.Options`.
+By default the three traversal and storage limits are the maximum
+`u64` and `max_issues` is one. For untrusted inputs, cap loading, indexing,
+compilation and validation separately. Set finite analysis limits suited to
+the operations you accept. The [consumer](../examples/analysis.blood.example)
+uses the following settings.
+
+```blood
+graphql.analyze.Options {
+    max_spreads: 100, max_work: 10000, max_records: 10000, max_issues: 1
+}
+```
+
+Selection runs first. The operation header is followed by the spread
+walk, observations, variables and written schema references. Projection
+then builds branches and groups, resolves concrete references and combines
+conditions. Each step checks work before its corresponding record growth.
+A named spread checks its own allowance before retaining the edge.
+
+| Allowance | What uses one unit |
+| --- | --- |
+| `max_spreads` | Each spread in the operation or a reachable definition. Visit each definition once in first-use order. A repeated edge still counts. |
+| `max_work` for dependencies | Each visited definition, variable declaration or use, tooling observation and typed reference, including arguments, directives and signature types. Derived reference lookups count even when already seen. |
+| `max_work` for a shape | Each candidate object, contextual set, outgoing selection, applicable field contribution, type test, directive inspected for inclusion, join input revisited, operand inspected during composition, coverage check and discriminator candidate checked on a branch. |
+| `max_records` for dependencies | Each header, fragment, spread, observation, variable declaration or use, distinct schema declaration and link to a use. |
+| `max_records` for a shape | Each branch, grouped field, field occurrence, contextual fragment edge, extra child link, discriminator, expression node and operand link. The owning field or header includes the shape. A field occurrence includes its first child link. Boolean constants are inline. |
+| `max_issues` | One retained issue per failure. The call stops on the first failure even with zero capacity. |
+
+These are logical counts, independent of allocator capacity. For
+`{ id }` on `type Query { id: ID }`, zero spreads, eight work units and ten
+records suffice. Work covers a definition, three references, one object,
+one set, one selection and one contribution. The header, three declarations,
+three use links, branch, group and occurrence take ten records. See the
+[boundary tests](../tests/analysis_limits_tests.blood) and the [shared graph
+tests](../tests/analysis_stress_tests.blood) for larger examples. Each
+[failed request](diagnostics.md#analysis-issues) can be retried on the same
+validated document.

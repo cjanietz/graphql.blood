@@ -1,0 +1,214 @@
+namespace graphql.analyze
+
+// Shape 0 is the operation. Each composite field group queues exactly one
+// child shape. Its roots are the child sets of the *individual* occurrences.
+@derive(Copy)
+priv struct ShapeData {
+    typ: graphql.schema.Declaration
+    owner: Option<u64> = .None
+    first: u64 = 0
+    end: u64 = 0
+}
+
+priv struct BranchData {
+    names: Map<str, u64> = Map.new<str, u64>()
+    fields: Vec<u64> = []
+    order: Vec<u64> = []
+    roots: Vec<u64> = []
+    finished: Vec<u64> = []
+}
+
+priv struct Group {
+    key: str
+    sites: Vec<u64> = []
+    child: Option<u64> = .None
+    guard: u64 = 0
+    parent_guard: u64 = 1
+    common: u64 = 0
+}
+
+priv struct Signature {
+    field: graphql.schema.Declaration
+    typ: graphql.schema.TypeRef
+}
+
+// A context is one validated set under one containing result and object.
+// Links into a shared context remain separate, even at repeated spreads.
+priv struct Context {
+    set: u64
+    incoming: Vec<u64> = []
+    order: Vec<u64> = []
+}
+
+@derive(Copy)
+priv enum Target { Field(u64), Fragment(u64) }
+
+@derive(Copy)
+priv struct Link {
+    source: u64
+    site: u64
+    target: Target
+    local: u64 = 1
+    guard: u64 = 0
+    common: u64 = 0
+}
+
+priv struct Projection {
+    shapes: Vec<ShapeData> = []
+    // Keep borrowed signatures separate from the growing collections.
+    objects: Vec<graphql.schema.Declaration> = []
+    branches: Vec<BranchData> = []
+    signatures: Vec<Signature> = []
+    groups: Vec<Group> = []
+    contexts: Vec<Context> = []
+    links: Vec<Link> = []
+    discriminators: Vec<Vec<Witness>> = []
+}
+
+@derive(Copy)
+priv struct Visit { context: u64, next: u64 = 0 }
+
+priv fn context(set: u64, at: graphql.LocatedNode, extra_link: bool,
+                mut tree: Projection, mut b: Budget) -> u64 fails { Limit } {
+    b.work(at)?
+    if extra_link { b.record(at)? }
+    let id = tree.contexts.len()
+    tree.contexts.push(Context { set })
+    id
+}
+
+priv fn group_field(move r: graphql.validate.Reader, branch: u64, site: u64, source: u64,
+                    mut tree: Projection, mut b: Budget) fails { Limit } {
+    let written = r.sites[site]
+    let at = written.at
+    b.work(at)?
+    let .Some(key) = graphql.ast.response_key(at.syntax()) else { return }
+    let id = tree.groups.len()
+    if tree.branches[branch].names.lookup(key) is .Some(group) { id = group }
+    else {
+        let .Some(declaration) = written.field else { return }
+        let object = tree.objects[branch]
+        let .Some(field) = r.schema.field(object.name(), declaration.name()) else { return }
+        let .Some(typ) = field.type_ref() else { return }
+        b.record(at)?
+        tree.branches[branch].names.insert(key.to_owned(), id)
+        tree.branches[branch].fields.push(id)
+        tree.signatures.push(Signature { field, typ })
+        let group = Group { key: key.to_owned() }
+        if written.child.is_some() {
+            group.child = .Some(tree.shapes.len())
+            tree.shapes.push(ShapeData { typ: typ.definition(), owner: .Some(id) })
+        }
+        tree.groups.push(move group)
+    }
+    b.record(at)?
+    let step = tree.links.len()
+    tree.links.push(Link { source, site, target: .Field(id) })
+    tree.groups[id].sites.push(step)
+    tree.branches[branch].order.push(step)
+    tree.contexts[source].order.push(step)
+}
+
+// A spread inherits its target's condition. An untyped inline fragment
+// imposes no extra membership check, even if its parent is abstract.
+priv fn applies_to(r: graphql.validate.Reader, site: u64, name: str, mut b: Budget) -> bool fails { Limit } {
+    let written = r.sites[site]
+    if written.field.is_some() { return true }
+    let target = written.condition
+    if written.at.syntax().kind == .FragmentSpread && written.child is .Some(child) {
+        target = r.definitions[child].parent
+    }
+    else if written.at.child(.TypeCondition).is_none() { return true }
+    let .Some(t) = target else { return false }
+    b.work(written.at)?
+    name == t.name() || r.schema.is_subtype(name, t.name())
+}
+
+// Visit in static encounter order. Multiple incoming links never copy a
+// fragment subtree. Descending through a field is a separate queued shape.
+priv fn walk_sets(move r: graphql.validate.Reader, branch: u64, root: u64, shared: bool, mut known: Map<u64, u64>,
+                  mut tree: Projection, mut b: Budget) fails { Limit } {
+    let stack: Vec<Visit> = [Visit { context: root }]
+    while stack.try_pop() is .Some(frame) {
+        let source = frame.context
+        let set = tree.contexts[source].set
+        if frame.next == r.sets[set].len() {
+            tree.branches[branch].finished.push(source)
+            continue
+        }
+        let site = r.sets[set][frame.next]
+        let written = r.sites[site]
+        b.work(written.at)?
+        stack.push(Visit { context: source, next: frame.next + 1 })
+        if written.field.is_some() {
+            group_field(r, branch, site, source, mut tree, mut b)?
+            continue
+        }
+        let .Some(child) = written.child else { continue }
+        if !applies_to(r, site, tree.objects[branch].name(), mut b)? { continue }
+        let target = 0u64
+        // Only a named fragment with repeated spreads can be shared.
+        // Definitions precede nested sets in the validator's set table.
+        let cache = shared && child < r.definitions.len()
+        if cache && known.lookup(child) is .Some(found) {
+            b.record(written.at)?
+            target = found
+        } else {
+            target = context(child, written.at, true, mut tree, mut b)?
+            if cache { known.insert(child, target) }
+            stack.push(Visit { context: target })
+        }
+        let step = tree.links.len()
+        tree.links.push(Link { source, site, target: .Fragment(target) })
+        tree.contexts[source].order.push(step)
+        tree.contexts[target].incoming.push(step)
+    }
+}
+
+priv fn project_branch(move r: graphql.validate.Reader, op: u64, owner: Option<u64>, branch: u64, extra: bool,
+                       shared: bool, mut tree: Projection, mut b: Budget) fails { Limit } {
+    let known = Map.new<u64, u64>()
+    if owner is .Some(group) {
+        for i in 0..tree.groups[group].sites.len() {
+            let step = tree.groups[group].sites[i]
+            let written = r.sites[tree.links[step].site]
+            let .Some(set) = written.child else { continue }
+            // A field occurrence includes its first child link. Further
+            // object branches each retain their own link to that site.
+            let root = context(set, written.at, extra, mut tree, mut b)?
+            tree.contexts[root].incoming.push(step)
+            tree.branches[branch].roots.push(root)
+            walk_sets(r, branch, root, shared, mut known, mut tree, mut b)?
+        }
+    } else {
+        let root = context(op, r.definitions[op].at, false, mut tree, mut b)?
+        tree.branches[branch].roots.push(root)
+        walk_sets(r, branch, root, shared, mut known, mut tree, mut b)?
+    }
+}
+
+priv fn project(move r: graphql.validate.Reader, op: u64, move selected: OperationHeader, shared: bool,
+                mut tree: Projection, mut b: Budget) fails { Limit } {
+    tree.shapes.push(ShapeData { typ: selected.parent })
+    let i = 0u64
+    while i < tree.shapes.len() {
+        let owner = tree.shapes[i].owner
+        let name = tree.shapes[i].typ.name().to_owned()
+        let at = selected.at
+        if owner is .Some(group) { at = r.sites[tree.links[tree.groups[group].sites[0]].site].at }
+        tree.shapes[i].first = tree.branches.len()
+        if r.schema.possible_types(name) is .Some(objects) {
+            for j in 0..objects.len() {
+                b.work(at)?
+                let .Some(object) = objects.at(j) else { continue }
+                b.record(at)?
+                let branch = tree.branches.len()
+                tree.objects.push(object)
+                tree.branches.push(BranchData {})
+                project_branch(r, op, owner, branch, j > 0, shared, mut tree, mut b)?
+            }
+        }
+        tree.shapes[i].end = tree.branches.len()
+        i += 1
+    }
+}

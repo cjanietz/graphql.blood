@@ -1,0 +1,24 @@
+namespace graphql.analyze
+
+// Interpreter only for the small truth tables in tests and the optional
+// differential runner. Use the public views, including declaration defaults.
+fn evaluate(c: Condition, values: Map<str, bool>) -> bool needs { std.test.Asserts } {
+    if c.kind() == .True { return true }
+    if c.kind() == .False { return false }
+    if c.variable() is .Some(v) {
+        if values.lookup(v.name()) is .Some(value) { return value }
+        let .Some(default) = v.default_value() else { assert false
+            return false }
+        return default.syntax().value == "true"
+    }
+    let .Some(first) = c.operand_at(0) else { assert false
+        return false }
+    let left = evaluate(first, values)
+    if c.kind() == .Not { return !left }
+    let .Some(second) = c.operand_at(1) else { assert false
+        return false }
+    let right = evaluate(second, values)
+    if c.kind() == .And { return left && right }
+    assert c.kind() == .Or
+    left || right
+}

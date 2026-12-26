@@ -1,0 +1,132 @@
+namespace graphql.analyze
+
+// Keep declaration identity and every contributing use. Names distinguish
+// contextual meta-fields such as User.__typename and Post.__typename.
+priv struct ReferenceTable {
+    names: Map<str, u64> = Map.new<str, u64>()
+    declarations: Vec<graphql.schema.Declaration> = []
+    sites: Vec<Vec<u64>> = []
+    links: Vec<SchemaUse> = []
+}
+
+@derive(Copy, Eq)
+pub enum ReferenceKind { Written, Signature, Concrete, ConcreteSignature }
+
+@derive(Copy)
+pub struct SchemaUse {
+    pub at: graphql.LocatedNode
+    pub kind: ReferenceKind
+}
+
+@derive(Copy)
+pub struct References { priv plan: view OperationPlan }
+
+@derive(Copy)
+pub struct SchemaReference {
+    priv target: graphql.schema.Declaration
+    priv sites: view Vec<u64>
+    priv links: view Vec<SchemaUse>
+}
+
+pub fn Dependencies.references(move d: Dependencies) -> References { References { plan: d.plan } }
+pub fn References.len(r: References) -> u64 { r.plan.refs.declarations.len() }
+
+pub fn References.at(move r: References, i: u64) -> Option<SchemaReference> {
+    if i >= r.len() { return .None }
+    .Some(SchemaReference {
+        target: r.plan.refs.declarations[i], sites: r.plan.refs.sites[i], links: r.plan.refs.links
+    })
+}
+
+pub fn References.named(move r: References, coordinate: str) -> Option<SchemaReference> {
+    let .Some(id) = r.plan.refs.names.lookup(coordinate) else { return .None }
+    r.at(id)
+}
+
+pub fn SchemaReference.declaration(move r: SchemaReference) -> graphql.schema.Declaration {
+    r.target
+}
+
+pub fn SchemaReference.use_count(r: SchemaReference) -> u64 { r.sites.len() }
+
+pub fn SchemaReference.use_at(move r: SchemaReference, i: u64) -> Option<SchemaUse> {
+    if i >= r.use_count() { return .None }
+    .Some(r.links[r.sites[i]])
+}
+
+priv fn add_reference(mut refs: ReferenceTable, move key: str, move d: graphql.schema.Declaration,
+                      move at: graphql.LocatedNode, kind: ReferenceKind, mut b: Budget) fails { Limit } {
+    let id = refs.declarations.len()
+    if refs.names.lookup(key) is .Some(found) { id = found }
+    else {
+        b.record(at)?
+        refs.names.insert(move key, id)
+        refs.declarations.push(d)
+        refs.sites.push([])
+    }
+    b.record(at)?
+    refs.sites[id].push(refs.links.len())
+    refs.links.push(SchemaUse { at, kind })
+}
+
+priv fn reference(mut refs: ReferenceTable, move d: graphql.schema.Declaration, move at: graphql.LocatedNode,
+                  kind: ReferenceKind, mut b: Budget) fails { Limit } {
+    b.work(at)?
+    let .Some(key) = move d.coordinate() else { return }
+    add_reference(mut refs, move key, d, at, kind, mut b)?
+}
+
+priv fn collect_references(move r: graphql.validate.Reader, id: u64, mut refs: ReferenceTable, mut b: Budget)
+    fails { Limit } {
+    let end = if id + 1 == r.definitions.len() { r.inputs.references.len() } else { r.definitions[id + 1].first_reference }
+    for i in r.definitions[id].first_reference..end {
+        let rec = r.inputs.references[i]
+        reference(mut refs, rec.declaration, rec.at, .Written, mut b)?
+        if rec.declaration.type_ref() is .Some(t) {
+            reference(mut refs, t.definition(), rec.at, .Signature, mut b)?
+        }
+    }
+}
+
+// A written field can be projected through several containing results.
+// Attribute each distinct implementation to the original syntax only once.
+priv fn derived(mut refs: ReferenceTable, mut seen: Set<str>, site: u64,
+                move d: graphql.schema.Declaration, move at: graphql.LocatedNode,
+                kind: ReferenceKind, mut b: Budget) fails { Limit } {
+    b.work(at)?
+    let .Some(key) = move d.coordinate() else { return }
+    let use = "$site/$key"
+    if seen.contains(use) { return }
+    add_reference(mut refs, move key, d, at, kind, mut b)?
+    let _ = seen.insert(move use)
+}
+
+priv fn concrete_references(move r: graphql.validate.Reader, tree: Projection,
+                            mut refs: ReferenceTable, mut b: Budget) fails { Limit } {
+    let seen: Set<str> = []
+    for shape in tree.shapes {
+        for branch in shape.first..shape.end {
+            let object: graphql.schema.Declaration = tree.objects[branch]
+            if shape.owner is .Some(owner) && object.name() != shape.typ.name() {
+                for step in tree.groups[owner].sites {
+                    let site = tree.links[step].site
+                    let written = r.sites[site]
+                    derived(mut refs, mut seen, site, object, written.at, .Concrete, mut b)?
+                }
+            }
+            for step in tree.branches[branch].order {
+                let link = tree.links[step]
+                let written = r.sites[link.site]
+                let .Some(parent) = written.parent else { continue }
+                if parent.name() == object.name() { continue }
+                let .Field(group) = link.target else { continue }
+                let actual = tree.signatures[group]
+                derived(mut refs, mut seen, link.site, actual.field, written.at, .Concrete, mut b)?
+                if written.field is .Some(d) && d.type_ref() is .Some(t)
+                    && t.definition().name() != actual.typ.definition().name() {
+                    derived(mut refs, mut seen, link.site, actual.typ.definition(), written.at, .ConcreteSignature, mut b)?
+                }
+            }
+        }
+    }
+}

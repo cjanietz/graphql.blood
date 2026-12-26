@@ -1,0 +1,149 @@
+namespace client
+
+// Neither the local selector text nor the scalar checker is part of the plan.
+priv fn by_name(doc: view graphql.validate.ValidatedDocument, name: str)
+    -> Result<graphql.analyze.OperationPlan, graphql.DocumentReport> from { doc } {
+    let local = name.clone()
+    graphql.analyze.operation(doc, .Named(local), graphql.analyze.Options {
+        max_spreads: 100, max_work: 10000, max_records: 10000
+    })
+}
+
+test "consumer operation analysis" {
+    let files: Vec<graphql.SourceInput> = [graphql.SourceInput {
+        name: "schema.graphqls", text: "scalar Slug type Query { find(key: Slug!): ID id: ID }"
+    }]
+    let .Ok(src) = graphql.load_sources(files, graphql.Options {}, 5) else { assert false
+        return }
+    let .Ok(s) = graphql.schema.compile(move src, graphql.schema.CompileOptions {}) else { assert false
+        return }
+    let .Ok(index) = operations("query Find { find(key: \"client\") } query Other { id }") else { assert false
+        return }
+    let checked = {
+        let expected = "client"
+        graphql.validate.document_with(s.view(), .Indexed(index), graphql.validate.Options {}, |scalar, value| {
+            scalar == "Slug" && value.kind == .StringValue && value.value == expected
+        })
+    }
+    let .Ok(doc) = move checked else { assert false
+        return }
+    assert doc.operation_count() == 2 && graphql.analyze.operation_at(doc, 2).is_none()
+    let .Ok(first) = by_name(doc, "Find") else { assert false
+        return }
+    let .Err(missing) = by_name(doc, "find") else { assert false
+        return }
+    assert missing.issues()[0].code == "ANALYSIS_OPERATION_NOT_FOUND"
+    let .Err(many) = graphql.analyze.operation(doc, .Sole, graphql.analyze.Options {}) else { assert false
+        return }
+    assert many.issues()[0].code == "ANALYSIS_AMBIGUOUS_OPERATION"
+    let .Ok(other) = by_name(doc, "Other") else { assert false
+        return }
+    assert other.header().name() == .Some("Other") && other.header().root().name() == "Query"
+    assert first.header().kind() == "query" && first.header().name() == .Some("Find")
+    assert first.header().definition().original() == .Some("query Find { find(key: \"client\") }")
+    assert first.dependencies().references().named("Slug").is_some()
+    assert first.result().at(0) is .Some(q) && q.field("find") is .Some(f) && f.occurrence_at(0) is .Some(use)
+        && use.site().member(.Arguments, "key") is .Some(key) && key.original() == .Some("key: \"client\"")
+    let .Ok(again) = by_name(doc, "Find") else { assert false
+        return }
+    assert again.dependencies().references().named("Slug") is .Some(slug) && slug.declaration().name() == "Slug"
+    assert again.dependencies().references().named("Query.find(key:)") is .Some(arg)
+        && arg.use_at(0) is .Some(use) && use.at.child(.Value) is .Some(literal) && literal.original() == .Some("\"client\"")
+    profile_plans()
+    union_plan()
+}
+
+// Reuse the validation example's hand-built Profile document and loader.
+priv fn profile_plans() needs { std.test.Asserts } {
+    let files: Vec<graphql.SourceInput> = [
+        graphql.SourceInput { name: "root.graphqls", text: "type Query { user(id: ID!): User } type User { name: String! }" },
+        graphql.SourceInput { name: "posts.graphqls", text:
+            "extend type User { nickname: String posts(first: Int!): [Post!]! } type Post { title: String! }" }
+    ]
+    let .Ok(src) = graphql.load_sources(files, graphql.Options {}, 5) else { assert false
+        return }
+    let .Ok(s) = graphql.schema.compile(move src, graphql.schema.CompileOptions {}) else { assert false
+        return }
+    let text = "query Profile($$id: ID!, $$first: Int!) { user(id: $$id) { name label: nickname posts(first: $$first) { title } } }"
+    let .Ok(index) = operations(text) else { assert false
+        return }
+    let root = profile_tree(true)
+    let .Ok(a) = validated(s, .Indexed(index)) else { assert false
+        return }
+    let .Ok(b) = validated(s, .Detached(root)) else { assert false
+        return }
+    read_profile(a, true)
+    read_profile(b, false)
+}
+
+priv fn read_profile(doc: view graphql.validate.ValidatedDocument, real: bool) needs { std.test.Asserts } {
+    let .Ok(plan) = by_name(doc, "Profile") else { assert false
+        return }
+    assert plan.variables().named("id") is .Some(id) && id.type_ref().text() == "ID!"
+    assert plan.variables().named("first") is .Some(n) && n.type_ref().text() == "Int!"
+    let .Some(query) = plan.result().branch("Query") else { assert false
+        return }
+    let .Some(user) = query.field("user") else { assert false
+        return }
+    assert user.type_ref().nullable() && user.presence() is .Always
+    let .Some(shape) = user.children() else { assert false
+        return }
+    let .Some(fields) = shape.branch("User") else { assert false
+        return }
+    assert fields.len() == 3 && fields.field("name") is .Some(name) && name.type_ref().text() == "String!"
+    let .Some(label) = fields.field("label") else { assert false
+        return }
+    assert label.name() == "nickname" && label.type_ref().nullable() && label.presence() is .Always
+    assert label.declaration().coordinate() == .Some("User.nickname")
+    assert label.occurrence_at(0) is .Some(o) && o.site().original().is_some() == real
+    let .Some(posts) = fields.field("posts") else { assert false
+        return }
+    assert posts.type_ref().text() == "[Post!]!" && posts.declaration().coordinate() == .Some("User.posts")
+    let .Some(items) = posts.children() else { assert false
+        return }
+    assert items.branch("Post") is .Some(post) && post.field("title") is .Some(title) && title.type_ref().text() == "String!"
+}
+
+priv fn union_plan() needs { std.test.Asserts } {
+    let files: Vec<graphql.SourceInput> = [graphql.SourceInput {
+        name: "pets.graphqls", text: "type Query { pet: Pet } union Pet = Dog | Cat
+            type Dog { bark: String } type Cat { meow: String }"
+    }]
+    let .Ok(src) = graphql.load_sources(files, graphql.Options {}, 5) else { assert false
+        return }
+    let .Ok(s) = graphql.schema.compile(move src, graphql.schema.CompileOptions {}) else { assert false
+        return }
+    let .Ok(index) = operations("query Pets {
+        shared: pet { kind: __typename ...Sounds }
+        known: pet { ... on Dog { kind: __typename } ... on Cat { kind: __typename } }
+        plain: pet { ...Sounds }
+    } fragment Sounds on Pet { ... on Dog { sound: bark } ... on Cat { sound: meow } }") else { assert false
+        return }
+    let .Ok(doc) = validated(s, .Indexed(index)) else { assert false
+        return }
+    let .Ok(plan) = by_name(doc, "Pets") else { assert false
+        return }
+    let .Some(q) = plan.result().branch("Query") else { assert false
+        return }
+    for key in ["shared", "known", "plain"] {
+        let .Some(field) = q.field(key) else { assert false
+            return }
+        let .Some(pet) = field.children() else { assert false
+            return }
+        assert pet.definition().name() == "Pet" && pet.len() == 2
+        if key == "plain" { assert pet.discriminator_count() == 0 }
+        else {
+            let .Some(tag) = pet.discriminator_at(0) else { assert false
+                return }
+            assert tag.key == "kind" && pet.discriminator_count() == 1
+            if key == "shared" { assert tag.coverage == .Unrestricted }
+            else { assert tag.coverage == .KnownTypes }
+        }
+        if key != "known" {
+            assert pet.branch("Cat") is .Some(c) && c.field("sound") is .Some(meow)
+                && meow.declaration().coordinate() == .Some("Cat.meow")
+            assert pet.branch("Dog") is .Some(d) && d.field("sound") is .Some(bark)
+                && bark.declaration().coordinate() == .Some("Dog.bark")
+        }
+    }
+}

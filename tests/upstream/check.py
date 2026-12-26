@@ -233,6 +233,46 @@ VALIDATION_CASES = (
 )
 
 
+# Keep native plan contracts independent of the parser and validator
+# inventories. Reference execution can only observe the active result.
+ANALYSIS_CASES = {
+    'operation plans': (
+        'validated reader', 'header selection', 'sole and fresh limits',
+    ),
+    'dependencies': (
+        'spread sites and definitions', 'variable links in shared fragment',
+        'input positions and defaults', 'schema uses and explicit arguments',
+        'scoped observations and origins',
+    ),
+    'response shapes': (
+        'Profile acceptance', 'ordered field groups', 'linked syntax order',
+        'finite wrapped results', 'intersecting branch conditions',
+        'concrete field covariance', 'exclusive nested aliases',
+        'discriminator coverage', 'subscription alias is not a discriminator',
+    ),
+    'selection conditions': (
+        'symbolic inclusion', 'directive order and custom annotation',
+        'repeated spread conditions', 'child guard isolation',
+        'list parent relative presence', 'constant folds and common factors',
+        'mutation encounter order', 'parent coverage through regrouped paths',
+    ),
+    'analysis limits': (
+        'expression record charges', 'exact allowances and retry',
+        'retained spread failure', 'concrete candidate allowances',
+        'repeated contribution allowances', 'shared join allowances',
+        'independent contribution allowances', 'thousand fragment chain indexed',
+        'thousand fragment chain detached', 'thousand fragment limit indexed',
+        'thousand fragment limit detached', 'diamonds indexed', 'diamonds detached',
+        'complementary diamonds', 'independent diamonds', 'recursive aliases hit record limit',
+    ),
+}
+
+
+def analysis_evidence(report):
+    cases = (name for group in ANALYSIS_CASES.values() for name in group)
+    return named_evidence(report, 'graphql.analyze.analysis ', 'analysis', cases)
+
+
 def validation_evidence(report):
     return named_evidence(report, 'graphql.validate.validation ', 'validation', VALIDATION_CASES)
 
@@ -305,6 +345,7 @@ def main():
     passed = evidence(report)
     missing = schema_evidence(passed) + printer_evidence(passed) + compiler_evidence(report)
     missing.extend(validation_evidence(report))
+    missing.extend(analysis_evidence(report))
     if missing:
         sys.exit('\n'.join(missing))
     if run.returncode or not report['ok'] or report['skipped'] or len(passed) != report['passed']:
@@ -322,6 +363,7 @@ def main():
     print(f'Printer cases: {len(PRINTER_CASES)}/{len(PRINTER_CASES)} passing')
     print(f'Schema compiler cases: {len(COMPILER_CASES)}/{len(COMPILER_CASES)} passing')
     print(f'Validation cases: {len(VALIDATION_CASES)} passing across {len(VALIDATION_RULES)} rule families')
+    print(f'Analysis cases: {sum(map(len, ANALYSIS_CASES.values()))} passing across {len(ANALYSIS_CASES)} capabilities')
     print(coverage(len(cases), excluded, len(grammar)))
 
 

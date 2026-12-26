@@ -78,6 +78,10 @@ priv fn report_for(schema: graphql.schema.SchemaView, input: Input, move log: gr
 
 priv struct Definition {
     at: graphql.LocatedNode
+    first_spread: u64 = 0
+    first_reference: u64 = 0
+    first_deprecated: u64 = 0
+    first_unchecked: u64 = 0
     first_variable: u64 = 0
     end_variable: u64 = 0
     first_use: u64 = 0
@@ -167,6 +171,52 @@ priv fn Prepared.fragment(input: Prepared, name: str) -> Option<u64> {
 }
 
 pub fn ValidatedDocument.operation_count(doc: ValidatedDocument) -> u64 { doc.input.count() }
+
+// Keep the private preparation in its owner. All IDs in a reader refer
+// to this document's graph, including for a constructed document.
+@derive(Copy)
+struct Reader {
+    schema: graphql.schema.SchemaView
+    definitions: view Vec<Definition>
+    sites: view Vec<Selection>
+    sets: view Vec<Vec<u64>>
+    inputs: view Inputs
+    bindings: view Vec<Binding>
+    reached: view Vec<Vec<u64>>
+}
+
+fn ValidatedDocument.next_spread(doc: ValidatedDocument, mut walk: graphql.SpreadWalk) -> Option<graphql.SpreadEdge> {
+    match doc.input {
+        .Indexed(index) => index.executable().next_spread(mut walk),
+        .Detached(prepared) => prepared.executable().next_spread(mut walk)
+    }
+}
+
+fn ValidatedDocument.variable_use(doc: ValidatedDocument, i: u64) -> view Usage {
+    doc.facts.selections.inputs.uses[i]
+}
+
+fn ValidatedDocument.analysis_report(doc: ValidatedDocument, move log: graphql.IssueLog) -> graphql.DocumentReport {
+    match doc.input {
+        .Indexed(index) => graphql.validation_report(.Some(index.sources()), doc.schema.sources(), move log),
+        .Detached(_) => graphql.finish_report(move log)
+    }
+}
+
+fn ValidatedDocument.spread_site(doc: ValidatedDocument, edge: graphql.SpreadEdge) -> graphql.LocatedNode {
+    let ordinal = doc.facts.definitions[edge.source].first_spread + edge.ordinal
+    let tree: view Selections = doc.facts.selections
+    tree.sites[tree.spreads[ordinal]].at
+}
+
+fn ValidatedDocument.reader(doc: ValidatedDocument) -> Reader {
+    let tree: view Selections = doc.facts.selections
+    Reader {
+        schema: doc.schema, definitions: doc.facts.definitions,
+        sites: tree.sites, sets: tree.sets, inputs: tree.inputs,
+        bindings: doc.facts.bindings, reached: doc.facts.reached
+    }
+}
 
 pub fn ValidatedDocument.deprecated_uses(doc: ValidatedDocument) -> view Vec<DeprecatedUse> {
     doc.facts.selections.inputs.deprecated

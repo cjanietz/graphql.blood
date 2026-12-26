@@ -13,6 +13,7 @@ priv struct Selection {
 priv struct Selections {
     inputs: Inputs = Inputs {}
     sites: Vec<Selection> = []
+    spreads: Vec<u64> = []
     // Set IDs start with one slot per definition, in graph order.
     sets: Vec<Vec<u64>>
 }
@@ -73,7 +74,7 @@ priv fn local_set(move schema: graphql.schema.SchemaView, move current: graphql.
         let nested: Option<graphql.schema.Declaration> = .None
         if at.syntax().kind == .Field {
             let declared = resolve_field(schema, parent, at, mut c)
-            if declared is .Some(d) { note_use(name_at(at), d, mut resolved.inputs) }
+            if declared is .Some(d) { note_use(at, d, mut resolved.inputs) }
             supplied(at, declared, false, mut resolved.inputs, mut c)?
             site.field = declared
             if declared is .Some(field) && field.type_ref() is .Some(t) && t.definition().is_composite() {
@@ -82,9 +83,13 @@ priv fn local_set(move schema: graphql.schema.SchemaView, move current: graphql.
         } else if at.syntax().kind == .InlineFragment {
             nested = condition(schema, at, parent, mut c)
             site.condition = nested
+            if at.child(.TypeCondition) is .Some(t) && nested is .Some(d) {
+                resolved.inputs.references.push(Resolved { at: t, declaration: d })
+            }
         }
         directives(schema, at, mut resolved.inputs, mut c)?
         let id = resolved.sites.len()
+        if at.syntax().kind == .FragmentSpread { resolved.spreads.push(id) }
         resolved.sets[set].push(id)
         if at.child(.SelectionSet).is_some() {
             site.child = .Some(resolved.sets.len())
@@ -105,6 +110,14 @@ priv fn resolve_selections(move schema: graphql.schema.SchemaView, move input: F
         if def.at.syntax().kind == .FragmentDefinition {
             def.parent = condition(schema, def.at, .None, mut c)
         }
+        def.first_reference = facts.selections.inputs.references.len()
+        def.first_deprecated = facts.selections.inputs.deprecated.len()
+        def.first_unchecked = facts.selections.inputs.unchecked.len()
+        if def.parent is .Some(d) {
+            let at = def.at.child(.TypeCondition) ?? def.at
+            facts.selections.inputs.references.push(Resolved { at, declaration: d })
+        }
+        def.first_spread = facts.selections.spreads.len()
         def.first_variable = facts.selections.inputs.variables.len()
         variables(schema, def.at, mut facts.selections.inputs, mut c)?
         def.end_variable = facts.selections.inputs.variables.len()

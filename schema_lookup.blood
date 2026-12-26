@@ -161,6 +161,12 @@ pub fn Declaration.required(d: Declaration) -> Option<bool> { graphql.ast.requir
 @derive(Copy)
 pub struct TypeRef { priv node: view graphql.Node, priv target: Declaration }
 
+// Executable variable declarations and list item positions carry their
+// own wrapper syntax but use a named type resolved by validation.
+fn bound_type(node: view graphql.Node, move target: Declaration) -> TypeRef {
+    TypeRef { node, target }
+}
+
 pub fn Declaration.type_ref(move d: Declaration) -> Option<TypeRef> {
     let .Some(id) = d.owner.registry.entries[d.id].target else { return .None }
     let .Some(node) = graphql.ast.type_ref(d.located().syntax()) else { return .None }

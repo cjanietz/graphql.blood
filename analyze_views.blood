@@ -1,0 +1,167 @@
+namespace graphql.analyze
+
+@derive(Copy)
+pub struct SelectionShape {
+    priv plan: view OperationPlan
+    priv data: view ShapeData
+    priv witnesses: view Vec<Witness>
+}
+
+@derive(Copy)
+pub struct TypeBranch {
+    priv plan: view OperationPlan
+    priv data: view BranchData
+    priv concrete: graphql.schema.Declaration
+}
+
+@derive(Copy)
+pub struct FieldPlan {
+    priv plan: view OperationPlan
+    priv group: view Group
+    priv signature: view Signature
+}
+
+/// One ordered set of selections, possibly shared by several incoming sites.
+@derive(Copy)
+pub struct SelectionSet { priv plan: view OperationPlan, priv data: view Context }
+
+/// A written field, inline fragment or spread in its containing result.
+@derive(Copy)
+pub struct Occurrence { priv plan: view OperationPlan, priv link: view Link }
+
+// Resolve offsets at the plan boundary. Callers receive a borrow of the
+// actual record and can never pass a row number from a different plan.
+priv fn shape_view(p: OperationPlan, id: u64) -> SelectionShape {
+    SelectionShape { plan: p, data: p.tree.shapes[id], witnesses: p.tree.discriminators[id] }
+}
+
+priv fn branch_view(p: OperationPlan, id: u64) -> TypeBranch {
+    TypeBranch { plan: p, data: p.tree.branches[id], concrete: p.tree.objects[id] }
+}
+
+priv fn field_view(p: OperationPlan, id: u64) -> FieldPlan {
+    FieldPlan { plan: p, group: p.tree.groups[id], signature: p.tree.signatures[id] }
+}
+
+priv fn set_view(p: OperationPlan, id: u64) -> SelectionSet {
+    SelectionSet { plan: p, data: p.tree.contexts[id] }
+}
+
+priv fn occurrence_view(p: OperationPlan, id: u64) -> Occurrence {
+    Occurrence { plan: p, link: p.tree.links[id] }
+}
+
+pub fn OperationPlan.result(p: OperationPlan) -> SelectionShape { shape_view(p, 0) }
+
+pub fn SelectionShape.definition(move s: SelectionShape) -> graphql.schema.Declaration {
+    s.data.typ
+}
+
+pub fn SelectionShape.len(s: SelectionShape) -> u64 {
+    s.data.end - s.data.first
+}
+
+pub fn SelectionShape.at(move s: SelectionShape, i: u64) -> Option<TypeBranch> {
+    if i >= s.len() { return .None }
+    .Some(branch_view(s.plan, s.data.first + i))
+}
+
+pub fn SelectionShape.branch(move s: SelectionShape, name: str) -> Option<TypeBranch> {
+    let lo = s.data.first
+    let hi = s.data.end
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let actual = s.plan.tree.objects[mid].name()
+        if actual == name { return .Some(branch_view(s.plan, mid)) }
+        if actual.cmp(name) == .Less { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+pub fn TypeBranch.object(move t: TypeBranch) -> graphql.schema.Declaration { t.concrete }
+pub fn TypeBranch.len(t: TypeBranch) -> u64 { t.data.fields.len() }
+
+pub fn TypeBranch.at(move t: TypeBranch, i: u64) -> Option<FieldPlan> {
+    let .Some(id) = t.data.fields.get_cloned(i) else { return .None }
+    .Some(field_view(t.plan, id))
+}
+
+pub fn TypeBranch.field(move t: TypeBranch, key: str) -> Option<FieldPlan> {
+    let .Some(id) = t.data.names.lookup(key) else { return .None }
+    .Some(field_view(t.plan, id))
+}
+
+pub fn TypeBranch.occurrence_count(t: TypeBranch) -> u64 { t.data.order.len() }
+
+pub fn TypeBranch.occurrence_at(move t: TypeBranch, i: u64) -> Option<Occurrence> {
+    let .Some(id) = t.data.order.get_cloned(i) else { return .None }
+    .Some(occurrence_view(t.plan, id))
+}
+
+pub fn TypeBranch.root_count(t: TypeBranch) -> u64 { t.data.roots.len() }
+
+pub fn TypeBranch.root_at(move t: TypeBranch, i: u64) -> Option<SelectionSet> {
+    let .Some(id) = t.data.roots.get_cloned(i) else { return .None }
+    .Some(set_view(t.plan, id))
+}
+
+pub fn FieldPlan.key(move f: FieldPlan) -> view str { f.group.key }
+pub fn FieldPlan.name(move f: FieldPlan) -> view str { f.declaration().name() }
+
+pub fn FieldPlan.declaration(move f: FieldPlan) -> graphql.schema.Declaration {
+    f.signature.field
+}
+
+pub fn FieldPlan.type_ref(move f: FieldPlan) -> graphql.schema.TypeRef { f.signature.typ }
+
+pub fn FieldPlan.children(move f: FieldPlan) -> Option<SelectionShape> {
+    let .Some(id) = f.group.child else { return .None }
+    .Some(shape_view(f.plan, id))
+}
+
+pub fn FieldPlan.occurrence_count(f: FieldPlan) -> u64 { f.group.sites.len() }
+
+pub fn FieldPlan.occurrence_at(move f: FieldPlan, i: u64) -> Option<Occurrence> {
+    let .Some(id) = f.group.sites.get_cloned(i) else { return .None }
+    .Some(occurrence_view(f.plan, id))
+}
+
+pub fn SelectionSet.len(s: SelectionSet) -> u64 { s.data.order.len() }
+
+pub fn SelectionSet.at(move s: SelectionSet, i: u64) -> Option<Occurrence> {
+    let .Some(id) = s.data.order.get_cloned(i) else { return .None }
+    .Some(occurrence_view(s.plan, id))
+}
+
+pub fn SelectionSet.incoming_count(s: SelectionSet) -> u64 { s.data.incoming.len() }
+
+pub fn SelectionSet.incoming_at(move s: SelectionSet, i: u64) -> Option<Occurrence> {
+    let .Some(id) = s.data.incoming.get_cloned(i) else { return .None }
+    .Some(occurrence_view(s.plan, id))
+}
+
+pub fn Occurrence.site(move o: Occurrence) -> graphql.LocatedNode {
+    o.plan.doc.reader().sites[o.link.site].at
+}
+
+pub fn Occurrence.parent(move o: Occurrence) -> Option<graphql.schema.Declaration> {
+    o.plan.doc.reader().sites[o.link.site].parent
+}
+
+pub fn Occurrence.declaration(move o: Occurrence) -> Option<graphql.schema.Declaration> {
+    o.plan.doc.reader().sites[o.link.site].field
+}
+
+pub fn Occurrence.container(move o: Occurrence) -> SelectionSet {
+    set_view(o.plan, o.link.source)
+}
+
+pub fn Occurrence.field(move o: Occurrence) -> Option<FieldPlan> {
+    let .Field(id) = o.link.target else { return .None }
+    .Some(field_view(o.plan, id))
+}
+
+pub fn Occurrence.fragment(move o: Occurrence) -> Option<SelectionSet> {
+    let .Fragment(id) = o.link.target else { return .None }
+    .Some(set_view(o.plan, id))
+}

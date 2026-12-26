@@ -1,0 +1,58 @@
+namespace graphql.analyze
+
+@derive(Copy, Eq)
+pub enum Coverage { Unrestricted, KnownTypes }
+
+@derive(Copy)
+pub struct Discriminator {
+    pub key: view str
+    pub coverage: Coverage
+}
+
+@derive(Copy)
+priv struct Witness { group: u64, coverage: Coverage }
+
+pub fn SelectionShape.discriminator_count(s: SelectionShape) -> u64 {
+    s.witnesses.len()
+}
+
+pub fn SelectionShape.discriminator_at(move s: SelectionShape, i: u64) -> Option<Discriminator> {
+    if i >= s.discriminator_count() { return .None }
+    let entry = s.witnesses[i]
+    .Some(Discriminator { key: s.plan.tree.groups[entry.group].key, coverage: entry.coverage })
+}
+
+priv fn guaranteed(guard: u64, parent: u64) -> bool { guard != 0 && (guard == 1 || guard == parent) }
+
+// Intersect candidates by response key. Looking like a meta-field by
+// spelling its alias "__typename" is insufficient.
+priv fn witnesses(r: graphql.validate.Reader, tree: Projection, shape: ShapeData, mut b: Budget)
+    -> Vec<Witness> fails { Limit } {
+    let found: Vec<Witness> = []
+    if shape.typ.kind() == .ObjectTypeDefinition || shape.first == shape.end { return move found }
+    for id in tree.branches[shape.first].fields {
+        if tree.signatures[id].field.name() != "__typename" { continue }
+        let candidate = tree.groups[id]
+        let at = r.sites[tree.links[candidate.sites[0]].site].at
+        let valid = true
+        let coverage = Coverage.Unrestricted
+        for branch in shape.first..shape.end {
+            b.work(at)?
+            let .Some(field) = tree.branches[branch].names.lookup(candidate.key) else {
+                valid = false
+                break
+            }
+            let group = tree.groups[field]
+            if tree.signatures[field].field.name() != "__typename" || !guaranteed(group.guard, group.parent_guard) {
+                valid = false
+                break
+            }
+            if !guaranteed(group.common, group.parent_guard) { coverage = .KnownTypes }
+        }
+        if valid {
+            b.record(at)?
+            found.push(Witness { group: id, coverage })
+        }
+    }
+    move found
+}

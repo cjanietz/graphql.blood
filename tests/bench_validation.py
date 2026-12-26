@@ -105,21 +105,21 @@ test "measure {name}" {{
 """
 
 
-def main():
+def run_benchmarks(code, count, extra_sources=()):
     with tempfile.TemporaryDirectory() as tmp:
         for path in Path.cwd().glob("*.blood"):
             if path.is_file():
                 shutil.copy(path, tmp)
-        shutil.copy("tests/validation_deep_tests.blood", tmp)
-        code = HARNESS + "".join(generate(name, *values) for name, values in FIXTURES.items())
-        Path(tmp, "validation_bench_tests.blood").write_text(code)
+        for path in extra_sources:
+            shutil.copy(path, tmp)
+        Path(tmp, "operation_bench_tests.blood").write_text(code)
         env = dict(os.environ, BLOOD_NO_VERDICT_CACHE="1")
         cmd = ["blood", "test", "--release"]
         subprocess.run(cmd + ["-k", "preflight"], cwd=tmp, env=env, check=True)
         output = subprocess.check_output(cmd + ["--json", "--show-output", "-k", "measure "],
                                          cwd=tmp, env=env)
         report = json.loads(output)
-        assert report["ok"] and report["passed"] == len(FIXTURES)
+        assert report["ok"] and report["passed"] == count
         for case in report["choices"]:
             name = case["name"].split()[-1]
             rows = [line.split() for line in case["observation"]["stdout"].splitlines() if line.strip()]
@@ -131,4 +131,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    code = HARNESS + "".join(generate(name, *values) for name, values in FIXTURES.items())
+    run_benchmarks(code, len(FIXTURES), ["tests/validation_deep_tests.blood"])

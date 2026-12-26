@@ -238,3 +238,41 @@ and observations. The replay command reads those inputs directly, checks
 the versions and options, reapplies the saved injection flag, and succeeds
 only if it reproduces the saved failures exactly. Neither replay nor a clean
 comparison overwrites the last failure file.
+
+## Operation analysis comparisons
+
+Run the [native audit](check.py) without any reference checkout. The five
+`ANALYSIS_CASES` groups track plan selection, dependencies, response shapes,
+conditions and limits independently of upstream parser cases and validation
+rules. Each named native test requires a fresh, complete run.
+
+For an optional second check, use the [pinned source](REVISION) and Node
+setup at the top of this guide. GraphQL.js v17.1.0 is copyright GraphQL
+Contributors under the [MIT license](LICENSE). The [comparison driver](analysis-differential.mjs)
+checks the schema, validation and [execution hashes](ANALYSIS_SHA256SUMS)
+before importing it. These small fixtures are local to this project.
+
+```sh
+node tests/upstream/analysis-differential.mjs .blood/reference
+node tests/upstream/analysis-differential.mjs .blood/reference --inject
+node tests/upstream/analysis-differential.mjs .blood/reference --replay build/analysis-differential.json
+```
+
+The driver runs `graphqlSync` against in-memory fixture values. A disposable
+Blood package reads the public plan with the [test evaluator](../analysis_evaluator_tests.blood)
+and a [fixture reader](analysis.blood.in). It checks active selection
+order against grouped presence before comparing ordered paths, object
+boundaries, scalar values, explicit nulls and mutation resolver calls.
+The 21 fixed cases cover three assignments including an omitted variable,
+four pairs of spread guards, eight assignments across nested directives,
+two abstract branches with and without a type tag, and two mutation orders.
+No server, generated client or host grant in the library is involved.
+
+`--inject` removes the reference's selected null `viewer.label` in
+`nullable_true`. Expect status 1 and exactly that mismatch. The report
+stores named schema and operation text, operation name, variable values,
+fixture data, options, base revision, version and source digests, injection
+flag and both sets of observations. Replay reads those saved inputs,
+verifies the versions and options and succeeds only when it reproduces
+the same differences. A clean run and replay both preserve the last
+failure report.

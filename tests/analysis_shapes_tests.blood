@@ -1,0 +1,120 @@
+namespace graphql.analyze
+
+priv fn sole(doc: view graphql.validate.ValidatedDocument)
+    -> Result<OperationPlan, graphql.DocumentReport> {
+    operation(doc, .Sole, Options {})
+}
+
+priv fn children(move t: TypeBranch, key: str, name: str) -> Option<TypeBranch> from { t } {
+    let .Some(f) = t.field(key) else { return .None }
+    let .Some(child) = f.children() else { return .None }
+    child.branch(name)
+}
+
+test "analysis ordered field groups" {
+    let .Ok(s) = schema_for("type Query { viewer: User } type User { id: ID! nickname: String }") else {
+        assert false
+        return
+    }
+    let .Ok(t) = graphql.parse("{ viewer { id label: nickname } viewer { nickname id } }") else { assert false
+        return }
+    let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    let .Ok(p) = sole(v) else { assert false
+        return }
+    let root = p.result()
+    assert root.len() == 1 && root.at(1).is_none() && root.definition().name() == "Query"
+    assert root.branch("query").is_none()
+    let .Some(q) = root.at(0) else { assert false
+        return }
+    assert q.object().name() == "Query" && q.len() == 1 && q.occurrence_count() == 2 && q.root_count() == 1
+    assert q.field("viewer") is .Some(viewer) && viewer.occurrence_count() == 2
+    let .Some(user) = children(q, "viewer", "User") else { assert false
+        return }
+    assert user.len() == 3 && user.root_count() == 2 && user.occurrence_count() == 4
+    assert user.field("Label").is_none() && user.at(3).is_none() && user.root_at(2).is_none()
+    let keys = ["id","label","nickname"]
+    for i in 0..3 {
+        let .Some(f) = user.at(i) else { assert false
+            return }
+        assert f.key() == keys[i] && f.children().is_none()
+        assert f.occurrence_count() == (if i == 0 { 2u64 } else { 1u64 })
+        if i > 0 { assert f.name() == "nickname" && f.declaration().coordinate() == .Some("User.nickname") }
+    }
+}
+
+test "analysis linked syntax order" {
+    let .Ok(s) = schema_for("directive @tag on FIELD type Query { viewer: User }
+        type User { id: ID name(n: Int): String }") else { assert false
+        return }
+    let body = "{ viewer { id ... on User { label: name(n: 2) @tag ...F } id ...F } } fragment F on User { name }"
+    let .Ok(index) = indexed([file("main", body)]) else { assert false
+        return }
+    let .Ok(doc) = validated(s, .Indexed(index)) else { assert false
+        return }
+    let .Ok(p) = sole(doc) else { assert false
+        return }
+    let .Some(q) = p.result().at(0) else { assert false
+        return }
+    let .Some(user) = children(q, "viewer", "User") else { assert false
+        return }
+    let expected = ["id","label","name","id"]
+    assert user.occurrence_count() == 4 && user.occurrence_at(4).is_none()
+    for i in 0..4 {
+        let .Some(occ) = user.occurrence_at(i) else { assert false
+            return }
+        assert occ.field() is .Some(f) && f.key() == expected[i] && occ.fragment().is_none()
+    }
+    let .Some(label) = user.field("label") else { assert false
+        return }
+    let .Some(at) = label.occurrence_at(0) else { assert false
+        return }
+    assert label.occurrence_at(1).is_none() && at.parent() is .Some(owner) && owner.name() == "User"
+    assert at.declaration() is .Some(d) && d.coordinate() == .Some("User.name")
+    assert at.site().member(.Arguments, "n") is .Some(n) && n.original() == .Some("n: 2")
+    assert at.site().member(.Directives, "tag").is_some()
+    let inner = at.container()
+    assert inner.len() == 2 && inner.incoming_count() == 1 && inner.at(2).is_none()
+    let .Some(inline) = inner.incoming_at(0) else { assert false
+        return }
+    assert inline.site().syntax().kind == .InlineFragment && inline.field().is_none()
+    assert inline.container().incoming_at(0) is .Some(parent) && parent.site().child(.SelectionSet).is_some()
+    let .Some(edge) = inner.at(1) else { assert false
+        return }
+    let .Some(frag) = edge.fragment() else { assert false
+        return }
+    assert frag.incoming_count() == 2 && frag.incoming_at(2).is_none()
+    assert frag.at(0) is .Some(n) && n.site().original() == .Some("name")
+    assert user.root_at(0) is .Some(r) && r.len() == 4
+}
+
+test "analysis finite wrapped results" {
+    let .Ok(s) = schema_for("scalar Date enum Role { ADMIN } type Query { viewer: User }
+        type User { id: ID! friends: [[User!]!]! roles: [Role] joined: Date }") else { assert false
+        return }
+    let .Ok(t) = graphql.parse("{ viewer { id friends { id } empty: friends {} roles joined } }") else { assert false
+        return }
+    let .Ok(v) = validated(s, .Detached(t.root)) else { assert false
+        return }
+    let .Ok(p) = sole(v) else { assert false
+        return }
+    let .Some(q) = p.result().at(0) else { assert false
+        return }
+    let .Some(user) = children(q, "viewer", "User") else { assert false
+        return }
+    let .Some(friends) = user.field("friends") else { assert false
+        return }
+    let ref = friends.type_ref()
+    assert ref.text() == "[[User!]!]!" && !ref.nullable()
+    assert ref.element_type() is .Some(row) && !row.nullable() && row.element_type() is .Some(item)
+        && !item.nullable() && item.definition().name() == "User" && item.element_type().is_none()
+    assert children(user, "friends", "User") is .Some(friend) && friend.len() == 1 && friend.field("id").is_some()
+    assert children(user, "empty", "User") is .Some(empty) && empty.len() == 0
+    assert user.field("id") is .Some(id) && id.children().is_none()
+    let .Some(roles) = user.field("roles") else { assert false
+        return }
+    assert roles.type_ref().nullable() && roles.type_ref().element_type() is .Some(role)
+        && role.nullable() && role.definition().kind() == .EnumTypeDefinition && roles.children().is_none()
+    assert user.field("joined") is .Some(joined) && joined.type_ref().definition().kind() == .ScalarTypeDefinition
+        && joined.children().is_none()
+}

@@ -79,21 +79,41 @@ pub fn Operation.reachable(op: Operation, max_spreads: u64, max_issues: u64) -> 
     }
 }
 
-// Each operation gets fresh visitation state. The caller decides whether
-// the allowance belongs to this operation or to the whole collection.
+// Split inspection from descent so callers can charge a spread and any
+// retained result before growing the walk. The ordinal is local to source.
+struct SpreadWalk { priv stack: Vec<Frame> }
+
+@derive(Copy)
+struct SpreadEdge { source: u64, ordinal: u64, target: u64 }
+
+fn spread_walk(id: u64) -> SpreadWalk { SpreadWalk { stack: [Frame { id }] } }
+
+fn ExecutableView.next_spread(index: ExecutableView, mut walk: SpreadWalk) -> Option<SpreadEdge> {
+    while walk.stack.try_pop() is .Some(frame) {
+        if frame.next == index.graph.links[frame.id].len() { continue }
+        let edge = index.graph.links[frame.id][frame.next]
+        return .Some(SpreadEdge { source: frame.id, ordinal: frame.next, target: edge.target })
+    }
+    .None
+}
+
+fn SpreadWalk.follow(mut walk: SpreadWalk, edge: SpreadEdge, first: bool) {
+    walk.stack.push(Frame { id: edge.source, next: edge.ordinal + 1 })
+    if first { walk.stack.push(Frame { id: edge.target }) }
+}
+
 fn ExecutableView.reach(index: ExecutableView, id: u64, mut remaining: u64) -> Result<Vec<u64>, DocumentIssue> {
     let found: Vec<u64> = []
     let visited: Set<u64> = []
-    let stack: Vec<Frame> = [Frame { id }]
-    while stack.try_pop() is .Some(frame) {
-        if frame.next == index.graph.links[frame.id].len() { continue }
-        let edge = index.graph.links[frame.id][frame.next]
-        if remaining == 0 { return .Err(spread_limit(spread_origin(index, frame))) }
+    let walk = spread_walk(id)
+    while index.next_spread(mut walk) is .Some(edge) {
+        if remaining == 0 {
+            return .Err(spread_limit(spread_origin(index, Frame { id: edge.source, next: edge.ordinal })))
+        }
         remaining -= 1
-        stack.push(Frame { id: frame.id, next: frame.next + 1 })
-        if !visited.insert(edge.target) { continue }
-        found.push(edge.target)
-        stack.push(Frame { id: edge.target })
+        let first = visited.insert(edge.target)
+        if first { found.push(edge.target) }
+        walk.follow(edge, first)
     }
     .Ok(move found)
 }

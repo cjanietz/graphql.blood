@@ -1,0 +1,85 @@
+namespace graphql.analyze
+
+// Test-only reader for the small object, string and null fixtures. Traverse
+// actual incoming sites for order, then cross-check the grouped predicates.
+priv struct Datum { kind: str, text: str }
+
+priv fn active(set: SelectionSet, values: Map<str, bool>, mut seen: Set<str>, mut keys: Vec<str>)
+    needs { std.test.Asserts } {
+    for i in 0..set.len() {
+        let .Some(site) = set.at(i) else { assert false
+            return }
+        if !evaluate(site.local_condition(), values) { continue }
+        assert evaluate(site.guard(), values)
+        if site.fragment() is .Some(target) { active(target, values, mut seen, mut keys) }
+        else if site.field() is .Some(field) && seen.insert(field.key().to_owned()) {
+            keys.push(field.key().to_owned())
+        }
+    }
+}
+
+priv fn observe(branch: TypeBranch, prefix: str, mutation: bool, values: Map<str, bool>, data: Map<str, Datum>,
+                mut rows: Vec<Vec<str>>, mut calls: Vec<str>) needs { std.test.Asserts } {
+    let keys: Vec<str> = []
+    let seen: Set<str> = []
+    for i in 0..branch.root_count() {
+        let .Some(root) = branch.root_at(i) else { assert false
+            return }
+        if root.incoming_at(0) is .Some(parent) && !evaluate(parent.guard(), values) { continue }
+        active(root, values, mut seen, mut keys)
+    }
+    for i in 0..branch.len() {
+        let .Some(field) = branch.at(i) else { assert false
+            return }
+        let included = match field.presence() {
+            .Always => true, .Never => false, .Conditional(c) => evaluate(c, values)
+        }
+        assert included == seen.contains(field.key()) && included == evaluate(field.guard(), values)
+    }
+    for key in keys {
+        let .Some(f) = branch.field(key) else { assert false
+            return }
+        let .Some(coord) = move f.declaration().coordinate() else { assert false
+            return }
+        if mutation { calls.push(coord.clone()) }
+        let path = "$prefix$key"
+        if f.name() == "__typename" {
+            rows.push([move path, "value", branch.object().name().to_owned()])
+            continue
+        }
+        let .Some(d) = data.get_view(coord) else { assert false
+            return }
+        if d.kind == "object" {
+            rows.push([path.clone(), "object", ""])
+            let .Some(shape) = f.children() else { assert false
+                return }
+            let .Some(child) = shape.branch(d.text) else { assert false
+                return }
+            observe(child, "$path.", false, values, data, mut rows, mut calls)
+        } else {
+            if d.kind == "null" { assert f.type_ref().nullable() }
+            rows.push([move path, d.kind.clone(), d.text.clone()])
+        }
+    }
+}
+
+priv fn compare_plan(move schema: graphql.SourceInput, move doc: graphql.SourceInput, operation_name: str,
+                     values: Map<str, bool>, data: Map<str, Datum>, options: Options)
+    -> Vec<Vec<str>> needs { std.test.Asserts } {
+    let rows: Vec<Vec<str>> = []
+    let calls: Vec<str> = []
+    let .Ok(sources) = graphql.load_sources([move schema], graphql.Options {}, 1) else { return [["SDL_PARSE_ERROR"]] }
+    let .Ok(s) = graphql.schema.compile(move sources, graphql.schema.CompileOptions {}) else {
+        return [["SCHEMA_ERROR"]]
+    }
+    let .Ok(files) = graphql.load_sources([move doc], graphql.Options {}, 1) else { return [["DOCUMENT_PARSE_ERROR"]] }
+    let .Ok(index) = graphql.index_documents(move files, options.max_spreads, 1) else { return [["INDEX_ERROR"]] }
+    let .Ok(v) = graphql.validate.document(s.view(), .Indexed(index), graphql.validate.Options {}) else {
+        return [["VALIDATION_ERROR"]]
+    }
+    let .Ok(p) = operation(v, .Named(operation_name.clone()), options) else { return [["ANALYSIS_ERROR"]] }
+    let .Some(root) = p.result().at(0) else { return [["ROOT_ERROR"]] }
+    observe(root, "", p.header().kind() == "mutation", values, data, mut rows, mut calls)
+    rows.push(move calls)
+    move rows
+}

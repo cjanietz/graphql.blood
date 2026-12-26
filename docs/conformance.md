@@ -256,3 +256,54 @@ exercise 128 child comparisons plus the leaves in the ordinary suite.
 The [release preflight](../tests/bench_validation.py) runs the same
 success, conflict and two exhaustion checks at 1,000 levels on each
 branch, where parsing alone can exhaust a single VM test's budget.
+
+## Operation analysis
+
+The [native inventory](../tests/upstream/check.py) checks 41 cases across
+five capabilities. The [negative controls](../tests/upstream/test_check.py)
+remove one result per capability while leaving the full validation inventory
+intact. They also reject duplicate, unlisted, cached and incomplete evidence.
+
+| Capability | Cases | What the tests check |
+| --- | ---: | --- |
+| Operation plans | 3 | Validation boundary, selection and ownership |
+| Dependencies | 5 | Spreads, bindings, schema uses, tooling and source origins |
+| Response shapes | 9 | Profile bytes, wrappers, order, covariant fields, nested aliases and discriminators |
+| Selection conditions | 8 | Truth tables, parent coverage, inactive selections and mutation order |
+| Analysis limits | 16 | Exact counters, retained failures, chains, shared joins and alias growth |
+
+The [optional comparison](../tests/upstream/README.md#operation-analysis-comparisons)
+matched all 21 cases against GraphQL.js v17.1.0. It distinguishes missing
+keys from explicit nulls, checks all four repeated-spread assignments
+including their order around another field, all eight nested directive
+assignments, both concrete aliases and child selections with and without a
+discriminator, and both mutation resolver orders. The injected missing
+`viewer.label` was detected and replayed from its saved fixture. The clean
+comparison passed again. Exact coordinates and inactive selections remain
+native assertions because execution only exposes active results.
+
+```sh
+blood test -k 'analysis '
+blood test --engine vm -k 'analysis '
+node tests/upstream/analysis-differential.mjs .blood/reference
+```
+
+The [contributor checks](../CONTRIBUTING.md) passed in a clean copy without
+Node or a sibling package. All 788 native tests passed in debug, release,
+guarded, ASan and UBSan builds. The ten [public examples](../README.md#examples)
+passed with empty capability grants. A second package containing just the
+root Blood files and native tests also passed all 788 tests. Removing the
+Profile acceptance test in a disposable copy made the debug and release
+audits each report exactly that missing case.
+
+Both native parser fuzz tests passed 512 seeds each. The VM completed 500
+UTF-8 fuzz cases. The document and printer filters selected 82 passing
+tests on the VM. All 65 compiler, 136 validation and 41 analysis tests
+also passed there. The [fragment chain tests](../tests/analysis_stress_tests.blood)
+give each attempt its own VM allocation budget. Both indexed and hand-built
+chains succeed with 1,000 spread visits and fail on the last edge at 999.
+
+The existing pinned comparisons passed 256 parser, 12 printer, 20 schema
+and 100 validation cases with only the seven reviewed schema differences
+and two reviewed validation differences. See the [planning and validation
+measurements](performance.md#operation-analysis) for time and allocation costs.
