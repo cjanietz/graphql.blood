@@ -93,3 +93,36 @@ test "runtime repeated disposal" {
         assert parse_with(broken, opts).is_err()
     }
 }
+
+test "ignored ASCII runs preserve token spans across comments and BOMs" {
+    let bom = std.text.from_scalar(65279)
+    let gap = std.text.repeat("\t ,\r\n  ,", 128)
+    let prefix = "${gap}${bom}${gap}# 🚲\r\n${gap}"
+    for size in [1u64, 23, 24, 25, 39, 40, 41] {
+        let indent = std.text.repeat(" ", size)
+        let text = "${prefix}{${indent}id${gap}}${indent}"
+        let opts = Options { max_bytes: text.len(), max_comments: 1, max_tokens: 3 }
+        let .Ok(t) = parse_with(text, opts) else { assert false
+            return }
+        assert t.source == text && t.token_count == 3
+        let op = t.root.children[0]
+        assert op.span == .Some(Span { start: prefix.len(), end: text.len() - size })
+        let start = prefix.len() + 1 + size
+        assert op.children[0].children[0].span == .Some(Span { start, end: start + 2 })
+    }
+}
+
+test "ignored ASCII runs stop at the first other byte" {
+    let gap = std.text.repeat("\t ,\r\n  ,", 32)
+    let at = Position { offset: gap.len(), line: 33, column: 4 }
+    for bad in ["\x00", "\x0b", "\x0c", "?", "é", "，", "🚲"] {
+        check_failure(parse("${gap}${bad}${gap}{id}"), at, .Lexical, "GraphQL request", "Unexpected character")
+    }
+    check_failure(parse_schema_coordinate("${gap}T.f"), Position { offset: 0 },
+        .Lexical, "GraphQL request", "Unexpected character")
+    let opts = Options { source: "input", max_comments: 0, max_tokens: 0 }
+    check_failure(parse_with("${gap}#\n{id}", opts), at, .Limit, "input", "Comment limit")
+    check_failure(parse_with("${gap}{id}", opts), at, .Limit, "input", "Token limit")
+    opts.max_bytes = gap.len() + 1
+    check_failure(parse_with("${gap}🚲", opts), at, .Limit, "input", "Source byte limit")
+}
