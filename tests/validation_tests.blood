@@ -241,7 +241,53 @@ test "validation disconnected fragments" {
     both(s, "{ missing } fragment A on Query { ...A }", "FRAGMENT_CYCLE")
 }
 
+priv fn declaration_prefixes() needs { std.test.Asserts } {
+    let .Ok(s) = schema_for("scalar Token type Query { f(a:Int! b:Int! t:[Token] n:[Int!]): Query }") else {
+        assert false
+        return
+    }
+    // Missing arguments tie at the field start, before the selection error
+    // found first. Detached sites all tie on location, even with copied spans.
+    let text = "{ f(t:[1 2] n:[true null]) }"
+    let .Ok(index) = indexed([file("schema.graphqls", text)]) else { assert false
+        return }
+    let .Ok(tree) = graphql.parse(text) else { assert false
+        return }
+    for detached in [false, true] {
+        let input = if detached { Input.Detached(tree.root) } else { Input.Indexed(index) }
+        // Fourteen syntax nodes and four declared arguments.
+        for work in [17u64, 18u64] {
+            let opts = Options { max_work: work, max_issues: 10 }
+            let .Err(full) = document(s.view(), input, opts) else { assert false
+                return }
+            assert has_code(full, "VALIDATION_LIMIT") == (work == 17)
+            let count = full.issues().len()
+            assert count == (if work == 17 { 6u64 } else { 7u64 })
+            for cap in 0..9 {
+                opts.max_issues = cap
+                let seen = ""
+                let .Err(r) = document_with(s.view(), input, opts, |_, value| {
+                    seen.push(value.value)
+                    false
+                }) else { assert false
+                    return }
+                assert seen == (if work == 17 { "" } else { "12" })
+                assert r.failed() && r.truncated() == (cap < count)
+                assert r.issues().len() == std.num.min(cap, count)
+                for i in 0..r.issues().len() {
+                    let a = r.issues()[i]
+                    let b = full.issues()[i]
+                    assert a.code == b.code && a.message == b.message && a.coordinate == b.coordinate
+                    assert a.primary == b.primary && a.related == b.related
+                    assert r.excerpt(i) == full.excerpt(i) && r.related_excerpt(i, 0) == full.related_excerpt(i, 0)
+                }
+            }
+        }
+    }
+}
+
 test "validation ordered prefixes" {
+    declaration_prefixes()
     let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
         return }
     for reverse in [false, true] {
