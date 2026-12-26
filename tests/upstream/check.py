@@ -274,6 +274,8 @@ IMPORT_CASES = (
     'invalid JSON',
     'ignored subtree limits',
     'duplicate decoded keys',
+    'JSON sibling key scopes',
+    'large ignored object then small siblings',
     'response envelopes',
     'partial and ambiguous responses',
     'schema record requirements',

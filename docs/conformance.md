@@ -310,7 +310,7 @@ measurements](performance.md#operation-analysis) for time and allocation costs.
 
 ## Introspection import
 
-The [independent import inventory](../tests/upstream/check.py) covers 74
+The [independent import inventory](../tests/upstream/check.py) covers 76
 native cases. The suite uses in-memory schemas and has no producer or
 server dependency. It compares both Profile SDL file orders with bare and
 wrapped snapshots. The same indexed and detached operations produce the

@@ -54,7 +54,6 @@ priv struct Frame {
     key: str
     id: Option<u64>
     count: u64 = 0
-    keys: Map<str, graphql.Span> = Map.new<str, graphql.Span>()
 }
 
 priv fn recognized(key: str) -> bool {
@@ -96,6 +95,9 @@ priv fn point(text: str, at: u64) -> graphql.Span {
 priv fn walk(input: graphql.SourceInput, o: Options, mut d: Document, mut log: graphql.IssueLog,
              mut stack: Vec<Frame>) fails { std.json.Bad } {
     let p = std.json.Pull.with_surrogates(input.text, .Reject)
+    // Each open object owns its depth's map until it closes. Allocate the
+    // table on the first key and reuse it for later objects at that depth.
+    let keys_by_depth: Vec<Map<str, graphql.Span>> = []
     let remaining = o.max_json_values
     while true {
         let key = ""
@@ -117,18 +119,26 @@ priv fn walk(input: graphql.SourceInput, o: Options, mut d: Document, mut log: g
                     key = std.json.key_str(raw)?
                     while start < p.offset() && input.text.byte(start) != 34 { start += 1 }
                     let span = graphql.Span { start, end: start + width }
-                    if stack[top].keys.lookup(key) is .Some(first) {
+                    while keys_by_depth.len() <= top { keys_by_depth.push(Map.new<str, graphql.Span>()) }
+                    if keys_by_depth[top].lookup(key) is .Some(first) {
                         scan_error(input, mut log, stack, key, span, "INTROSPECTION_DUPLICATE_KEY",
                                    "Duplicate JSON property", .Some(first))
                         return
                     }
-                    stack[top].keys.insert(key.clone(), span)
+                    keys_by_depth[top].insert(key.clone(), span)
                     keep = recognized(key)
                 } else { closed = true }
             } else if p.next_elem_kind()?.is_some() {
                 key = "${stack[top].count}"
             } else { closed = true }
             if closed {
+                if stack[top].object && stack[top].count != 0 {
+                    // clear() scans the slots. Bound both storage and that work
+                    // for small siblings following a large object.
+                    if keys_by_depth[top].capacity() > 64 {
+                        keys_by_depth[top] = Map.new<str, graphql.Span>()
+                    } else { keys_by_depth[top].clear() }
+                }
                 if stack.try_pop() is .Some(f) && f.id is .Some(i) {
                     d.values[i].span.end = p.offset()
                 }

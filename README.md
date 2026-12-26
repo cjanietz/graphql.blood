@@ -104,7 +104,7 @@ the MIT notice, reproducible fuzzing and differential testing.
 | Schema compiler | 65 [independent native cases](docs/conformance.md#schema-compiler-verification) |
 | Operation validation | 136 [independent native cases](docs/conformance.md#executable-validation) |
 | Operation analysis | 41 [independent native cases](docs/conformance.md#operation-analysis) |
-| Introspection import | 74 [independent native cases](docs/conformance.md#introspection-import) |
+| Introspection import | 76 [independent native cases](docs/conformance.md#introspection-import) |
 | Production lines and branches | Unmeasured with Blood 0.0.20 |
 
 The production checklist records example coverage. It cannot establish that
