@@ -20,6 +20,7 @@ priv struct Selections {
 
 fn Checks.at_declaration(mut c: Checks, code: str, message: str, at: graphql.LocatedNode,
                               declared: graphql.schema.Declaration) {
+    if graphql.discard_later_issue(mut c.log, at, code) { return }
     graphql.bound_issue(mut c.log, graphql.DocumentIssue {
         code: code.clone(), message: message.clone(), primary: at.origin(),
         coordinate: declared.coordinate(), related: [declared.origin()]
