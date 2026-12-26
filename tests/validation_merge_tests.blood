@@ -4,7 +4,38 @@ priv fn user_schema() -> Result<graphql.schema.Schema, graphql.DocumentReport> {
     schema_for("type Query { viewer: User } type User { name: String other: String }")
 }
 
+priv fn retained_merge_issues() needs { std.test.Asserts } {
+    let .Ok(s) = schema_for("type Query { id: ID name: ID }") else { assert false
+        return }
+    let query = "{ x:id x:id x:name k:id k:id k:id k:id }"
+    let .Ok(index) = indexed([file("query", query)]) else { assert false
+        return }
+    for limit in [0u64, 1, 3] {
+        let opts = Options { max_field_pairs: 6, max_issues: limit }
+        let .Err(r) = document(s.view(), .Indexed(index), opts) else { assert false
+            return }
+        assert r.failed() && r.truncated() == (limit < 3) && r.issues().len() == limit
+        if limit == 0 { continue }
+        assert r.issues()[0].message == "Conflicting response key x: different fields id and name"
+        assert r.position(0) is .Some(p) && p.offset == 12 && r.related_position(0, 0) is .Some(a) && a.offset == 2
+        if limit == 3 {
+            assert r.issues()[1].code == "FIELD_CONFLICT" && r.related_position(1, 0) is .Some(b) && b.offset == 7
+            assert r.issues()[2].code == "VALIDATION_LIMIT" && r.position(2) is .Some(k) && k.offset == 29
+        }
+    }
+    both(s, "{ k:id k:id k:name @skip(if:true) }", "FIELD_CONFLICT")
+
+    // Unknown sites still cost candidate work, but only two sites resolve.
+    let .Ok(mixed) = indexed([file("query", "{ k:id k:missing k:id }")]) else { assert false
+        return }
+    let opts = Options { max_work: 14, max_field_pairs: 1, max_issues: 2 }
+    let .Err(r) = document(s.view(), .Indexed(mixed), opts) else { assert false
+        return }
+    assert r.issues().len() == 1 && r.issues()[0].code == "UNKNOWN_FIELD" && r.excerpt(0) == .Some("missing")
+}
+
 test "validation merge considers the third occurrence" {
+    retained_merge_issues()
     let .Ok(s) = user_schema() else { assert false
         return }
     let tail = "fragment F on User { label: name }"
@@ -26,6 +57,19 @@ test "validation merge considers the third occurrence" {
     assert v.facts.selections.sites[1].child == v.facts.selections.sites[2].child
 }
 
+priv fn exact_pairs(s: graphql.schema.Schema, query: str, pairs: u64) needs { std.test.Asserts } {
+    let .Ok(t) = graphql.parse(query) else { assert false
+        return }
+    let .Ok(index) = indexed([file("query", query)]) else { assert false
+        return }
+    for n in [pairs, pairs - 1] {
+        let opts = Options { max_field_pairs: n }
+        let code = if n == pairs { "" } else { "VALIDATION_LIMIT" }
+        expect_result(document(s.view(), .Indexed(index), opts), code)
+        expect_result(document(s.view(), .Detached(t.root), opts), code)
+    }
+}
+
 test "validation merge retains compatible parent occurrences" {
     let .Ok(s) = user_schema() else { assert false
         return }
@@ -36,6 +80,11 @@ test "validation merge retains compatible parent occurrences" {
     let tree: view Selections = v.facts.selections
     assert tree.sets[0] == [0u64, 2u64] && tree.sets[1] == [1u64] && tree.sets[2] == [3u64]
     assert tree.sites[1].at.original() == .Some("name") && tree.sites[3].at.original() == .Some("other")
+
+    // One parent pair, one key probe, six cross-set and four local pairs.
+    let nested = "{ viewer { k:name k:name k:name } viewer { k:name k:name } }"
+    exact_work(s, nested, 35)
+    exact_pairs(s, nested, 11)
 }
 
 priv fn round_trip(s: graphql.schema.Schema, query: str, expected: str, code: str) needs { std.test.Asserts } {
@@ -60,6 +109,8 @@ test "validation merge structural argument equality" {
     both(s, "{ search(filter:{child:{a:1 b:[1]}}) search(filter:{child:{b:[1] a:1}}) }", "")
     both(s, "{ search(s:\"\\u0041\") search(s:\"A\") }", "")
     both(s, "query Q($$a: Int!) { search(n:$$a) search(n:$$a) }", "")
+    both(s, "{ search search search(n:1 n:1) }", "DUPLICATE_ARGUMENT")
+    both(s, "{ search search search(n:1 n:1) }", "FIELD_CONFLICT")
     for query in ["{ search(filter:{b:[1,2]}) search(filter:{b:[2,1]}) }",
                   "{ search(filter:{child:{b:[1]}}) search(filter:{child:{b:[1,2]}}) }",
                   "query Q($$a: Int = 1 $$b: Int = 1) { search(n:$$a) search(n:$$b) }",
@@ -174,6 +225,32 @@ test "validation merge comparison modes remain independent" {
     }
 }
 
+priv fn merge_limits(s: graphql.schema.Schema, move input: Input) needs { std.test.Asserts } {
+    let .Err(zero) = document(s.view(), input, Options { max_work: 0, max_field_pairs: 0 }) else { assert false
+        return }
+    assert zero.issues()[0].message == "Validation work limit exceeded"
+    // 21 syntax nodes. Visit the four id sites in upper-triangle order,
+    // then the three b sites, even though the keys are interleaved.
+    let offsets = [10u64, 21, 29, 21, 29, 29, 16, 24, 24]
+    assert document(s.view(), input, Options { max_work: 30, max_field_pairs: 9 }).is_ok()
+    for i in 0..offsets.len() {
+        for opts in [Options { max_work: 21 + i, max_field_pairs: 9 },
+                     Options { max_work: 30, max_field_pairs: i },
+                     Options { max_work: 21 + i, max_field_pairs: i }] {
+            let .Err(r) = document(s.view(), input, opts) else { assert false
+                return }
+            assert r.issues().len() == 1 && r.issues()[0].code == "VALIDATION_LIMIT"
+            let message = if opts.max_work == 30 { "Field comparison limit exceeded" }
+                          else { "Validation work limit exceeded" }
+            assert r.issues()[0].message == message
+            if input is .Indexed(_) {
+                let key = if i < 6 { "id" } else { "b" }
+                assert r.excerpt(0) == .Some(key) && r.position(0) is .Some(p) && p.offset == offsets[i]
+            } else { assert r.issues()[0].primary == graphql.Origin.Synthetic }
+        }
+    }
+}
+
 test "validation merge pair and work budgets" {
     let .Ok(s) = schema_for("type Query { id: ID f(n: Int): ID }") else { assert false
         return }
@@ -200,4 +277,15 @@ test "validation merge pair and work budgets" {
     exact_work(s, query, 11)
     exact_work(s, "{ f(n:1) f(n:1) }", 19)
     exact_work(s, source, 23)
+
+    exact_pairs(s, "{ ... { k:id k:id k:id } }", 3)
+    exact_pairs(s, "{ ...F ...F } fragment F on Query { k:id k:id k:id }", 3)
+    exact_work(s, "{ k:id k:id k:id @skip(if:true) }", 20)
+    let mixed = "{ id b:id id:id b:id id b:id id:id }"
+    let .Ok(keys) = indexed([file("query", mixed)]) else { assert false
+        return }
+    let .Ok(parsed) = graphql.parse(mixed) else { assert false
+        return }
+    merge_limits(s, .Indexed(keys))
+    merge_limits(s, .Detached(parsed.root))
 }

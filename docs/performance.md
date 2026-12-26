@@ -342,6 +342,28 @@ of 1,000 levels each. It checks success at 26,026 units and 1,001 pairs,
 the two independent one-short failures and a conflict at the deepest
 leaf. This preflight has no timed samples.
 
+### Repeated leaf fields
+
+Run `python3 -B tests/bench_validation.py --keys` from each revision's
+root, using the updated driver for both. On an Apple M4 Max with Blood
+0.0.20 (`9858feae`), six pairs of release runs alternated which revision
+went first. Each process discarded ten calls and measured 100 per input.
+These are medians of process medians and cumulative heap bytes per call.
+
+| Input | `f5f2c9b` (µs) | Batched (µs) | Bytes before | Bytes after |
+| --- | ---: | ---: | ---: | ---: |
+| 2 × `k:id`, indexed | 0.667 | 0.542 | 5,178 | 4,594 |
+| 64 × `k:id`, indexed | 126.09 | 5.60 | 329,883 | 34,786 |
+| 1,024 × `k:id`, indexed | 47,956.17 | 88.40 | 61,019,376 | 602,730 |
+| 1,024 × `k:id`, detached | 48,714.45 | 101.22 | 61,019,657 | 603,011 |
+| 1,024 distinct keys, indexed | 109.33 | 110.69 | 840,102 | 840,102 |
+| Profile, indexed | 1.625 | 1.666 | 14,294 | 14,294 |
+
+The wide repeated group still costs 3,074 syntax units, 523,776 candidate
+units and 523,776 field pairs. Only direct groups of the same resolved
+leaf without arguments or directives qualify. Named or inline spreads
+disable batching for the entire document.
+
 ### Clean parser-only builds
 
 Three ten-pair runs of [the consumer driver](../tests/bench_consumer.py)

@@ -1,4 +1,4 @@
-"""Time validation of prebuilt indexed and detached operations in isolation."""
+"""Time validation of prebuilt operations. Add --keys for tiny and wide response-key groups."""
 import json
 import os
 from pathlib import Path
@@ -26,6 +26,13 @@ FIXTURES = {
     "diamonds": (IDS, DIAMONDS, ""),
     "aliases": (IDS, "{ " + "k:id " * 64 + "}", ""),
 }
+LIMITS = (50000, 5000)
+if "--keys" in sys.argv:
+    # 1,024 aliased fields cost 3,074 syntax units and at most 523,776 pairs.
+    LIMITS = (526850, 523776)
+    for size in (2, 1024):
+        FIXTURES[f"repeated{size}"] = (IDS, "{ " + "k:id " * size + "}", "")
+        FIXTURES[f"distinct{size}"] = (IDS, "{ " + " ".join(f"k{i}:id" for i in range(size)) + " }", "")
 
 HARNESS = r"""
 namespace graphql.validate
@@ -40,7 +47,7 @@ test "preflight deep comparisons" {
 priv fn sample(s: view graphql.schema.Schema, move input: Input, label: str, error: str,
                timed: bool, mut rows: str) needs { std.test.Asserts } {
     let count = if timed { 110u64 } else { 1u64 }
-    let opts = Options { max_work: 50000, max_spreads: 1000, max_field_pairs: 5000, max_issues: 10 }
+    let opts = Options { max_work: %d, max_spreads: 1000, max_field_pairs: %d, max_issues: 10 }
     for i in 0..count {
         let allocs = std.perf.heap_allocs()
         let bytes = std.perf.heap_bytes()
@@ -79,7 +86,7 @@ priv fn fixture(sdl: Vec<graphql.SourceInput>, query: str, error: str, timed: bo
     sample(schema, .Detached(tree.root), "detached", error, timed, mut rows)
     move rows
 }
-"""
+""" % LIMITS
 
 
 def quote(text):

@@ -75,6 +75,20 @@ test "validation lazy wide pair enumeration" {
         return }
     let opts = Options { max_work: 3075, max_field_pairs: 0 }
     expect_result(document(s.view(), .Detached(t.root), opts), "VALIDATION_LIMIT")
+
+    // 3,074 syntax nodes plus all 523,776 distinct pairs.
+    let .Ok(index) = indexed([file("query", "{$many }")]) else { assert false
+        return }
+    let exact = Options { max_work: 526850, max_field_pairs: 523776 }
+    let .Ok(v) = document(s.view(), .Indexed(index), exact) else { assert false
+        return }
+    assert v.facts.selections.sets[0].len() == 1024 && v.facts.selections.sites.len() == 1024
+    assert v.facts.selections.sites[1023].at.original() == .Some("k:id")
+    exact.max_field_pairs -= 1
+    let .Err(r) = document(s.view(), .Indexed(index), exact) else { assert false
+        return }
+    assert r.issues()[0].message == "Field comparison limit exceeded"
+    assert r.excerpt(0) == .Some("k") && r.position(0) is .Some(p) && p.offset == 5117
 }
 
 test "validation wide alias budgets" {
