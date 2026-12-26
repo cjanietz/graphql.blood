@@ -69,3 +69,96 @@ test "locations synthetic nodes ignore template spans throughout the subtree" {
     assert field.original().is_none() && field.position().is_none()
     assert template.original(field.syntax()) == .Some("x")
 }
+
+priv fn check_boundaries(doc: DocumentSource) needs { std.test.Asserts } {
+    let text = doc.tree().source
+    // Walk backwards to include EOF and avoid assuming ordered queries.
+    for i in 0..text.len() + 1 {
+        let at = text.len() - i
+        let span = Span { start: at, end: at }
+        let node = Node { kind: .Name, span: .Some(span) }
+        let loc = LocatedNode { owner: .Some(doc), node }
+        if text.is_char_boundary(at) {
+            assert loc.position() == .Some(position(text, at))
+        } else {
+            assert loc.position().is_none()
+        }
+    }
+}
+
+test "locations indexed positions agree at every boundary including split CRLF and UTF-8" {
+    let text = "{#"
+    while text.len() < 31 { text.push(" ") }
+    text.push("\r\n#")
+    while text.len() < 255 { text.push(" ") }
+    text.push("\r\n\t")
+    for i in 0..64 { text.push("f ") }
+    text.push("#")
+    while text.len() < 511 { text.push("x") }
+    text.push("🚀é\r\r\n\n#")
+    while text.len() < 766 { text.push("x") }
+    text.push("猫\n#")
+    while text.len() < 1023 { text.push("x") }
+    text.push("é\r\nlast }")
+    while text.len() < 1280 { text.push(" ") }
+
+    let opts = Options { locations: false, max_bytes: 1280, max_tokens: 67, max_comments: 5 }
+    let .Ok(sources) = load_sources([file_input("doc", text)], opts, 1) else { assert false
+        return }
+    let .Some(doc) = sources.at(0) else { assert false
+        return }
+    assert !doc.checkpoints.is_empty()
+    check_boundaries(doc)
+    for span in [Span { start: 511, end: 512 }, Span { start: 510, end: 509 },
+                 Span { start: 1280, end: 1281 }, Span { start: 18446744073709551615, end: 18446744073709551615 }] {
+        let node = Node { kind: .Name, span: .Some(span) }
+        assert LocatedNode { owner: .Some(doc), node }.position().is_none()
+    }
+    let .Ok(tree) = parse_with(text, opts) else { assert false
+        return }
+    let disabled = DocumentSource { name: "doc", tree: move tree }
+    assert disabled.root().position().is_none()
+    assert LocatedNode.synthetic(doc.tree().root).position().is_none()
+}
+
+test "locations short and sparse sources need no checkpoints" {
+    let text = "#"
+    for i in 0..128 { text.push("🚀 abcdefgh") }
+    text.push("\r\n{ field }")
+    let .Ok(sources) = load_sources([file_input("long", text), file_input("short", "{x}")], Options {}, 1) else {
+        assert false
+        return
+    }
+    let .Some(doc) = sources.source("long") else { assert false
+        return }
+    assert doc.checkpoints.is_empty()
+    assert sources.source("short") is .Some(short) && short.checkpoints.is_empty()
+    let .Some(op) = doc.root().at(0) else { assert false
+        return }
+    assert op.position() == .Some(Position { offset: text.len() - 9, line: 2 })
+    let root = Node { kind: .Document, span: .Some(Span { start: 0, end: 0 }) }
+    let empty = DocumentSource { name: "empty", tree: Tree { source: "", root: move root } }
+    assert empty.root().position() == .Some(Position { offset: 0 })
+}
+
+test "locations resolve equal field offsets against each document's own checkpoints" {
+    let lines = "{"
+    for i in 0..128 { lines.push("\r\n  field$i") }
+    lines.push(" }")
+    let flat = lines.replace("\r\n", "  ")
+    let inputs: Vec<SourceInput> = [file_input("lines", lines), file_input("flat", flat)]
+    let .Ok(sources) = load_sources(inputs, Options {}, 1) else { assert false
+        return }
+    for name in ["lines", "flat"] {
+        let .Some(doc) = sources.source(name) else { assert false
+            return }
+        let .Some(op) = doc.root().at(0) else { assert false
+            return }
+        let .Some(set) = op.child(.SelectionSet) else { assert false
+            return }
+        let .Some(field) = set.member(.Selections, "field127") else { assert false
+            return }
+        let offset = lines.find("field127")?
+        assert field.position() == .Some(position(doc.tree().source, offset))
+    }
+}

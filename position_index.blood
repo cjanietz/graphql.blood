@@ -1,0 +1,55 @@
+namespace graphql
+
+priv const POSITION_STRIDE: u64 = 256
+
+@derive(Copy)
+priv struct Checkpoint { line: u64 = 1, column: u64 = 1 }
+
+priv fn advance_position(bytes: [u8], start: u64, end: u64, move point: Checkpoint) -> Checkpoint {
+    // Checkpoints can split both CRLF and UTF-8. Count CR and standalone LF
+    // using the byte before the block, even when resuming in a different call.
+    let previous_cr = if start > 0 && bytes[start - 1] == 13 { 1u32 } else { 0u32 }
+    let i = start
+    while i < end {
+        // Pad the last vector with continuation bytes so they add no columns.
+        let block = std.simd.u8x32.load_tail(bytes[..end], i, 128)
+        let cr = (block == std.simd.u8x32.splat(13)).bitmask()
+        let lf = (block == std.simd.u8x32.splat(10)).bitmask()
+        let breaks = cr | lf
+        let pairs = lf & ((cr << 1) | previous_cr)
+        point.line += (breaks & ~pairs).popcount().to_u64()
+        previous_cr = cr >> 31
+        // Lane zero is the low bit. Leading zeros count bytes after the
+        // final break. Widen before shifting away up to 32 earlier bytes.
+        if breaks != 0 { point.column = 1 }
+        let tail = breaks.leading_zeros().to_u64()
+        let leaders = ~block.in_range(128, 191).bitmask()
+        point.column += (leaders.to_u64() >> (32 - tail)).popcount()
+        i += 32
+    }
+    point
+}
+
+// Skip short or sparse inputs. Bound the number of entries by the number
+// of tokens (retained JSON values for an introspection snapshot).
+priv fn position_index(text: str, tokens: u64) -> Vec<Checkpoint> {
+    let count = text.len() / POSITION_STRIDE
+    if text.len() < 1024 || tokens < 64 || count > tokens { return [] }
+    let checkpoints = Vec.with_capacity<Checkpoint>(count)
+    let point = Checkpoint {}
+    for i in 0..count {
+        let at = i * POSITION_STRIDE
+        point = advance_position(text, at, at + POSITION_STRIDE, point)
+        checkpoints.push(point)
+    }
+    move checkpoints
+}
+
+priv fn indexed_position(text: str, span: Span, checkpoints: Vec<Checkpoint>) -> Option<Position> {
+    if !valid_span(text, span) { return .None }
+    // Entry i records the position after block i. Byte zero is implicit.
+    let block = if checkpoints.is_empty() { 0u64 } else { span.start / POSITION_STRIDE }
+    let base = if block == 0 { Checkpoint {} } else { checkpoints[block - 1] }
+    let point = advance_position(text, block * POSITION_STRIDE, span.start, base)
+    .Some(Position { offset: span.start, line: point.line, column: point.column })
+}
