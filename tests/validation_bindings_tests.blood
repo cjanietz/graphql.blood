@@ -1,0 +1,112 @@
+namespace graphql.validate
+
+test "shared variable bindings keep each declaration and use order" {
+    let .Ok(s) = schema_for("type Query { f(n: Int!): ID g(n: Int!): ID }") else { assert false
+        return }
+    let ops = "query Start($$n:Int!) { f(n:$$n) }
+        query A($$n:Int=1 $$show:Boolean!) { ...F ...G }"
+    let fragments = "fragment F on Query { f(n:$$n) @include(if:$$show) } fragment G on Query { g(n:$$n) }"
+    let more = "query B($$n:Int=2 $$show:Boolean!) { ...F ...G }
+        query C($$n:Int=3 $$show:Boolean!) { ...F ...G ...F }
+        query Swapped($$show:Boolean! $$n:Int=4) { ...F ...G }
+        query Reversed($$show:Boolean! $$n:Int=5) { ...G ...F }
+        query Local($$show:Boolean! $$n:Int=6) { own:f(n:$$n) ...G ...F }"
+    let .Ok(index) = indexed([file("first", ops), file("lib", fragments), file("more", more)]) else { assert false
+        return }
+    let .Ok(tree) = graphql.parse("$ops $fragments $more") else { assert false
+        return }
+    for detached in [false, true] {
+        let input: Input = if detached { .Detached(tree.root) } else { .Indexed(index) }
+        let .Ok(doc) = validate_default(s, input) else { assert false
+            return }
+        // B and C both refer directly to A, after Start's unrelated row.
+        assert doc.facts.bindings.len() == 14
+        assert doc.facts.definitions[4].binding_owner == 1 && doc.facts.definitions[5].binding_owner == 1
+        let names = ["Start", "A", "B", "C", "Swapped", "Reversed", "Local"]
+        for i in 0..names.len() {
+            let name = names[i]
+            let .Ok(p) = graphql.analyze.operation(doc, .Named(name), graphql.analyze.Options {}) else {
+                assert false
+                return
+            }
+            let .Some(n) = p.variables().named("n") else { assert false
+                return }
+            if name == "Start" {
+                assert n.required() && n.use_count() == 1
+                continue
+            }
+            assert n.default_value() is .Some(d) && d.syntax().value == "$i"
+            if !detached {
+                let source = if name == "A" { "first" } else { "more" }
+                assert n.definition().origin() is .Source { name: file_name, .. } && file_name == source
+                assert n.definition().original() == .Some("$$n:Int=$i")
+            }
+            assert p.variables().at(0) is .Some(first) && (first.name() == "n") == (i < 4)
+            assert p.variables().named("show") is .Some(show) && show.use_count() == 1
+            let expected = if name == "Local" { 3u64 } else { 2u64 }
+            let g = if name == "Reversed" { 0u64 } else { 1u64 }
+            assert n.use_count() == expected
+            for j in 0..expected {
+                let .Some(use) = n.use_at(j) else { assert false
+                    return }
+                let field = if j == g { "g" } else { "f" }
+                assert use.declaration() is .Some(arg) && arg.coordinate() == .Some("Query.$field(n:)")
+                assert use.variable().definition().origin() == n.definition().origin()
+                assert use.site().original().is_some() != detached
+            }
+        }
+    }
+}
+
+test "shared variable bindings charge each operation at the original sites" {
+    let .Ok(s) = schema_for("type Query { f(x:Int! y:Int!): ID }") else { assert false
+        return }
+    let text = "query A($$x:Int! $$y:Int!) { ...F } query B($$x:Int! $$y:Int!) { ...F }
+        query C($$x:Int! $$y:Int!) { ...F } fragment F on Query { f(x:$$x y:$$y) }"
+    let .Ok(index) = indexed([file("q", text)]) else { assert false
+        return }
+    // 66 syntax nodes, two argument scans, six joins and six spread/field visits.
+    exact_work(s, text, 80)
+    let .Ok(doc) = validate_default(s, .Indexed(index)) else { assert false
+        return }
+    for i in 0..2 {
+        let .Err(short) = document(s.view(), .Indexed(index), Options { max_work: 72 + i }) else { assert false
+            return }
+        let site = if i == 0 { "$$x" } else { "$$y" }
+        assert short.issues()[0].code == "VALIDATION_LIMIT" && short.excerpt(0) == .Some(site.clone())
+        for opts in [graphql.analyze.Options { max_work: 4 + i }, graphql.analyze.Options { max_records: 5 + i }] {
+            let .Err(r) = graphql.analyze.operation(doc, .Named("C"), opts) else { assert false
+                return }
+            assert r.issues()[0].code == "ANALYSIS_LIMIT" && r.position(0) == short.position(0)
+        }
+    }
+}
+
+test "shared variable bindings reject incompatible later operations" {
+    let compiled = schema_for("type Query { f(ids: [ID!]!): ID }")
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    let start = "query A($$v:[ID!]=[1]) { ...F } query B($$v:[ID!]=[2]) { ...F }"
+    let end = "{ ...F } fragment F on Query { f(ids:$$v) }"
+    for typ in ["[ID!]", "[ID!]=null", "[ID]=[]", "[Int!]=[]", "[[ID!]!]=[]"] {
+        both(s, "$start query C($$v:$typ) $end", "VARIABLE_POSITION")
+    }
+    both(s, "$start query C($$w:[ID!]=[3]) $end", "UNDEFINED_VARIABLE")
+    both(s, "$start query C($$v:[ID!]=[3] $$v:[ID!]=[4]) $end", "DUPLICATE_VARIABLE")
+}
+
+test "shared variable bindings preserve scalar callbacks" {
+    let .Ok(s) = schema_for("scalar Slug type Query { f(key: Slug!): ID }") else { assert false
+        return }
+    let text = "query A($$v:Slug=\"a\") { ...F } query B($$v:Slug=\"b\") { ...F }
+        fragment F on Query { f(key:$$v) other:f(key:\"c\") }"
+    let .Ok(index) = indexed([file("ops", text)]) else { assert false
+        return }
+    let seen = ""
+    let .Err(r) = document_with(s.view(), .Indexed(index), Options {}, |_, value| {
+        seen.push(value.value)
+        value.value != "b"
+    }) else { assert false
+        return }
+    assert seen == "abc" && r.issues()[0].code == "INVALID_SCALAR_LITERAL" && r.excerpt(0) == .Some("\"b\"")
+}
