@@ -83,7 +83,7 @@ priv struct Definition {
     first_deprecated: u64 = 0
     first_unchecked: u64 = 0
     first_variable: u64 = 0
-    end_variable: u64 = 0
+    binding_owner: u64 = 0
     first_use: u64 = 0
     end_use: u64 = 0
     parent: Option<graphql.schema.Declaration> = .None
@@ -309,7 +309,7 @@ pub fn document_with(move schema: graphql.schema.SchemaView, move input: Input,
             .Indexed(index) => reach_operations(index.executable(), facts, mut c)?,
             .Detached(doc) => reach_operations(doc.executable(), facts, mut c)?
         }
-        facts.bindings = bind_variables(facts, mut c)?
+        bind_variables(mut facts, mut c)?
         merge_fields(facts.selections, mut c)?
         check_subscriptions(schema, facts, mut c)?
     } catch { Limit {} => return .Err(report_for(schema, input, move c.log)) }
