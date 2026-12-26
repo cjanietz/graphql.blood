@@ -28,6 +28,39 @@ test "all standalone modes honor budgets and span policy" {
     assert parse_type_with("[ID!]", Options { max_depth: 0 }).is_err()
 }
 
+test "parser trees retain their source after the caller reuses its buffer" {
+    let name = std.text.repeat("field", 8)
+    let inputs = ["{${name}}", "[$$${name}]", "\"${name}\\\"😀\"", "[${name}!]!", "Query.${name}(id:)"]
+    for mode in 0..inputs.len() {
+        for locations in [true, false] {
+            let text = inputs[mode].clone()
+            let opts = Options { locations, max_bytes: text.len() }
+            let .Ok(tree) = fuzz_mode(mode, text, opts) else { assert false
+                return }
+            text.push(name)
+            assert tree.source == inputs[mode]
+            if locations { assert tree.original(tree.root) == .Some(inputs[mode].clone()) }
+            else { assert tree.root.span.is_none() }
+        }
+    }
+}
+
+test "source byte limit precedes lexing and rounds down to a character boundary" {
+    let label = std.text.repeat("client", 8)
+    let text = "#\r\né🚀"
+    text.push(std.text.repeat("x", 1024))
+    for mode in 0..5 {
+        for locations in [true, false] {
+            let opts = Options { source: label.clone(), locations, max_bytes: 7, max_comments: 0, max_tokens: 0 }
+            let .Err(e) = fuzz_mode(mode, text, opts) else { assert false
+                return }
+            opts.source.push(".changed")
+            assert e.kind == .Limit && e.message == "Source byte limit" && e.source == label
+            assert e.position == Position { offset: 5, line: 2, column: 2 }
+        }
+    }
+}
+
 test "original text rejects foreign ranges" {
     let tree = Tree { source: "😀", root: Node { kind: .Name } }
     for span in [Span { start: 0, end: 5 }, Span { start: 4, end: 0 },
