@@ -162,3 +162,20 @@ test "locations resolve equal field offsets against each document's own checkpoi
         assert field.position() == .Some(position(doc.tree().source, offset))
     }
 }
+
+test "locations checkpoints match scalar scanning even inside dense CRLF and UTF-8" {
+    let text = ""
+    // Split a pair where the builder switches from sparse to dense bytes.
+    while text.len() < 31 { text.push("x") }
+    text.push("\r")
+    // A 17-byte pattern puts successive checkpoints at different byte offsets.
+    while text.len() < 2048 { text.push("\n\té🚀猫\r\r\n\n\t\r") }
+    while text.len() < 2560 { text.push("x") }
+    let checkpoints = position_index(text, 64)
+    assert checkpoints.len() == text.len() / POSITION_STRIDE
+    for i in 0..checkpoints.len() {
+        let expected = position(text, (i + 1) * POSITION_STRIDE)
+        assert checkpoints[i].line == expected.line
+        assert checkpoints[i].column == expected.column
+    }
+}

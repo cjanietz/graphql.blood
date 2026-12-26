@@ -67,6 +67,8 @@ def fixture(layout, n, inject):
     text = "{"
     if layout == "comment":
         text += " # " + "x" * 65536
+    elif layout == "multibyte":
+        text += " # " + "🚀" * 16384
     elif layout == "emptylines":
         text += "\r\n" * 32768
     offset, line, column = len(text.encode()), text.count("\n") + 1, 2
@@ -147,6 +149,7 @@ def main():
         parser.error("--runs must be positive")
     cases = [("lines", n) for n in (8, 64, 256, 1024, 4096)]
     cases += [("flat", 4096), ("mixed", 4096), ("comment", 1), ("comment", 64), ("emptylines", 1)]
+    cases += [("emptylines", 512), ("multibyte", 512)]
     code = SAMPLE + "".join(fixture(layout, n, args.inject) for layout, n in cases)
     trees = {"current": {p.name: p.read_bytes() for p in Path.cwd().glob("*.blood") if p.is_file()}}
     if args.base:

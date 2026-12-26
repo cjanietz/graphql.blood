@@ -1,5 +1,6 @@
 namespace graphql
 
+// A whole number of 32-byte vectors.
 priv const POSITION_STRIDE: u64 = 256
 
 @derive(Copy)
@@ -36,11 +37,40 @@ priv fn position_index(text: str, tokens: u64) -> Vec<Checkpoint> {
     let count = text.len() / POSITION_STRIDE
     if text.len() < 1024 || tokens < 64 || count > tokens { return [] }
     let checkpoints = Vec.with_capacity<Checkpoint>(count)
-    let point = Checkpoint {}
-    for i in 0..count {
-        let at = i * POSITION_STRIDE
-        point = advance_position(text, at, at + POSITION_STRIDE, point)
-        checkpoints.push(point)
+    let bytes: [u8] = text
+    let at = 0u64
+    let line = 1u64
+    let column = 1u64
+    // Building the entire index with the lookup scanner creates too many
+    // temporary vectors in the VM. One signed comparison finds CR, LF and
+    // all non-ASCII bytes (negative lanes). Other controls are harmless.
+    while at < count * POSITION_STRIDE {
+        let special = (std.simd.i8x32.load(bytes, at) <= 13i8).bitmask()
+        // When over a quarter of the bytes need inspecting, finish this
+        // checkpoint in bulk instead of visiting each byte individually.
+        if special.popcount() > 8 {
+            let end = (at / POSITION_STRIDE + 1) * POSITION_STRIDE
+            let point = advance_position(bytes, at, end, Checkpoint { line, column })
+            line = point.line
+            column = point.column
+            at = end
+        } else {
+            // Start with one column per byte. Correct in order so a newline
+            // discards all earlier columns, including any continuation bytes.
+            column += 32
+            while special != 0 {
+                let lane = special.trailing_zeros().to_u64()
+                let i = at + lane
+                let c = bytes[i]
+                if c == 10 || c == 13 {
+                    if c != 10 || i == 0 || bytes[i - 1] != 13 { line += 1 }
+                    column = 32 - lane
+                } else if c >= 128 && c < 192 { column -= 1 }
+                special &= special - 1
+            }
+            at += 32
+        }
+        if at % POSITION_STRIDE == 0 { checkpoints.push(Checkpoint { line, column }) }
     }
     move checkpoints
 }
