@@ -79,6 +79,22 @@ test "long names end at EOF or before the first non-ASCII byte" {
     check_failure(parse_type_with(text, opts), pos, .Limit, opts.source, "Source byte limit")
 }
 
+test "long names stop at UTF-8 crossing a scan window" {
+    for size in [1053u64, 1054, 1055, 1056, 1057] {
+        let name = std.text.repeat("A", size)
+        let pos = Position { offset: size, column: size + 1 }
+        check_failure(parse_type("${name}😀"), pos, .Lexical, "GraphQL request", "Unexpected character")
+    }
+}
+
+test "many long names fit the VM byte budget" {
+    let name = std.text.repeat("A", 64)
+    let fields = std.text.repeat(" $name", 1024)
+    let .Ok(t) = parse("{ $fields }") else { assert false
+        return }
+    assert t.token_count == 1026
+}
+
 test "large numeric lexemes and adjacent unicode" {
     let literal = "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
     let .Ok(tree) = parse_value(literal) else { assert false

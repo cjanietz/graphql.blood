@@ -50,15 +50,21 @@ priv const NAME_CONTINUE: std.bytes.ByteSet = std.bytes.ByteSet.of(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
 )
 
-// The first byte passed letter(). Keep short names on the scalar path
-// even when there is a long document left to scan.
+// The first byte passed letter(). Keep short names on the scalar path.
 @inline(always)
-priv fn name_end(text: [u8], start: u64) -> u64 {
-    let end = std.num.min(start + 32, text.len)
-    for i in start + 1..end {
-        if !NAME_CONTINUE.contains(text[i]) { return i }
+priv fn name_end(text: str, start: u64) -> u64 {
+    let at = std.num.min(start + 32, text.len())
+    for i in start + 1..at {
+        if !NAME_CONTINUE.contains(text.byte(i)) { return i }
     }
-    NAME_CONTINUE.find_first_not(text, end) ?? text.len
+    // The VM charges for converting str to [u8]. Slice first so scanning
+    // many long names never converts the entire document for each token.
+    while at < text.len() {
+        let end = text.floor_char_boundary(std.num.min(at + 1024, text.len()))
+        if NAME_CONTINUE.find_first_not(text[at..end], 0) is .Some(i) { return at + i }
+        at = end
+    }
+    at
 }
 
 fn valid_name(s: str) -> bool {
