@@ -46,6 +46,21 @@ fn letter(c: u8) -> bool {
 
 fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
 
+priv const NAME_CONTINUE: std.bytes.ByteSet = std.bytes.ByteSet.of(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
+)
+
+// The first byte passed letter(). Keep short names on the scalar path
+// even when there is a long document left to scan.
+@inline(always)
+priv fn name_end(text: [u8], start: u64) -> u64 {
+    let end = std.num.min(start + 32, text.len)
+    for i in start + 1..end {
+        if !NAME_CONTINUE.contains(text[i]) { return i }
+    }
+    NAME_CONTINUE.find_first_not(text, end) ?? text.len
+}
+
 fn valid_name(s: str) -> bool {
     if s.is_empty() || !letter(s.byte(0)) { return false }
     for i in 1..s.len() {
@@ -128,7 +143,7 @@ fn Cursor.advance(mut p: Cursor) {
     let c = p.peek()
     if letter(c) {
         p.kind = "Name"
-        while letter(p.peek()) || digit(p.peek()) { p.at += 1 }
+        p.at = name_end(p.text, p.at)
     } else if !p.coordinate && (digit(c) || c == 45) {
         p.number()
     } else if !p.coordinate && c == 34 {
