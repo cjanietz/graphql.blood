@@ -1,10 +1,13 @@
 # graphql.blood
 
-A dependency-free Blood parser for executable GraphQL documents, schema
-definitions and extensions, standalone values, type references and schema
-coordinates. It targets the [September 2026 grammar](https://spec.graphql.org/September2026/).
-Parsing checks syntax only. Compile SDL separately for type resolution and
-schema validation. Execution and experimental fragment arguments are unsupported.
+A dependency-free GraphQL library for Blood. Parse and print operations,
+build a schema from SDL or saved introspection JSON, then validate operations
+and inspect their response shapes. See the [v0.1.0 release notes](docs/release-notes.md).
+
+The parser targets the [September 2026 grammar](https://spec.graphql.org/September2026/).
+It accepts executable documents, schema definitions and extensions, standalone
+values, type references and schema coordinates. Parsing checks syntax only.
+Execution and experimental fragment arguments are unsupported.
 
 Use the optional [document tools](docs/api.md#named-source-sets) to load
 named files from memory, check fragment links across files and find the
@@ -22,17 +25,17 @@ dependencies and a typed response shape for one validated operation.
 
 ## Install from GitHub
 
-From your client package, add the Git dependency and lock it.
+From your client package, add the v0.1.0 release and lock it.
 
 ```sh
-blood pkg add github:cjanietz/graphql.blood --name=graphql --branch=main
+blood pkg add github:cjanietz/graphql.blood --name=graphql --tag=v0.1.0
 blood pkg lock
 ```
 
 For a local workspace, clone the library beside your client package.
 
 ```sh
-git clone https://github.com/cjanietz/graphql.blood.git graphql
+git clone --branch v0.1.0 --depth 1 https://github.com/cjanietz/graphql.blood.git graphql
 ```
 
 ## Use a local checkout
