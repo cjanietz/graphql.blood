@@ -50,7 +50,18 @@ test "reachability isolates operations and follows conditional inline fragments"
     check_reached(a, 1, ["Card"])
     check_reached(b, 1, ["Other"])
     check_reached(anon, 0, [])
+
+    // Validation shares an allowance across operations, including empty walks.
+    let remaining = 2u64
+    assert a.index.reach(a.id, mut remaining).is_ok() && remaining == 1
+    assert anon.index.reach(anon.id, mut remaining).is_ok() && remaining == 1
+    assert b.index.reach(b.id, mut remaining).is_ok() && remaining == 0
+    let .Err(short) = a.reachable(0, 1) else { assert false
+        return }
+    assert short.issues()[0].code == "SPREAD_LIMIT" && short.excerpt(0) == .Some("Card")
+    assert short.issues()[0].primary is .Source { name, .. } && name == "ops"
     check_reached(a, 1, ["Card"])
+    assert a.reachable(1, 0) is .Ok(nodes) && nodes[0].origin() is .Source { name, .. } && name == "lib"
 }
 
 test "reachability uses a fresh spread budget on every request" {

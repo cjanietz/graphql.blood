@@ -28,6 +28,8 @@ priv fn cycle_origins(index: ExecutableView, incoming: Vec<Option<Frame>>, path:
 }
 
 priv fn check_cycles(index: ExecutableView, mut log: IssueLog) -> Vec<Option<Frame>> {
+    // Only cycle reports consult the incoming edges.
+    if index.graph.fragments.order.is_empty() { return [] }
     let visited = Vec.filled<Visit>(index.graph.definitions.len(), .Unseen)
     let incoming = Vec.filled<Option<Frame>>(index.graph.definitions.len(), .None)
     let stack: Vec<Frame> = []
@@ -62,6 +64,14 @@ priv fn check_cycles(index: ExecutableView, mut log: IssueLog) -> Vec<Option<Fra
 /// Return borrowed fragment definitions in depth-first order of first use.
 /// A repeated edge still costs one unit, but never expands its target twice.
 pub fn Operation.reachable(op: Operation, max_spreads: u64, max_issues: u64) -> Result<Vec<LocatedNode>, DocumentReport> {
+    // A single leaf costs one spread and needs no intermediate ID list.
+    // Leave an exhausted budget to the walk so it reports the spread site.
+    let links: view Vec<Spread> = op.index.graph.links[op.id]
+    if links.len() == 1 && max_spreads > 0 && op.index.graph.links[links[0].target].is_empty() {
+        let target = op.index.graph.definitions[links[0].target]
+        return .Ok([located_definition(op.index.documents, target)])
+    }
+
     let remaining = max_spreads
     match move op.index.reach(op.id, mut remaining) {
         .Ok(ids) => {
@@ -103,6 +113,7 @@ fn SpreadWalk.follow(mut walk: SpreadWalk, edge: SpreadEdge, first: bool) {
 }
 
 fn ExecutableView.reach(index: ExecutableView, id: u64, mut remaining: u64) -> Result<Vec<u64>, DocumentIssue> {
+    if index.graph.links[id].is_empty() { return .Ok([]) }
     let found: Vec<u64> = []
     let visited: Set<u64> = []
     let walk = spread_walk(id)
