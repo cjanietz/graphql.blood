@@ -46,6 +46,27 @@ fn letter(c: u8) -> bool {
 
 fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
 
+priv const NAME_CONTINUE: std.bytes.ByteSet = std.bytes.ByteSet.of(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
+)
+
+// The first byte passed letter(). Keep short names on the scalar path.
+@inline(always)
+priv fn name_end(text: str, start: u64) -> u64 {
+    let at = std.num.min(start + 32, text.len())
+    for i in start + 1..at {
+        if !NAME_CONTINUE.contains(text.byte(i)) { return i }
+    }
+    // The VM charges for converting str to [u8]. Slice first so scanning
+    // many long names never converts the entire document for each token.
+    while at < text.len() {
+        let end = text.floor_char_boundary(std.num.min(at + 1024, text.len()))
+        if NAME_CONTINUE.find_first_not(text[at..end], 0) is .Some(i) { return at + i }
+        at = end
+    }
+    at
+}
+
 fn valid_name(s: str) -> bool {
     if s.is_empty() || !letter(s.byte(0)) { return false }
     for i in 1..s.len() {
@@ -128,7 +149,7 @@ fn Cursor.advance(mut p: Cursor) {
     let c = p.peek()
     if letter(c) {
         p.kind = "Name"
-        while letter(p.peek()) || digit(p.peek()) { p.at += 1 }
+        p.at = name_end(p.text, p.at)
     } else if !p.coordinate && (digit(c) || c == 45) {
         p.number()
     } else if !p.coordinate && c == 34 {
