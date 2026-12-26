@@ -21,6 +21,26 @@ test "validation applicable subscription roots" {
     both(s, "query R { id name @skip(if:true) } mutation W { a b @include(if:false) }", "")
     exact_work(s, "subscription { second }", 5)
     exact_work(s, "subscription { ...F ...F } fragment F on Subscription { second }", 20)
+
+    // The first walk also checks Subscription against Other. The next two
+    // each charge just the spread, the field and the inline fragment.
+    let shared = "subscription A { ...F } subscription B { ...F } subscription C { ...F }
+        fragment F on Source { updates { id } ... on Other { elsewhere } }"
+    exact_work(s, shared, 55)
+    let .Ok(index) = indexed([file("sub", shared)]) else { assert false
+        return }
+    let sites = ["...F", "updates { id }", "... on Other { elsewhere }"]
+    for i in 0..sites.len() {
+        let .Err(short) = document(s.view(), .Indexed(index), Options { max_work: 52 + i }) else { assert false
+            return }
+        assert short.issues()[0].code == "VALIDATION_LIMIT"
+        assert short.excerpt(0) is .Some(text) && text == sites[i]
+    }
+    both(s, "subscription A { ...F } subscription B { ...G }
+        fragment F on Subscription { second } fragment G on Subscription { second updates { id } }",
+        "SUBSCRIPTION_ROOT_COUNT")
+    both(s, "subscription A { ...F } subscription B { ...F second }
+        fragment F on Subscription { updates { id } }", "SUBSCRIPTION_ROOT_COUNT")
 }
 
 test "validation subscription aliases and conditions" {
@@ -45,4 +65,17 @@ test "validation subscription aliases and conditions" {
     let .Err(r) = validate_default(s, .Indexed(index)) else { assert false
         return }
     assert r.issues()[0].code == "CONDITIONAL_SUBSCRIPTION_ROOT" && r.excerpt(0) == .Some("@include(if:true)")
+
+    let ops = "subscription A { ...F } subscription B { ...F }"
+    both(s, "$ops subscription C { ...F @skip(if:false) } fragment F on Subscription { second }",
+        "CONDITIONAL_SUBSCRIPTION_ROOT")
+    let repeated = "$ops fragment F on Subscription { second @include(if:true) }"
+    let .Ok(shared) = indexed([file("sub", repeated)]) else { assert false
+        return }
+    let .Err(report) = document(s.view(), .Indexed(shared), Options { max_issues: 2 }) else { assert false
+        return }
+    assert report.issues().len() == 2 && !report.truncated()
+    for i in 0..2 {
+        assert report.issues()[i].code == "CONDITIONAL_SUBSCRIPTION_ROOT" && report.excerpt(i) == .Some("@include(if:true)")
+    }
 }
