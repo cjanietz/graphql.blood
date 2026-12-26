@@ -86,6 +86,13 @@ priv fn check_catalog(v: graphql.schema.SchemaView) needs { std.test.Asserts } {
     assert v.field("__Type","__type").is_none() && v.field("__Type","__schema").is_none()
     assert v.field("String","__typename").is_none()
     assert v.root("query") is .Some(root) && root.members().len() == 1
+    // Older servers omit includeDeprecated, which normalization adds after the type.
+    let .Some(field) = v.field("__Schema","directives") else { assert false
+        return }
+    let .Some(t) = field.type_ref() else { assert false
+        return }
+    assert t.syntax().role == .Type && t.text() == "[__Directive!]!" && t.definition().name() == "__Directive"
+    assert field.located().child(.Type) is .Some(at) && t.syntax().span == at.syntax().span
 }
 
 test "import canonical and supplied catalogs" {
