@@ -14,7 +14,8 @@ priv fn unconditional(at: graphql.LocatedNode, mut c: Checks) {
 // Root collection stops at each field. Use the actual root object to test
 // conditions, even under a fragment declared on a wider interface or union.
 priv fn subscription(schema: graphql.schema.SchemaView, facts: Facts, id: u64,
-                     root: graphql.schema.Declaration, mut c: Checks) fails { Limit } {
+                     root: graphql.schema.Declaration, mut c: Checks) -> u64 fails { Limit } {
+    let visits = 0u64
     let keys = Map.new<str, bool>()
     let visited = Map.new<u64, bool>()
     let tree: view Selections = facts.selections
@@ -24,6 +25,7 @@ priv fn subscription(schema: graphql.schema.SchemaView, facts: Facts, id: u64,
         let index = tree.sets[frame.set][frame.next]
         let site = tree.sites[index]
         c.charge(site.at)?
+        visits += 1
         stack.push(CollectFrame { set: frame.set, next: frame.next + 1 })
         unconditional(site.at, mut c)
         if site.at.syntax().kind == .Field {
@@ -48,13 +50,32 @@ priv fn subscription(schema: graphql.schema.SchemaView, facts: Facts, id: u64,
     if keys.len() != 1 {
         c.error("SUBSCRIPTION_ROOT_COUNT", "Subscription requires exactly one root response key", facts.definitions[id].at)
     }
+    visits
+}
+
+priv fn sole_spread(tree: Selections, id: u64) -> Option<u64> {
+    if tree.sets[id].len() != 1 { return .None }
+    let site = tree.sites[tree.sets[id][0]]
+    if site.at.syntax().kind != .FragmentSpread || site.at.child(.Directives).is_some() { return .None }
+    site.child
 }
 
 priv fn check_subscriptions(schema: graphql.schema.SchemaView, facts: Facts, mut c: Checks) fails { Limit } {
+    let previous: Option<u64> = .None
+    let visits = 0u64
     for i in 0..facts.definitions.len() {
         let op = facts.definitions[i]
         if op.at.syntax().kind == .OperationDefinition && op.at.syntax().value == "subscription" && op.parent is .Some(root) {
-            subscription(schema, facts, i, root, mut c)?
+            // All subscriptions share one schema root. Repeating a bare spread
+            // costs only the site visits since its overlap checks are cached.
+            // Walk short budgets normally to report the exact failing site.
+            let target = sole_spread(facts.selections, i)
+            if target.is_some() && target == previous && c.work >= visits {
+                c.work -= visits
+                continue
+            }
+            visits = subscription(schema, facts, i, root, mut c)?
+            previous = if c.log.count == 0 { target } else { .None }
         }
     }
 }
