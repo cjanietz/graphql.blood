@@ -231,12 +231,25 @@ priv fn name_at(move n: graphql.LocatedNode) -> graphql.LocatedNode { n.child(.N
 priv fn reach_operations(graph: graphql.ExecutableView, facts: Facts, mut c: Checks) -> Vec<Vec<u64>> fails { Limit } {
     let reached = Vec.filled<Vec<u64>>(facts.definitions.len(), [])
     let used = Vec.filled<bool>(facts.definitions.len(), false)
+    let previous: Option<u64> = .None
+    let cost = 0u64
     for i in 0..facts.definitions.len() {
         if facts.definitions[i].at.syntax().kind != .OperationDefinition { continue }
+        // A single edge to the same fragment repeats the entire walk, including
+        // duplicate edges. Those IDs are already marked used. Walk short budgets
+        // normally to report the first excess spread at its actual source.
+        if previous is .Some(prev) && cost <= c.spreads && graph.same_single_target(prev, i) {
+            c.spreads -= cost
+            reached[i] = reached[prev].clone()
+            continue
+        }
+        let before = c.spreads
         match move graph.reach(i, mut c.spreads) {
             .Ok(ids) => {
                 for id in ids { used[id] = true }
                 reached[i] = move ids
+                previous = .Some(i)
+                cost = before - c.spreads
             }
             .Err(issue) => {
                 graphql.record_issue(mut c.log, move issue)

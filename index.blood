@@ -87,6 +87,12 @@ pub fn DocumentIndex.fragment_count(index: DocumentIndex) -> u64 { index.graph.f
 
 fn ExecutableView.operation_count(index: ExecutableView) -> u64 { index.graph.operations.order.len() }
 
+fn ExecutableView.same_single_target(index: ExecutableView, a: u64, b: u64) -> bool {
+    let left: view Vec<Spread> = index.graph.links[a]
+    let right: view Vec<Spread> = index.graph.links[b]
+    left.len() == 1 && right.len() == 1 && left[0].target == right[0].target
+}
+
 fn ExecutableView.operation(move index: ExecutableView, name: str) -> Option<Operation> {
     let .Some(binding) = index.graph.operations.names.lookup(name) else { return .None }
     .Some(Operation { index, id: binding.first })
