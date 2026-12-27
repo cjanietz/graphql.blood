@@ -2,7 +2,7 @@
 # Compile the public examples outside the library namespace.
 set -eu
 cd "$(dirname "$0")/.."
-dir=$(mktemp -d)
+dir=$(mktemp -d "${TMPDIR:-/tmp}/graphql-consumer.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 mkdir "$dir/graphql" "$dir/client"
 cp -R ./*.blood examples tests "$dir/graphql/"

@@ -36,7 +36,10 @@ pub fn Variables.named(move v: Variables, name: str) -> Option<VariablePlan> {
     v.at(id)
 }
 
-pub fn VariablePlan.name(move v: VariablePlan) -> view str { v.data.name }
+pub fn VariablePlan.name(move v: VariablePlan) -> view str {
+    let data: view VariableData = v.data
+    data.name
+}
 pub fn VariablePlan.definition(move v: VariablePlan) -> graphql.LocatedNode {
     v.plan.doc.reader().inputs.variables[v.data.declaration].at
 }

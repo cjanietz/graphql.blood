@@ -588,3 +588,121 @@ Small differences in these separate runs can reflect host noise.
 | Schema | On | 77,602.5 | 78,410.0 |
 | Schema | Off | 77,512.0 | 78,183.0 |
 | Escaped string | Off | 3,730.4 | 3,685.9 |
+
+## Blood 0.0.25
+
+The 2026-12-27 series used the graphql.blood v0.1.1 candidate based on
+`f5f2c9b95fd5315c3f3ade92e078b600c3786c38`. The [source digest](conformance.md#blood-0025)
+identifies the measured library and manifest independently of documentation
+edits. The host was an Apple M4 Max running macOS 27.2.1 arm64, Apple Clang
+21.0.0, Python 3.9.6 and Blood 0.0.25 with its bundled store (`e480e909`).
+
+**These timings were taken under contention.** The one-minute load average
+at driver start ranged from 65 to 109. Across the 22 parser workloads,
+the median ratio of the slower run to the faster run was 1.69. The
+earlier series used different revisions and cache
+conditions, and no old pin was rebuilt. The timings describe these runs
+only. A compiler regression estimate would require comparable host load
+and inputs.
+
+Each group started with a private cache and reused compiled objects where
+available. Every driver created temporary packages. Verdict reuse was
+disabled, the per-test timeout was 60 seconds and both `BLOOD_JOBS` and
+`BLOOD_THREADS` were 2, except for the client control described below.
+Reproduce from a clean checkout of v0.1.1 with the [verified environment](../CONTRIBUTING.md).
+
+```sh
+python3 -B tests/bench.py
+python3 -B tests/bench.py
+for i in 1 2 3 4 5; do
+  python3 -B tests/bench_schema.py
+  python3 -B tests/bench_validation.py
+  python3 -B tests/bench_analysis.py
+  if [ "$i" -le 3 ]; then python3 -B tests/bench_introspection.py; fi
+done
+BLOOD_JOBS=1 BLOOD_THREADS=1 python3 -B tests/bench_consumer.py HEAD
+```
+
+### Parser measurements
+
+Both runs passed all 22 release preflights, including rejection of the
+malformed query. Each median uses seven samples at `-O3` after 50 ms
+of warm-up with a 50 ms minimum sample time. Peak RSS ranged from
+2.0 to 2.7 MiB. A separate rehearsal of the scheduled pipeline also
+passed. With `--inject`, both small-query expectations failed before
+timing and the pipeline returned a failure while retaining the log.
+
+| Workload | UTF-8 bytes | Locations off (ns, runs 1 / 2) | Locations on (ns, runs 1 / 2) |
+| --- | ---: | ---: | ---: |
+| complex | 119 | 3,253.5 / 9,080.3 | 3,040.0 / 7,691.4 |
+| constant | 20 | 554.3 / 453.8 | 1,022.8 / 2,422.8 |
+| coordinate | 18 | 768.2 / 679.7 | 261.1 / 533.2 |
+| deep | 240 | 21,063.0 / 55,515.0 | 11,507.0 / 44,218.0 |
+| escaped | 1,804 | 15,946.0 / 11,469.0 | 13,206.0 / 11,041.0 |
+| large | 4,245 | 121,613.0 / 284,191.0 | 322,745.0 / 235,108.0 |
+| malformed | 23 | 528.8 / 550.4 | 1,328.1 / 725.2 |
+| schema | 5,010 | 350,543.0 / 234,208.0 | 194,141.0 / 301,387.0 |
+| small | 19 | 1,619.3 / 1,838.6 | 1,639.5 / 4,288.7 |
+| type | 9 | 904.0 / 2,695.9 | 749.6 / 1,073.4 |
+| value | 19 | 616.7 / 1,874.8 | 612.4 / 643.3 |
+
+### Schema and operation measurements
+
+Each process ran release preflights, discarded ten warm-ups and timed 100
+calls per input. The tables give medians of five process medians for schema
+compilation, validation and analysis, and three for imports. Allocated bytes
+measure cumulative traffic per call. Allocation counts and bytes were stable
+across the repeats. Lookups used ten batches of 50,000 calls after two warm-up
+batches. All lookup batches recorded zero allocations and zero allocated bytes.
+
+| Workload | Application types | Time (µs) | Allocations | Allocated bytes | Lookup (ns) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Compile Profile | 3 | 26.65 | 469 | 278,242 | 202.9 |
+| Compile expanded schema | 132 | 171.50 | 2,298 | 1,537,102 | 545.5 |
+| Import Profile | 3 | 41.38 | 722 | 358,760 | 199.8 |
+| Import expanded schema | 260 | 1,226.44 | 19,317 | 7,698,088 | 503.0 |
+
+The JSON inputs were 1,118 and 83,411 bytes. The release preflights also
+checked 1,000-level field comparisons, exact work limits and 1,000-vertex
+input and default chains, including cycles. Analysis used an already
+validated operation. Validation included the expected missing-argument report.
+
+| Workload | Input | Time (µs) | Allocations | Allocated bytes |
+| --- | --- | ---: | ---: | ---: |
+| Validate · Profile | Indexed | 2.62 | 73 | 14,294 |
+| Validate · Profile | Detached | 3.08 | 83 | 15,391 |
+| Validate · Missing `first` | Indexed | 2.50 | 85 | 16,301 |
+| Validate · Missing `first` | Detached | 2.83 | 90 | 16,454 |
+| Validate · 64 diamonds | Indexed | 126.58 | 1,845 | 669,340 |
+| Validate · 64 diamonds | Detached | 164.27 | 2,094 | 762,878 |
+| Validate · 64 aliases | Indexed | 206.00 | 70 | 329,883 |
+| Validate · 64 aliases | Detached | 206.19 | 75 | 330,164 |
+| Analyze · Profile | Indexed | 2.92 | 93 | 15,560 |
+| Analyze · Profile | Detached | 2.88 | 93 | 15,560 |
+| Analyze · Pet union | Indexed | 3.50 | 110 | 17,760 |
+| Analyze · Pet union | Detached | 4.58 | 110 | 17,760 |
+| Analyze · 64 aliases | Indexed | 14.33 | 63 | 34,304 |
+| Analyze · 64 aliases | Detached | 10.60 | 63 | 34,304 |
+| Analyze · 64 diamonds | Indexed | 36.73 | 491 | 226,520 |
+| Analyze · 64 diamonds | Detached | 36.44 | 491 | 226,520 |
+| Analyze · 1,000 fragments | Indexed | 138.60 | 2,099 | 712,640 |
+| Analyze · 1,000 fragments | Detached | 138.48 | 2,099 | 712,640 |
+
+The [earlier analysis series](#planning-a-validated-operation) recorded
+the same allocation counts for Profile, the union and the aliases. The
+diamond and chain workloads each used one more allocation per plan in
+these runs, adding 2,056 and 8,008 bytes respectively. This persisted
+across all five processes in both input forms. The historical library
+revision and compiler both differ, so these results cannot isolate the
+cause. No extra allocation appeared in the lookup loops.
+
+### Same-input client control
+
+The [client driver](../tests/bench_consumer.py) compared a disposable Git
+snapshot with a byte-identical working copy of all 56 root Blood files.
+It alternated build order across ten pairs. All 20 release builds ran the
+query successfully and produced 252,354-byte executables. The median build
+times were 4.7343 seconds for the Git input and 3.2457 seconds for the
+working copy. Each build used a fresh workspace and the same private
+compiler cache with one job and one thread. The two labels identify
+identical candidate inputs, so the timing spread measures run variability.

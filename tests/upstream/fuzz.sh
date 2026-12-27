@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tape tests require the VM, so keep them outside the release package.
 set -eu
-dir=$(mktemp -d)
+dir=$(mktemp -d "${TMPDIR:-/tmp}/graphql-fuzz.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 cp ./*.blood "$dir/"
 cp tests/upstream/utf8.blood.in "$dir/utf8_tests.blood"

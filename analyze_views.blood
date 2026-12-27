@@ -105,7 +105,10 @@ pub fn TypeBranch.root_at(move t: TypeBranch, i: u64) -> Option<SelectionSet> {
     .Some(set_view(t.plan, id))
 }
 
-pub fn FieldPlan.key(move f: FieldPlan) -> view str { f.group.key }
+pub fn FieldPlan.key(move f: FieldPlan) -> view str {
+    let group: view Group = f.group
+    group.key
+}
 pub fn FieldPlan.name(move f: FieldPlan) -> view str { f.declaration().name() }
 
 pub fn FieldPlan.declaration(move f: FieldPlan) -> graphql.schema.Declaration {

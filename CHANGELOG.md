@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1 (2026-12-27)
+
+Use [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
+with its matching standard store. See the [upgrade notes](docs/release-notes-0.1.1.md).
+
+- Keep borrowed variable names, response keys and discriminators tied to
+  their plan records under the new ownership checks.
+- Advance a local copy of each merge frame during operation validation.
+- Avoid cloning deeply nested input types in the VM when checking defaults.
+- Verify compiler selection and fresh test execution in CI. The public
+  API, version 1 printer bytes and empty capability grants are unchanged.
+
 ## 0.1.0 (2026-12-26)
 
 First tagged release. See the [release notes](docs/release-notes.md) for

@@ -13,20 +13,49 @@ permissions:
 jobs:
   verify:
     runs-on: macos-15
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_TOOLCHAIN_AUTO: '0'
+      BLOOD_JOBS: '2'
+      BLOOD_THREADS: '2'
+      BLOOD_NO_VERDICT_CACHE: '1'
+      BLOOD_TEST_TIMEOUT_MS: '60000'
     steps:
       - uses: actions/checkout@v4
-      - name: Install Blood 0.0.20 for Apple silicon
+      - name: Install Blood 0.0.25 for Apple silicon
         env:
-          SHA256: 37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92
+          SHA256: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
         run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 "https://anoma.ly/release/blood/files/$SHA256/blood-0.0.20-macos-arm64.tar.gz" -o blood.tar.gz
+          test "$(uname -m)" = arm64
+          clang --version
+          root=$(mktemp -d "$RUNNER_TEMP/graphql.XXXXXXXX")
+          cd "$root"
+          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-macos-arm64.tar.gz" -o blood.tar.gz
           echo "$SHA256  blood.tar.gz" | shasum -a 256 -c -
-          mkdir toolchain
+          mkdir toolchain cache home tmp
           tar -xzf blood.tar.gz -C toolchain
-          echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
-      - run: blood -V
-      - run: blood check
+          test -x toolchain/blood
+          test -s toolchain/std-store/sysroot.k2
+          test -s toolchain/share/migrations/to-0.0.24.blood
+          chmod -R a-w toolchain/std-store
+          echo "$root/toolchain" >> "$GITHUB_PATH"
+          {
+            echo "BLOOD_STD_STORE=$root/toolchain/std-store"
+            echo "BLOOD_CACHE_DIR=$root/cache"
+            echo "HOME=$root/home"
+            echo "TMPDIR=$root/tmp"
+          } >> "$GITHUB_ENV"
+      - name: Verify the selected compiler and cold-check its standard store
+        run: |
+          test "$(command -v blood)" = "$(dirname "$BLOOD_STD_STORE")/blood"
+          blood -V
+          blood --json --version | python3 -c '
+          import json, sys
+          v = json.load(sys.stdin)
+          print(v)
+          if not v["ok"] or v["version"] != "0.0.25":
+              sys.exit("Expected Blood 0.0.25")'
+          blood check
       - run: blood lint
       - run: sh tests/consumer.sh
       - run: python3 -B tests/upstream/test_check.py
@@ -62,14 +91,15 @@ jobs:
           path: build/differential.json
           if-no-files-found: ignore
       - name: Record benchmark timings
+        id: benchmark
         if: github.event_name == 'schedule'
         shell: bash
         run: |
           set -eo pipefail
           mkdir -p build
-          python3 tests/bench.py | tee build/benchmarks.log
+          python3 -B tests/bench.py 2>&1 | tee build/benchmarks.log
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'schedule'
+        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.benchmark.outcome != 'skipped' }}
         with:
           name: parser-benchmarks
           path: build/benchmarks.log

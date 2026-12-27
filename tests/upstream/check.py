@@ -7,6 +7,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
+# The upstream mappings do not include every local diagnostic and runtime test.
+MIN_NATIVE_TESTS = 862
 
 
 SDL_TYPES = ('schema', 'scalar', 'object', 'interface', 'union', 'enum', 'input', 'directive')
@@ -410,13 +412,20 @@ def evidence(report):
             and c['observation']['ran'] and not c['cached']}
 
 
+def complete(report, passed):
+    count = len(passed)
+    return (report['ok'] and count >= MIN_NATIVE_TESTS and len(report['choices']) == count
+            and all(report[k] == count for k in ('picked', 'executed', 'passed'))
+            and all(report[k] == 0 for k in ('cached', 'skipped', 'failed', 'refused', 'omitted')))
+
+
 def coverage(total, excluded, productions):
     applicable = total - excluded
     return (f'Inventory: {total}/{total} accounted ({excluded} excluded)\n'
             f'Applicable inputs: {applicable}/{applicable} passing\n'
             f'Grammar: {productions}/{productions} named productions with passing witnesses\n'
-            'Production lines: unmeasured (Blood 0.0.20 lacks source coverage output)\n'
-            'Production branches: unmeasured (Blood 0.0.20 lacks branch coverage output)')
+            'Production lines: unmeasured (no verified source counters)\n'
+            'Production branches: unmeasured (no verified branch counters)')
 
 
 def main():
@@ -431,8 +440,9 @@ def main():
     missing.extend(import_evidence(report))
     if missing:
         sys.exit('\n'.join(missing))
-    if run.returncode or not report['ok'] or report['skipped'] or len(passed) != report['passed']:
-        sys.exit('Incomplete test execution')
+    if run.returncode or not complete(report, passed):
+        sys.exit(f'Incomplete test execution ({len(passed)} distinct fresh results, '
+                 f'expected at least {MIN_NATIVE_TESTS})')
     cases = [json.loads(line)['id'] for line in (ROOT/'inventory.jsonl').read_text().splitlines()]
     grammar = (ROOT/'productions.txt').read_text().splitlines()
     if len(cases) != len(set(cases)) or len(cases) != 458 or len(set(grammar)) != 111:
@@ -442,6 +452,7 @@ def main():
     if errors:
         sys.exit('\n'.join(errors))
     excluded = sum(row['status']=='excluded' for row in rows)
+    print(f'Native tests: {len(passed)} executed without cached verdicts')
     print(f'SDL families: {len(FAMILIES)}/21 with tree and rejection evidence')
     print(f'Printer cases: {len(PRINTER_CASES)}/{len(PRINTER_CASES)} passing')
     print(f'Schema compiler cases: {len(COMPILER_CASES)}/{len(COMPILER_CASES)} passing')

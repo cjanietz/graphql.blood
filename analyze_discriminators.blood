@@ -19,7 +19,8 @@ pub fn SelectionShape.discriminator_count(s: SelectionShape) -> u64 {
 pub fn SelectionShape.discriminator_at(move s: SelectionShape, i: u64) -> Option<Discriminator> {
     if i >= s.discriminator_count() { return .None }
     let entry = s.witnesses[i]
-    .Some(Discriminator { key: s.plan.tree.groups[entry.group].key, coverage: entry.coverage })
+    let group: view Group = s.plan.tree.groups[entry.group]
+    .Some(Discriminator { key: group.key, coverage: entry.coverage })
 }
 
 priv fn guaranteed(guard: u64, parent: u64) -> bool { guard != 0 && (guard == 1 || guard == parent) }

@@ -272,7 +272,8 @@ priv fn merge_fields(tree: Selections, mut c: Checks) fails { Limit } {
     let stack: Vec<MergeFrame> = []
     for set in 0..groups.len() {
         stack.push(MergeFrame { sets: Pair { a: set, b: set } })
-        while stack.try_pop() is .Some(frame) {
+        while stack.try_pop() is .Some(popped) {
+            let frame = popped
             let .Some(pair) = candidate(mut frame, groups, tree, mut c)? else {
                 if frame.sets.a != frame.sets.b { cache.sets.insert(pair_key(frame.sets, frame.shape), true) }
                 continue

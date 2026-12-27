@@ -1,5 +1,5 @@
 import unittest
-from check import (audit, evidence, coverage, schema_evidence, printer_evidence,
+from check import (audit, complete, evidence, coverage, MIN_NATIVE_TESTS, schema_evidence, printer_evidence,
                    compiler_evidence, FAMILIES, PRINTER_CASES, COMPILER_CASES,
                    validation_evidence, VALIDATION_RULES, VALIDATION_CASES, VALIDATION_REGRESSIONS,
                    analysis_evidence, ANALYSIS_CASES, import_evidence, IMPORT_CASES)
@@ -119,6 +119,23 @@ class Audit(unittest.TestCase):
         self.assertIn('392/392', report)
         self.assertIn('lines: unmeasured', report)
         self.assertIn('branches: unmeasured', report)
+        self.assertNotIn('0.0.20', report)
+
+    def test_receipt_requires_fresh_unique_results(self):
+        n = MIN_NATIVE_TESTS
+        rows = [dict(name=f'graphql.sample {i}', cached=False, observation=dict(stop='Complete', ran=1))
+                for i in range(n)]
+        report = dict(ok=True, choices=rows, picked=n, executed=n, passed=n,
+                      skipped=0, failed=0, cached=0, refused=0, omitted=0)
+        self.assertTrue(complete(report, evidence(report)))
+        for change in (dict(choices=rows[:-1], picked=n-1, executed=n-1, passed=n-1),
+                       dict(choices=rows + [rows[0]]), dict(executed=n-1),
+                       dict(choices=rows[:-1] + [dict(rows[-1], cached=True)]),
+                       dict(cached=1), dict(skipped=1),
+                       dict(failed=1), dict(refused=1), dict(omitted=1), dict(ok=False)):
+            with self.subTest(change=change):
+                damaged = dict(report, **change)
+                self.assertFalse(complete(damaged, evidence(damaged)))
 
     def test_schema_evidence(self):
         self.assertEqual(len(FAMILIES), 21)

@@ -41,6 +41,8 @@ The production checklist uses the 111 distinct production names in Appendix C
 of the September 2026 specification, grouping Const variants by name. Map all
 alternatives to passing tests in manifest.json. Run python3 -B tests/upstream/check.py
 to run native tests without the verdict cache and audit the mappings.
+The audit also checks the receipt totals and requires at least 862 distinct
+completed tests, including local diagnostics outside the upstream mapping.
 
 Place native cases in tests/*_tests.blood under namespace graphql. Embed
 GraphQL as escaped Blood string literals (including escaped dollar signs).
@@ -49,7 +51,7 @@ blood test --list. No test-time file grants are required.
 
 ## Source coverage probe
 
-Blood 0.0.20 rejects `blood test --coverage`. In a scratch package define
+Blood 0.0.25 rejects `blood test --coverage`. In a scratch package define
 `fn sign(x: bool) -> u64 { if x { 1 } else { 2 } }`. Test sign(true) alone,
 then add sign(false) and repeat with a fresh database.
 
@@ -58,8 +60,9 @@ LLVM_PROFILE_FILE="$PWD/test-%p.profraw" BLOOD_NO_VERDICT_CACHE=1 blood test --d
 find . -name '*.profraw'
 ```
 
-One and then two tests passed. Neither produced LLVM profiles. The test
-driver offers no source mapping switch. Production line and branch coverage
+The 0.0.25 probe passed one and then two tests. Neither run produced LLVM
+profiles, matching the [recorded 0.0.20 probe](../../docs/conformance.md).
+The test driver offers no source mapping switch. Production line and branch coverage
 are both unmeasured. Build PGO counts do not establish Blood source coverage.
 
 Run `node tests/upstream/generate.mjs .blood/reference` to refresh native cases

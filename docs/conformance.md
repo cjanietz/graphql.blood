@@ -401,3 +401,101 @@ vertices. Required inputs and default expansion each succeeded at the
 exact work allowance, failed one unit below it and reported a finite
 cycle witness for cyclic input. See the [measurements](performance.md#introspection-import)
 for import and lookup costs.
+
+## Blood 0.0.25
+
+The 2026-12-27 checks used the v0.1.1 candidate on an Apple M4 Max,
+macOS 27.2.1 arm64, Apple Clang 21.0.0 and Python 3.9.6. The
+[verified distribution](../CONTRIBUTING.md) reported Blood 0.0.25 and
+store vintage `e480e909`. Each environment had its own cache and home.
+All runs set `BLOOD_NO_VERDICT_CACHE=1` and `BLOOD_TEST_TIMEOUT_MS=60000`.
+The 56 root Blood files, including the manifest, have aggregate SHA-256
+`cba835dceb7d3e366fa5abd0a716b7ca03cbb46a2188e5a299fffbd8b940cf52`.
+Recompute it from the release checkout with
+`git ls-files -- ':(top,glob)*.blood' | xargs shasum -a 256 | shasum -a 256`.
+
+### Compatibility and execution
+
+Before the fixes, the target compiler refused 182 of 862 tests in both
+builds. Three analysis accessors needed a named borrow and field merging
+needed a local copy of the popped frame. A reduced example reproduced all
+four diagnostics in both builds. The 0.0.23 to 0.0.24 rewrite preview
+proposed no edits. Separately, the VM refused the 64-level input and
+output type fixture with `value clone nesting limit`. Its trace pointed
+to `child_index` during schema default checking. Borrowing the parent
+syntax node once before scanning its children preserved the full depth
+and assertions. All five corrections are internal to function bodies.
+
+The cold check and lint passed. Both debug and release executed the same
+862 named tests with no skipped, cached or refused results. Each audit
+accounted for 458 records, including 392 applicable passes and the same
+66 exclusions. All 111 productions and 21 SDL families had witnesses.
+The independent suites passed 43 printer, 65 compiler, 136 validation,
+41 analysis and 74 import cases. All 11 audit self-tests passed. Removing,
+duplicating, skipping, failing or caching the Profile import analysis
+result made the audit reject the affected evidence in either build.
+The audit also rejects a drop below 862 fresh results even when a missing
+local test lies outside the upstream map and the totals agree.
+
+Profile retained its ordered keys, wrappers and conditional shapes with
+SDL and saved introspection sources, using indexed and detached documents.
+The [wire fixtures](../tests/print_fixtures_tests.blood) retained both
+SHA-256 digests and lengths of 111 and 155 bytes. A 110-byte limit still
+raised `PRINT_BYTE_LIMIT`. Missing `User.posts(first:)` retained
+`MISSING_ARGUMENT` and its related SDL or JSON origin. The tests also
+checked Unicode and CRLF positions and owned diagnostics after teardown.
+The separate workspace and a local Git install each passed all eleven
+client examples with no grants. The Git client repeated them offline with
+an unchanged lock. These checks cover the examples, leaving downstream
+application builds to their maintainers.
+
+Blood 0.0.25 rejected `blood test --coverage`. The [missed-branch probe](../tests/upstream/README.md#source-coverage-probe)
+ran one and then both paths in fresh databases without producing LLVM
+profiles. Production lines and branches remain unmeasured.
+
+### Runtime checks
+
+Guard, ASan and UBSan each passed all 862 tests and a separate run of
+the 74 import cases. No run reported a sanitizer finding or timeout. The
+VM passed 82 document and printer cases, 242 compiler, validation and
+analysis cases, and 74 imports. Both native parser fuzz tests completed
+512 seeds each. The VM completed 500 UTF-8 fuzz cases.
+
+Run these checks in the [isolated environment](../CONTRIBUTING.md) after
+the ordinary suite.
+
+```sh
+for mode in guard asan ubsan; do
+  blood test "--$mode"
+  blood test "--$mode" -k 'import '
+done
+blood test --engine vm -k 'ast access' -k 'locations ' -k 'document report' \
+  -k 'source set' -k 'document index' -k 'reachability' -k 'printer '
+blood test --engine vm -k 'graphql.schema.compiler ' \
+  -k 'graphql.validate.validation ' -k 'graphql.analyze.analysis '
+blood test --engine vm -k 'import '
+blood test -k 'fuzz parser' --seeds 0:512
+sh tests/upstream/fuzz.sh 500
+```
+
+### Reference comparisons
+
+Node 22.24.0 used GraphQL.js v17.1.0 at the [pinned revision](../tests/upstream/REVISION).
+All five checksum lists verified. The [comparison drivers](../tests/upstream/README.md)
+ran in a separate checkout with the same library sources.
+
+| Group | Cases | Result |
+| --- | ---: | --- |
+| Parser, seed 1701 | 256 | All matched |
+| Printer | 12 | All matched after reparsing |
+| Schema | 20 | Seven documented differences, no others |
+| Validation, seed 1701 | 100 | Only `oneof_default` and `block_string` differed |
+| Analysis | 21 | All matched |
+| Introspection | 10 | All strict and compatible expectations held |
+
+Each injected failure produced one discrepancy. The parser, printer,
+schema, validation, analysis and introspection replays reproduced
+`diff_1`, `wire_0`, `profile_root_first`, `seed_0`, `nullable_true` and
+`profile_full`, respectively. The seeded runs used 1701. Two further
+introspection injections produced byte-identical reports. Every group
+returned to the results above when the injection was removed.

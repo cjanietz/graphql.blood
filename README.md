@@ -2,7 +2,7 @@
 
 A dependency-free GraphQL library for Blood. Parse and print operations,
 build a schema from SDL or saved introspection JSON, then validate operations
-and inspect their response shapes. See the [v0.1.0 release notes](docs/release-notes.md).
+and inspect their response shapes. See the [v0.1.1 release notes](docs/release-notes-0.1.1.md).
 
 The parser targets the [September 2026 grammar](https://spec.graphql.org/September2026/).
 It accepts executable documents, schema definitions and extensions, standalone
@@ -25,22 +25,46 @@ dependencies and a typed response shape for one validated operation.
 
 ## Install from GitHub
 
-From your client package, add the v0.1.0 release and lock it.
+Use Blood **0.0.25** with its matching standard store and Clang 16 or newer.
+From a new client package, add the v0.1.1 release and lock it.
 
 ```sh
-blood pkg add github:cjanietz/graphql.blood --name=graphql --tag=v0.1.0
+blood pkg add github:cjanietz/graphql.blood --name=graphql --tag=v0.1.1
 blood pkg lock
+blood pkg info graphql
 ```
 
 For a local workspace, clone the library beside your client package.
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/cjanietz/graphql.blood.git graphql
+git clone --branch v0.1.1 --depth 1 https://github.com/cjanietz/graphql.blood.git graphql
 ```
+
+### Upgrading an existing client
+
+1. Check your [root toolchain selection](https://github.com/anomalyco/blood/blob/v0.0.25/docs/guide/packages.md).
+   Put `toolchain: "0.0.25"` in `workspace.blood` or the standalone
+   `package.blood` if you use a pin. Automatic selection in 0.0.25 refuses
+   pins older than 0.0.24. Check local workspace members separately. The
+   [isolated verification setup](CONTRIBUTING.md) bypasses pin dispatch
+   and leaves your global default alone.
+2. For a Git dependency, select `v0.1.1` or its full commit, refresh the
+   client lock and run `blood pkg fetch` to populate the new cache. Review
+   the commit and content hash. Expect `graphql` 0.1.1 with no dependencies,
+   capabilities or FFI grant. A local workspace member uses its own files.
+   For any separate version-coupled `.Blood` packages, review
+   `blood pkg update --dry-run` before updating them. Check the lock diff
+   for unrelated changes and test the prepared client again with `--frozen`.
+3. Rebuild and test your application in debug and release. Compare SDL and
+   saved introspection imports, schema lookups, custom scalars, validation
+   codes and source origins. For generators, compare indexed and constructed
+   operations, field order, conditional presence versus nullability, version 1
+   bytes and persisted IDs. The examples below exercise the library boundary.
+   Each application needs its own integration checks.
 
 ## Use a local checkout
 
-Use Blood 0.0.20 and Clang 16 or newer. From the repository root run
+From the repository root run
 `sh tests/consumer.sh` to compile all eleven examples in a temporary workspace.
 The test runner expects one passing check per example and removes its workspace on exit.
 
@@ -73,14 +97,15 @@ library tests are internal. See the [API and limits](docs/api.md),
 
 ## Development
 
-Use Blood 0.0.20 and Clang 16 or newer. On Apple silicon, the CI workflow
-shows how to download and verify the pinned Blood archive. Keep the extracted
-`std-store` directory beside the compiler and add that directory's parent to
-your `PATH`.
+Follow the [contributor setup](CONTRIBUTING.md) or [CI workflow](.github/workflows/ci.yml)
+to verify the exact Blood 0.0.25 archive, its sealed `std-store` and the
+compiler selected by child processes. Start with a clean copy and fresh
+caches. The library itself needs no package fetch, update or lock.
 
 From the repository root, run
 
 ```sh
+export BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_TIMEOUT_MS=60000
 blood -V
 blood check
 blood lint
@@ -105,7 +130,7 @@ the MIT notice, reproducible fuzzing and differential testing.
 | Operation validation | 136 [independent native cases](docs/conformance.md#executable-validation) |
 | Operation analysis | 41 [independent native cases](docs/conformance.md#operation-analysis) |
 | Introspection import | 74 [independent native cases](docs/conformance.md#introspection-import) |
-| Production lines and branches | Unmeasured with Blood 0.0.20 |
+| Production lines and branches | Unmeasured with Blood 0.0.25 |
 
 The production checklist records example coverage. It cannot establish that
 every path through the implementation executed. The excluded cases cover
