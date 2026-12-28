@@ -24,7 +24,21 @@ test "compiler nested input and output types" {
         value = "[$value]"
     }
     let deep = "interface Deep { items: $broad } type Query implements Deep { items: $narrow arg(id: $narrow = $value): ID }"
-    assert checked(deep).is_ok()
+    let args = ""
+    for i in 0..128 { args.push("a$i: Int ") }
+    let extra = "directive @tag repeatable on FIELD_DEFINITION
+        extend type Query { \"Search\" search($args): $narrow @tag @tag }"
+    let .Ok(s) = checked("$deep $extra") else { assert false
+        return }
+    let .Some(f) = s.view().field("Query","search") else { assert false
+        return }
+    let .Some(t) = f.type_ref() else { assert false
+        return }
+    assert f.members().len() == 128 && f.application_count() == 2
+    assert t.syntax().role == .Type && t.text() == narrow && t.definition().name() == "ID"
+    assert f.located().child(.Type) is .Some(at) && at.syntax().span == t.syntax().span
+    assert s.view().argument("Query","arg","id") is .Some(a) && a.type_ref() is .Some(r) && r.text() == narrow
+
     let sdl = "input Filter { bad: [User!]! } type User { id: ID }
         type Query { search(where: [User]): [Filter!]! }
         directive @test(bad: User!) on OBJECT"
