@@ -120,7 +120,7 @@ priv fn resolve_selections(move schema: graphql.schema.SchemaView, move input: F
         def.first_spread = facts.selections.spreads.len()
         def.first_variable = facts.selections.inputs.variables.len()
         variables(schema, def.at, mut facts.selections.inputs, mut c)?
-        def.end_variable = facts.selections.inputs.variables.len()
+        def.binding_owner = id
         def.first_use = facts.selections.inputs.uses.len()
         directives(schema, def.at, mut facts.selections.inputs, mut c)?
         local_set(schema, def.at, def.parent, id, mut facts.selections, mut c)?

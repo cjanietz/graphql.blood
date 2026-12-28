@@ -117,25 +117,78 @@ priv fn join_uses(facts: Facts, operation: u64, source: u64, names: Map<str, u64
     }
 }
 
-priv fn bind_variables(facts: Facts, mut c: Checks) -> Vec<Binding> fails { Limit } {
-    let bindings: Vec<Binding> = []
+// Each definition starts where the previous one's declarations end.
+// Empty ranges, including fragments, keep the same starting offset.
+fn variable_end(defs: Vec<Definition>, id: u64, total: u64) -> u64 {
+    if id + 1 == defs.len() { return total }
+    defs[id + 1].first_variable
+}
+
+// Only the non-null default flag affects position checks. Analysis reads
+// the actual default from the selected operation's own declaration.
+priv fn same_variable(a: Variable, b: Variable) -> bool {
+    let .Some(left) = a.at.child(.Variable) else { return false }
+    let .Some(right) = b.at.child(.Variable) else { return false }
+    let .Some(x) = a.target else { return false }
+    let .Some(y) = b.target else { return false }
+    a.non_null_default == b.non_null_default && name_at(left).syntax().value == name_at(right).syntax().value
+        && x.name() == y.name() && matching_wrappers(a.syntax.syntax(), b.syntax.syntax())
+}
+
+// Fragment identity and order fix the use sites and expected positions.
+// Match declarations in order so each variable has the same relative offset.
+priv fn same_bindings(facts: Facts, a: u64, b: u64) -> bool {
+    let left = facts.definitions[a]
+    let right = facts.definitions[b]
+    if facts.reached[a] != facts.reached[b] { return false }
+    let vars: view Vec<Variable> = facts.selections.inputs.variables
+    let count = variable_end(facts.definitions, a, vars.len()) - left.first_variable
+    if count != variable_end(facts.definitions, b, vars.len()) - right.first_variable { return false }
+    for i in 0..count {
+        if !same_variable(vars[left.first_variable + i], vars[right.first_variable + i]) { return false }
+    }
+    true
+}
+
+priv fn bind_operation(facts: Facts, i: u64, mut used: Vec<bool>, mut bindings: Vec<Binding>, mut c: Checks)
+    fails { Limit } {
     let inputs: view Inputs = facts.selections.inputs
-    let used = Vec.filled<bool>(inputs.variables.len(), false)
+    let op = facts.definitions[i]
+    let end = variable_end(facts.definitions, i, inputs.variables.len())
+    let names = Map.new<str, u64>()
+    for id in op.first_variable..end {
+        if inputs.variables[id].at.child(.Variable) is .Some(v) {
+            names.insert(name_at(v).syntax().value.clone(), id)
+        }
+    }
+    join_uses(facts, i, i, names, mut used, mut bindings, mut c)?
+    for source in facts.reached[i] { join_uses(facts, i, source, names, mut used, mut bindings, mut c)? }
+    for id in op.first_variable..end {
+        let v = inputs.variables[id]
+        if !used[id] && !v.ambiguous { c.error("UNUSED_VARIABLE", "Unused variable", v.at) }
+    }
+}
+
+priv fn bind_variables(mut facts: Facts, mut c: Checks) fails { Limit } {
+    let bindings: Vec<Binding> = []
+    let used = Vec.filled<bool>(facts.selections.inputs.variables.len(), false)
+    let owner = 0u64
+    let cost = 0u64
     for i in 0..facts.definitions.len() {
         let op = facts.definitions[i]
         if op.at.syntax().kind != .OperationDefinition { continue }
-        let names = Map.new<str, u64>()
-        for id in op.first_variable..op.end_variable {
-            if inputs.variables[id].at.child(.Variable) is .Some(v) {
-                names.insert(name_at(v).syntax().value.clone(), id)
-            }
+        let fragment_uses_only = op.first_use == op.end_use && !facts.reached[i].is_empty()
+        // Only a fully checked operation can own rows. If the budget is
+        // short, walk the uses as usual to report the first excess site.
+        if fragment_uses_only && cost != 0 && c.work >= cost && same_bindings(facts, owner, i) {
+            facts.definitions[i].binding_owner = owner
+            c.work -= cost
+            continue
         }
-        join_uses(facts, i, i, names, mut used, mut bindings, mut c)?
-        for source in facts.reached[i] { join_uses(facts, i, source, names, mut used, mut bindings, mut c)? }
-        for id in op.first_variable..op.end_variable {
-            let v = inputs.variables[id]
-            if !used[id] && !v.ambiguous { c.error("UNUSED_VARIABLE", "Unused variable", v.at) }
-        }
+        let before = c.work
+        bind_operation(facts, i, mut used, mut bindings, mut c)?
+        owner = i
+        cost = if fragment_uses_only && c.log.count == 0 { before - c.work } else { 0 }
     }
-    move bindings
+    facts.bindings = move bindings
 }
