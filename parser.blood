@@ -11,7 +11,8 @@ fn Cursor.take(mut p: Cursor, kind: str) -> bool {
 }
 
 fn Cursor.require_token(mut p: Cursor, kind: str) {
-    if !p.take(kind) { p.unexpected(kind) }
+    // Avoid formatting the same token again as nested types unwind.
+    if !p.take(kind) && p.problem.is_none() { p.unexpected(kind) }
 }
 
 fn Cursor.word(p: Cursor, word: str) -> bool {
