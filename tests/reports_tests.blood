@@ -167,3 +167,55 @@ test "document report keeps both owners through eviction and sorting" {
     assert r.position(0) == .Some(Position { offset: 19, column: 20 })
     assert r.related_position(0, 1) == r.position(0)
 }
+
+test "document report keeps checkpoints only for repeated retained sites" {
+    let one = "query Q {"
+    for i in 0..128 { one.push(" field$i ") }
+    one.push("} query Q { id }")
+    let text = ""
+    for i in 0..64 { text.push("query Read$i { id } # 🌍\r\nquery Read$i { id }\r") }
+    let inputs: Vec<SourceInput> = [file_input("a", one), file_input("z", text)]
+    let .Err(short) = build_index(inputs, 0, 2) else { assert false
+        return }
+    assert short.truncated() && short.texts.indexes.is_empty()
+    let .Err(r) = build_index(inputs, 0, 33) else { assert false
+        return }
+    assert r.issues().len() == 33 && r.truncated()
+    assert r.texts.indexes.len() == 1 && r.texts.indexes[0].file == 1
+    let blocks = origin_offset(r.issues()[32].primary) / POSITION_STRIDE
+    assert blocks > 0 && blocks < text.len() / POSITION_STRIDE && r.texts.indexes[0].checkpoints.len() == blocks
+    assert r.position(0) == short.position(0) && r.position(1) == short.position(1)
+    for i in 1..33 {
+        let issue = r.issues()[i]
+        assert r.position(i) == .Some(position(text, origin_offset(issue.primary)))
+        assert r.related_position(i, 0) == .Some(position(text, origin_offset(issue.related[0])))
+    }
+}
+
+test "document report separates checkpoints for identically named query and schema files" {
+    let query = "{\r\n"
+    let sdl = "type Query {"
+    for i in 0..64 {
+        query.push("  field$i # 🔍\r\n")
+        sdl.push(" field$i(a: Int!): ID")
+    }
+    query.push("}")
+    sdl.push(" }")
+    let .Ok(files) = load_sources([file_input("main", sdl)], Options {}, 1) else { assert false
+        return }
+    let .Ok(schema) = graphql.schema.compile(move files, graphql.schema.CompileOptions {}) else { assert false
+        return }
+    let .Ok(index) = build_index([file_input("main", query)], 0, 1) else { assert false
+        return }
+    let opts = graphql.validate.Options { max_issues: 64 }
+    let .Err(r) = graphql.validate.document(schema.view(), .Indexed(index), opts) else { assert false
+        return }
+    assert r.issues().len() == 64 && !r.truncated()
+    assert !r.texts.indexes[0].checkpoints.is_empty() && !r.schema_texts.indexes[0].checkpoints.is_empty()
+    for i in 0..64 {
+        let issue = r.issues()[i]
+        assert issue.code == "MISSING_ARGUMENT"
+        assert r.position(i) == .Some(position(query, origin_offset(issue.primary)))
+        assert r.related_position(i, 0) == .Some(position(sdl, origin_offset(issue.related[0])))
+    }
+}

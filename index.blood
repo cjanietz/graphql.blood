@@ -166,20 +166,53 @@ priv fn collect_definitions(documents: Documents, mut log: IssueLog) -> Graph {
     graph
 }
 
-priv fn retain_origin(mut texts: Map<str, str>, sources: SourceSet, origin: Origin) {
-    let .Source { name, .. } = origin else { return }
-    if texts.contains(name) { return }
-    if sources.source(name) is .Some(doc) {
-        texts.insert(name.clone(), doc.tree.source.clone())
+priv const MIN_POSITION_SITES: u64 = 32
+
+// A single cycle can have many related sites. Avoid even allocating counters
+// for the common case of one or two diagnostics.
+priv fn many_sites(issues: Vec<DocumentIssue>) -> bool {
+    let count = issues.len()
+    if count >= MIN_POSITION_SITES { return true }
+    for issue in issues { count += issue.related.len() }
+    count >= MIN_POSITION_SITES
+}
+
+priv fn retain_origin(mut files: ReportFiles, sources: SourceSet, origin: Origin, track: bool) {
+    let .Source { name, span } = origin else { return }
+    let file = if files.by_name.index_of_str_opt(name) is .Some(slot) { slot } else {
+        let .Some(doc) = sources.source(name) else { return }
+        if track && !doc.checkpoints.is_empty() {
+            files.indexes.push(ReportIndex { file: files.len() })
+        }
+        files.by_name.put(name.clone(), doc.tree.source.clone())
+    }
+    if span.start >= POSITION_STRIDE && report_index(files, file) is .Some(i) {
+        files.indexes[i].sites += 1
+        files.indexes[i].blocks = std.num.max(files.indexes[i].blocks, span.start / POSITION_STRIDE)
+    }
+}
+
+// Bound the copy by one checkpoint per relevant site and stop at the last
+// block used by the retained issues. No source text is scanned here.
+priv fn retain_checkpoints(mut files: ReportFiles, sources: SourceSet) {
+    files.indexes.retain { index => index.sites >= std.num.max(MIN_POSITION_SITES, index.blocks) }
+    for index in mut files.indexes {
+        let name: view str = files.by_name.keys_view()[index.file]
+        let .Some(doc) = sources.source(name) else { continue }
+        if index.blocks <= doc.checkpoints.len() {
+            index.checkpoints = doc.checkpoints.slice(0, index.blocks)
+        }
     }
 }
 
 priv fn graph_report(documents: Documents, move report: DocumentReport) -> DocumentReport {
     let .Files(sources) = documents else { return move report }
+    let track = many_sites(report.issues)
     for issue in report.issues {
-        retain_origin(mut report.texts, sources, issue.primary)
-        for origin in issue.related { retain_origin(mut report.texts, sources, origin) }
+        retain_origin(mut report.texts, sources, issue.primary, track)
+        for origin in issue.related { retain_origin(mut report.texts, sources, origin, track) }
     }
+    retain_checkpoints(mut report.texts, sources)
     report
 }
 
