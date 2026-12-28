@@ -121,7 +121,9 @@ priv fn applies_to(r: graphql.validate.Reader, site: u64, name: str, mut b: Budg
     else if written.at.child(.TypeCondition).is_none() { return true }
     let .Some(t) = target else { return false }
     b.work(written.at)?
-    name == t.name() || r.schema.is_subtype(name, t.name())
+    if name == t.name() { return true }
+    // Only interfaces and unions can have a distinct subtype.
+    t.kind() != .ObjectTypeDefinition && r.schema.is_subtype(name, t.name())
 }
 
 // Visit in static encounter order. Multiple incoming links never copy a
