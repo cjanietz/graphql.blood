@@ -1,0 +1,45 @@
+namespace graphql.validate
+
+test "single spread validation keeps field order and cross-set work" {
+    let .Ok(s) = schema_for("type Query { me: Query id: ID }") else { assert false
+        return }
+    let query = "{ me { ...F } me { ...F } } fragment F on Query { a:id b:id c:id a: id }"
+    let .Ok(index) = indexed([file("query", query)]) else { assert false
+        return }
+    let .Ok(t) = graphql.parse_with(query, graphql.Options { locations: false }) else { assert false
+        return }
+    // After 29 syntax nodes and two edges, each spread inherits four
+    // field sites in bucket order, including both spellings of a.
+    let fields = ["a:id", "a: id", "b:id", "c:id"]
+    for i in 0..8 {
+        let opts = Options { max_work: 31 + i }
+        let .Err(r) = document(s.view(), .Indexed(index), opts) else { assert false
+            return }
+        assert r.issues()[0].code == "VALIDATION_LIMIT" && r.excerpt(0) == .Some(fields[i % 4].clone())
+        expect_result(document(s.view(), .Detached(t.root), opts), "VALIDATION_LIMIT")
+    }
+    // The distinct child sets still cost three probes and six candidates.
+    // The parent pair and three internal a pairs bring the total to 52.
+    exact_work(s, query, 52)
+    for pairs in [1u64, 2u64] {
+        let opts = Options { max_work: 52, max_field_pairs: pairs, max_spreads: 2 }
+        let code = if pairs == 2 { "" } else { "VALIDATION_LIMIT" }
+        expect_result(document(s.view(), .Indexed(index), opts), code)
+        expect_result(document(s.view(), .Detached(t.root), opts), code)
+    }
+}
+
+test "single spread validation retains sites in mixed groups" {
+    let .Ok(s) = schema_for("type Query { name: String other: String }") else { assert false
+        return }
+    let query = "{ label:other ...F ...F } fragment F on Query { ... on Query { ...G @skip(if:true) } }
+        fragment G on Query { label:name }"
+    both(s, query, "FIELD_CONFLICT")
+    let .Ok(index) = indexed([file("query", query)]) else { assert false
+        return }
+    let .Err(r) = document(s.view(), .Indexed(index), Options { max_issues: 5 }) else { assert false
+        return }
+    assert r.issues().len() == 1 && r.issues()[0].coordinate == .Some("Query.name")
+    assert r.excerpt(0) == .Some("label") && r.related_excerpt(0, 0) == .Some("label")
+    assert r.position(0) is .Some(p) && r.related_position(0, 0) is .Some(q) && p.offset > q.offset
+}
