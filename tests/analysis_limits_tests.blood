@@ -146,7 +146,7 @@ test "analysis repeated contribution allowances" {
 }
 
 test "analysis shared join allowances" {
-    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+    let .Ok(s) = schema_for("type Query { id: ID viewer: User } type User { id: ID }") else { assert false
         return }
     let spreads = std.text.repeat(" ...F", 32)
     let .Ok(t) = graphql.parse("{$spreads } fragment F on Query { id }") else { assert false
@@ -158,6 +158,28 @@ test "analysis shared join allowances" {
     check_exact(v, Options { max_work: 171, max_records: 76, max_spreads: 32 })
     assert sole(v) is .Ok(p) && p.result().at(0) is .Some(q) && q.occurrence_count() == 1
         && q.occurrence_at(0) is .Some(id) && id.container().incoming_count() == 32
+
+    // The fields in F and G have the same guard. Changing contexts,
+    // merging two sites or adding a local condition changes the walk.
+    let first = "viewer @include(if: $$show) { ...F }"
+    let second = "viewer { fixed:id }"
+    let op = "query Q($$show: Boolean!) { $first $second }"
+    let lib = "fragment F on User { outer:id ...G }
+        fragment G on User { a:id both:id both:id local:id @include(if: $$show) b:id c:id }"
+    let .Ok(index) = indexed([file("op", op), file("lib", lib)]) else { assert false
+        return }
+    let .Ok(merged) = validated(s, .Indexed(index)) else { assert false
+        return }
+    let opts = Options { max_work: 121, max_records: 69, max_spreads: 2 }
+    check_exact(merged, opts)
+    // The last sibling still pays for its own site, both spreads, the
+    // incoming field and both root checks. Fail at each of those sites.
+    let sites = ["c:id", "...G", "...F", first.clone(), first, second]
+    for i in 0..sites.len() {
+        let short = opts
+        short.max_work = opts.max_work - sites.len() + i
+        excess(merged, short, "max_work", sites[i])
+    }
 }
 
 test "analysis independent contribution allowances" {

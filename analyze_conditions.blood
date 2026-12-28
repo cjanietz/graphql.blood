@@ -181,19 +181,46 @@ priv fn alternatives(r: graphql.validate.Reader, tree: Projection, incoming: Vec
     guard
 }
 
+@derive(Copy)
+priv struct FieldCoverage { source: u64, guard: u64, result: u64, work: u64 }
+
+priv fn field_guard(r: graphql.validate.Reader, tree: Projection, branch: u64, field: u64, parent: u64,
+                    common: bool, mut last: Option<FieldCoverage>, mut table: Expressions, mut b: Budget)
+    -> u64 fails { Limit } {
+    let sites = tree.groups[field].sites
+    let guard = alternatives(r, tree, sites, common, mut table, mut b)?
+    let roots = tree.branches[branch].roots
+    if guard == 0 || guard == 1 || guard == parent || roots.len() <= 1 { return guard }
+
+    // Within a branch, two unconditional single-site fields from the same
+    // context visit identical ancestors and roots. Only the first charge
+    // names a different site. Walk again if any charge could fail, so the
+    // diagnostic still points to the exact site that exhausted the budget.
+    let first = tree.links[sites[0]]
+    let reusable = !common && sites.len() == 1 && first.local == 1
+    if reusable && last is .Some(hit) && hit.source == first.source && hit.guard == guard
+        && b.left.max_work >= hit.work {
+        b.left.max_work -= hit.work
+        return hit.result
+    }
+    let before = b.left.max_work
+    let result = if covers_roots(r, tree, sites, roots, common, mut b)? { parent } else { guard }
+    if reusable {
+        last = .Some(FieldCoverage { source: first.source, guard, result, work: before - b.left.max_work })
+    }
+    result
+}
+
 // Sharing can regroup the same alternatives. For example, a fragment
 // reached from the first and third parent joins (x | z) before y, while
 // the parent joins (x | y) before z. If each live root has an unconditional
 // path to the field, its full guard is the parent guard. Visit each such
 // set once, even if it stands for many paths through nested diamonds.
-priv fn field_guard(r: graphql.validate.Reader, tree: Projection, branch: u64, field: u64, parent: u64,
-                    common: bool, mut table: Expressions, mut b: Budget) -> u64 fails { Limit } {
-    let guard = alternatives(r, tree, tree.groups[field].sites, common, mut table, mut b)?
-    let roots = tree.branches[branch].roots
-    if guard == 0 || guard == 1 || guard == parent || roots.len() <= 1 { return guard }
+priv fn covers_roots(r: graphql.validate.Reader, tree: Projection, sites: Vec<u64>, roots: Vec<u64>,
+                     common: bool, mut b: Budget) -> bool fails { Limit } {
     let covered: Set<u64> = []
     let stack: Vec<u64> = []
-    for step in tree.groups[field].sites {
+    for step in sites {
         let link = tree.links[step]
         b.work(r.sites[link.site].at)?
         if link.local != 1 || (common && link.common == 0) { continue }
@@ -210,9 +237,9 @@ priv fn field_guard(r: graphql.validate.Reader, tree: Projection, branch: u64, f
     for root in roots {
         let link = tree.links[tree.contexts[root].incoming[0]]
         b.work(r.sites[link.site].at)?
-        if link.guard != 0 && !covered.contains(root) { return guard }
+        if link.guard != 0 && !covered.contains(root) { return false }
     }
-    parent
+    true
 }
 
 priv fn conditions(r: graphql.validate.Reader, vars: VariableTable, mut tree: Projection,
@@ -251,13 +278,14 @@ priv fn conditions(r: graphql.validate.Reader, vars: VariableTable, mut tree: Pr
                     tree.links[step].common = witness
                 }
             }
+            let last: Option<FieldCoverage> = .None
             for i in 0..tree.branches[branch].fields.len() {
                 let field = tree.branches[branch].fields[i]
-                let guard = field_guard(r, tree, branch, field, parent, false, mut table, mut b)?
+                let guard = field_guard(r, tree, branch, field, parent, false, mut last, mut table, mut b)?
                 tree.groups[field].guard = guard
                 tree.groups[field].parent_guard = parent
                 if abstract && tree.signatures[field].field.name() == "__typename" {
-                    let common = field_guard(r, tree, branch, field, parent, true, mut table, mut b)?
+                    let common = field_guard(r, tree, branch, field, parent, true, mut last, mut table, mut b)?
                     tree.groups[field].common = common
                 }
             }
