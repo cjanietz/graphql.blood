@@ -103,6 +103,7 @@ test "printer checks all definitions before selection" {
         let .Err(report) = indexed([file("input", s)], 1) else { assert false
             return }
         invalid(operation(.Detached(t.root), .Named("Good"), Options {}), report.issues()[0].code)
+        invalid(operation(.Detached(t.root), .Named("Good"), Options { max_bytes: 0 }), report.issues()[0].code)
     }
     let .Ok(t) = graphql.parse("query Good{a} query Bad{b}") else { assert false
         return }
@@ -128,6 +129,19 @@ test "printer independent spread budgets and retry" {
     let choice = Selector.Named("Profile")
     let short = Options { max_spreads: 4 }
     located_error(operation(.Indexed(index), choice, short), "SPREAD_LIMIT", "a.graphql", "Card")
+    // The spread in Card takes precedence over either limit in Profile.
+    let partial = "query Profile { user { ...Card ...".len()
+    located_error(operation(.Indexed(index), choice, Options { max_spreads: 1, max_bytes: partial }),
+                  "SPREAD_LIMIT", "b.graphql", "Name")
+    located_error(operation(.Indexed(index), choice, Options { max_spreads: 1, max_depth: 1 }),
+                  "SPREAD_LIMIT", "b.graphql", "Name")
+    let defaults = Options {}
+    for sites in [5u64, defaults.max_spreads] {
+        located_error(operation(.Indexed(index), choice, Options { max_spreads: sites, max_bytes: partial }),
+                      "PRINT_BYTE_LIMIT", "a.graphql", "Details")
+        located_error(operation(.Indexed(index), choice, Options { max_spreads: sites, max_depth: 1 }),
+                      "PRINT_DEPTH_LIMIT", "a.graphql", "{...Card ...Details ...Card}")
+    }
     assert operation(.Indexed(index), .Named("Other"), Options { max_spreads: 0 }) is .Ok("query Other { id }")
     check_shared(.Indexed(index))
     let root = shared_document(true)
@@ -168,6 +182,7 @@ test "printer suppressed failures still fail" {
         return }
     let choice = Selector.Named("Profile")
     let none = Options { max_issues: 0 }
+    suppressed(operation(.Indexed(index), choice, Options { max_bytes: 10, max_issues: 0 }))
     suppressed(operation(.Indexed(index), choice, Options { max_bytes: 154, max_issues: 0 }))
     suppressed(operation(.Indexed(index), choice, Options { max_spreads: 4, max_issues: 0 }))
     suppressed(operation(.Indexed(index), .Sole, none))
