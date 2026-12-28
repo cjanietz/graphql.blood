@@ -10,7 +10,8 @@ pub struct Options {
 }
 
 struct Cursor {
-    text: str,
+    // Only a successful Tree needs its own copy of the source.
+    text: view str,
     options: Options,
     coordinate: bool = false,
     start: u64 = 0,
@@ -37,7 +38,9 @@ priv fn byte_at(text: str, at: u64) -> u8 {
 fn Cursor.peek(p: Cursor) -> u8 { byte_at(p.text, p.at) }
 
 fn Cursor.has(p: Cursor, prefix: str) -> bool {
-    p.text[p.at..].starts_with(prefix)
+    // Keep the remaining input borrowed even for a short prefix check.
+    let rest: view str = p.text[p.at..]
+    rest.starts_with(prefix)
 }
 
 fn letter(c: u8) -> bool {

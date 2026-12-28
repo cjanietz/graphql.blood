@@ -1,7 +1,7 @@
 namespace graphql
 
 pub fn parse_schema_coordinate_with(text: str, options: Options) -> Result<Tree, Diagnostic> {
-    let p = Cursor { text: text.clone(), options: options.clone(), coordinate: true }
+    let p = Cursor { text, options: options.clone(), coordinate: true }
     p.advance()
     let directive = p.take("@")
     let n = Node { kind: if directive { .DirectiveCoordinate } else { .TypeCoordinate } }
@@ -19,7 +19,7 @@ pub fn parse_schema_coordinate_with(text: str, options: Options) -> Result<Tree,
         p.require_token(")")
     }
     let root = p.finish(0, move n)
-    p.result(move root)
+    p.result(text, move root)
 }
 
 pub fn parse_schema_coordinate(text: str) -> Result<Tree, Diagnostic> {

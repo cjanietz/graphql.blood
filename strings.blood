@@ -52,6 +52,12 @@ fn Cursor.codepoint(mut p: Cursor, braced: bool) -> u32 {
     n
 }
 
+// Borrow the source and output separately so the slice can be appended directly.
+@inline(always)
+priv fn append_range(text: str, start: u64, end: u64, mut value: str) {
+    value.push(text[start..end])
+}
+
 fn Cursor.escape(mut p: Cursor) {
     let start = p.at
     p.at += 1
@@ -74,7 +80,7 @@ fn Cursor.escape(mut p: Cursor) {
     else if c == 114 { p.value.push("\r") }
     else if c == 98 { p.value.push("\x08") }
     else if c == 102 { p.value.push("\x0c") }
-    else if c == 34 || c == 47 || c == 92 { p.value.push(p.text[p.at - 1..p.at]) }
+    else if c == 34 || c == 47 || c == 92 { append_range(p.text, p.at - 1, p.at, mut p.value) }
     else { p.report(.Lexical, start, "Invalid character escape") }
 }
 
@@ -87,14 +93,14 @@ fn Cursor.quoted(mut p: Cursor) {
     while p.at < p.text.len() {
         let c = p.peek()
         if c == 34 && (!block || p.has("\"\"\"")) {
-            p.value.push(p.text[start..p.at])
+            append_range(p.text, start, p.at, mut p.value)
             p.at += width
             if block { p.value = dedent(p.value) }
             return
         }
         if !block && (c == 10 || c == 13) { break }
         if c == 92 && (!block || p.has("\\\"\"\"")) {
-            p.value.push(p.text[start..p.at])
+            append_range(p.text, start, p.at, mut p.value)
             if block {
                 p.value.push("\"\"\"")
                 p.at += 4

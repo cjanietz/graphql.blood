@@ -1,7 +1,8 @@
 namespace graphql
 
 fn Cursor.unexpected(mut p: Cursor, expected: str) {
-    p.report(.Syntax, p.start, "Expected ${expected}, found ${p.kind} ${p.value}")
+    let message = "Expected ${expected}, found ${p.kind} ${p.value}"
+    p.report(.Syntax, p.start, message)
 }
 
 fn Cursor.take(mut p: Cursor, kind: str) -> bool {
@@ -49,8 +50,9 @@ fn Cursor.name(mut p: Cursor) -> Node {
     p.leaf(.Name)
 }
 
-fn Cursor.result(mut p: Cursor, move node: Node) -> Result<Tree, Diagnostic> {
+fn Cursor.result(mut p: Cursor, text: str, move node: Node) -> Result<Tree, Diagnostic> {
     if p.kind != "<EOF>" { p.unexpected("end of input") }
     if p.problem is .Some(e) { return .Err(e.clone()) }
-    .Ok(Tree { source: p.text.clone(), root: move node, token_count: p.tokens })
+    // Cloning the original str preserves static literals without allocating.
+    .Ok(Tree { source: text.clone(), root: move node, token_count: p.tokens })
 }

@@ -123,7 +123,7 @@ fn Cursor.definition(mut p: Cursor) -> Node {
 }
 
 pub fn parse_with(text: str, options: Options) -> Result<Tree, Diagnostic> {
-    let p = Cursor { text: text.clone(), options: options.clone() }
+    let p = Cursor { text, options: options.clone() }
     let doc = Node { kind: .Document }
     p.advance()
     if p.kind == "<EOF>" { p.unexpected("definition") }
@@ -131,7 +131,7 @@ pub fn parse_with(text: str, options: Options) -> Result<Tree, Diagnostic> {
         doc.add(.Definitions, p.definition())
     }
     if options.locations { doc.span = .Some(Span { start: 0, end: text.len() }) }
-    p.result(move doc)
+    p.result(text, move doc)
 }
 
 pub fn parse(text: str) -> Result<Tree, Diagnostic> { parse_with(text, Options {}) }
