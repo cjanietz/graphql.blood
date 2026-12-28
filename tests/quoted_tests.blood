@@ -1,0 +1,36 @@
+namespace graphql
+
+test "quoted runs preserve raw bytes, escapes and token boundaries" {
+    let run = "0123456789abcde🚲é東京${std.text.from_scalar(65279)}\x00\t\x1f0123456789abcdef"
+    let token = "\"${run}\\n\\r\\b\\t\\f\\\"\\\\\\/${run}\\u0041\\u{E9}\\uD83D\\uDE80${run}\""
+    let text = "[${token},\"next\"]"
+    for locations in [true, false] {
+        let .Ok(t) = parse_value_with(text, Options { locations }, false) else { assert false
+            return }
+        assert t.source == text && t.token_count == 4 && t.root.children.len() == 2
+        let first = t.root.children[0]
+        assert first.kind == .StringValue && !first.block
+        assert first.value == "${run}\n\r\x08\t\x0c\"\\/${run}Aé🚀${run}"
+        assert t.root.children[1].value == "next"
+        if locations { assert first.span == .Some(Span { start: 1, end: token.len() + 1 }) }
+        else { assert first.span.is_none() }
+    }
+}
+
+test "quoted runs report the first invalid byte after an escape" {
+    let run = "0123456789abcdef0123456789abcdef🚲é"
+    let prefix = "# header\r\n\"${run}\\n${run}"
+    let pos = Position { offset: prefix.len(), line: 2, column: 72 }
+    for suffix in ["", "\n\"", "\r\"", "\r\n\"", "\\", "\\q\"", "\\🚲\"", "\\uD800\\u0041\""] {
+        let message = if suffix.starts_with("\\u") { "Invalid Unicode escape" }
+            else if suffix.starts_with("\\") { "Invalid character escape" }
+            else { "Unterminated string" }
+        for locations in [true, false] {
+            let opts = Options { source: "value.graphql", locations }
+            let .Err(e) = parse_value_with("${prefix}${suffix}", opts, true) else { assert false
+                return }
+            assert e.kind == .Lexical && e.source == "value.graphql"
+            assert e.message == message && e.position == pos
+        }
+    }
+}
