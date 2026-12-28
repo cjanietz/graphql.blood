@@ -1,0 +1,71 @@
+namespace graphql.validate
+
+test "shared reach validation counts repeated edges and preserves failure origins" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let a = "query A { ...F }"
+    let b = "query B { ... on Query { ...F } }"
+    let c = "query C { ...F @skip(if: true) }"
+    let lib = "fragment F on Query { ...L ...R ...L } fragment L on Query { ...End }
+        fragment R on Query { ...End } fragment End on Query { id }"
+    let .Ok(index) = indexed([file("d", c), file("c", b), file("b", lib), file("a", a)]) else { assert false
+        return }
+    let .Ok(tree) = graphql.parse("$a $lib $b $c") else { assert false
+        return }
+    // Each operation visits six edges but retains only four fragment IDs.
+    let edges = ["F", "L", "End", "R", "End", "L"]
+    let roots = ["a", "c", "d"]
+    let inputs: Vec<Input> = [.Indexed(index), .Detached(tree.root)]
+    for input in move inputs {
+        let .Ok(doc) = document(s.view(), input, Options { max_spreads: 18 }) else { assert false
+            return }
+        for id in [0u64, 5u64, 6u64] {
+            assert doc.facts.reached[id] == [1u64, 2u64, 4u64, 3u64]
+        }
+        for limit in 0..18 {
+            let .Err(r) = document(s.view(), input, Options { max_spreads: limit }) else { assert false
+                return }
+            assert r.issues().len() == 1 && r.issues()[0].code == "SPREAD_LIMIT"
+            if input is .Detached(_) {
+                assert r.issues()[0].primary == graphql.Origin.Synthetic && r.excerpt(0).is_none()
+                continue
+            }
+            let owner = if limit % 6 == 0 { roots[limit / 6] } else { "b" }
+            assert r.issues()[0].primary is .Source { name, .. } && name == owner
+            assert r.excerpt(0) is .Some(key) && key == edges[limit % 6]
+            if limit % 6 == 5 { assert r.position(0) is .Some(p) && p.offset == 35 }
+        }
+    }
+    both(s, "$a $lib $b $c fragment Spare on Query { id }", "UNUSED_FRAGMENT")
+}
+
+test "shared reach validation distinguishes changed targets and multiple root edges" {
+    let .Ok(s) = schema_for("type Query { id: ID }") else { assert false
+        return }
+    let text = "query A { ...F } query B { ...F ...G } query C { ...F }
+        query D { ...G } query E { ...G ...G } query H { id } query I { ...G }
+        fragment F on Query { ...Leaf } fragment G on Query { id } fragment Leaf on Query { id }"
+    let .Ok(index) = indexed([file("ops", text)]) else { assert false
+        return }
+    let .Ok(tree) = graphql.parse_with(text, graphql.Options { locations: false }) else { assert false
+        return }
+    let expected: Vec<Vec<u64>> = [[7, 9], [7, 9, 8], [7, 9], [8], [8], [], [8]]
+    let inputs: Vec<Input> = [.Indexed(index), .Detached(tree.root)]
+    for input in move inputs {
+        let .Ok(doc) = document(s.view(), input, Options { max_spreads: 11 }) else { assert false
+            return }
+        for i in 0..expected.len() { assert doc.facts.reached[i] == expected[i] }
+        expect_result(document(s.view(), input, Options { max_spreads: 10 }), "SPREAD_LIMIT")
+    }
+}
+
+test "shared reach validation checks each subscription root independently" {
+    let compiled = schema_for("interface Source { id: ID } type Query implements Source { id: ID }
+        type Subscription implements Source { id: ID other: ID }")
+    assert compiled.is_ok()
+    let .Ok(s) = move compiled else { return }
+    let body = "query Q { ...F } fragment F on Source { id } subscription S { ...F }"
+    both(s, body, "")
+    both(s, "$body subscription T { ...F other }", "SUBSCRIPTION_ROOT_COUNT")
+    both(s, "$body subscription T { ...F @skip(if: false) }", "CONDITIONAL_SUBSCRIPTION_ROOT")
+}
