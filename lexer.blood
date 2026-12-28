@@ -92,11 +92,29 @@ fn Cursor.number(mut p: Cursor) {
     }
 }
 
+priv const IGNORED_ASCII: std.bytes.ByteSet = std.bytes.ByteSet.of(b" \t\r\n,")
+
+// Keep the bulk search out of the common path for short gaps between tokens.
+@inline(never)
+priv fn ignored_ascii_end(text: str, at: u64) -> u64 {
+    IGNORED_ASCII.find_first_not(text, at) ?? text.len()
+}
+
+@inline(always)
 fn Cursor.skip(mut p: Cursor) {
     while p.at < p.text.len() {
         let c = p.peek()
-        if c == 9 || c == 10 || c == 13 || c == 32 || c == 44 { p.at += 1 }
-        else if c == 35 {
+        if IGNORED_ASCII.contains(c) {
+            let start = p.at
+            p.at += 1
+            while p.at < p.text.len() && IGNORED_ASCII.contains(p.peek()) {
+                p.at += 1
+                if p.at - start == 24 {
+                    p.at = ignored_ascii_end(p.text, p.at)
+                    break
+                }
+            }
+        } else if c == 35 {
             if p.comments >= p.options.max_comments {
                 p.report(.Limit, p.at, "Comment limit")
                 return
