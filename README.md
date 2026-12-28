@@ -25,7 +25,7 @@ dependencies and a typed response shape for one validated operation.
 
 ## Install from GitHub
 
-Use Blood **0.0.25** with its matching standard store and Clang 16 or newer.
+Use Blood **0.0.26** with its bundled standard store and Clang 16 or newer.
 From a new client package, add the v0.1.1 release and lock it.
 
 ```sh
@@ -42,19 +42,21 @@ git clone --branch v0.1.1 --depth 1 https://github.com/cjanietz/graphql.blood.gi
 
 ### Upgrading an existing client
 
-1. Check your [root toolchain selection](https://github.com/anomalyco/blood/blob/v0.0.25/docs/guide/packages.md).
-   Put `toolchain: "0.0.25"` in `workspace.blood` or the standalone
-   `package.blood` if you use a pin. Automatic selection in 0.0.25 refuses
-   pins older than 0.0.24. Check local workspace members separately. The
-   [isolated verification setup](CONTRIBUTING.md) bypasses pin dispatch
-   and leaves your global default alone.
-2. For a Git dependency, select `v0.1.1` or its full commit, refresh the
-   client lock and run `blood pkg fetch` to populate the new cache. Review
-   the commit and content hash. Expect `graphql` 0.1.1 with no dependencies,
-   capabilities or FFI grant. A local workspace member uses its own files.
+1. If your client pins Blood, set `toolchain: "0.0.26"` in the root
+   `workspace.blood` or standalone `package.blood`. Automatic selection
+   in Blood 0.0.26 refuses older checkout pins. Select the matching bundled
+   standard store and start with fresh caches for the new cache format.
+   [Blood toolchain selection](https://github.com/anomalyco/blood/blob/v0.0.26/docs/guide/packages.md) ·
+   [Isolated verification setup](CONTRIBUTING.md)
+2. For a Git dependency, use `v0.1.1` or its full commit and run
+   `blood pkg fetch` to populate the fresh package cache. Review the
+   commit and content hash. Expect `graphql` 0.1.1 with empty dependencies
+   and capability grants and FFI disabled. A local workspace member uses
+   its own files.
    For any separate version-coupled `.Blood` packages, review
-   `blood pkg update --dry-run` before updating them. Check the lock diff
-   for unrelated changes and test the prepared client again with `--frozen`.
+   `blood pkg update --dry-run` before updating them and check the lock diff.
+   With the cache populated, run `blood pkg fetch --offline` and
+   `BLOOD_OFFLINE=1 blood test --frozen --release` to verify offline use.
 3. Rebuild and test your application in debug and release. Compare SDL and
    saved introspection imports, schema lookups, custom scalars, validation
    codes and source origins. For generators, compare indexed and constructed
@@ -98,7 +100,7 @@ library tests are internal. See the [API and limits](docs/api.md),
 ## Development
 
 Follow the [contributor setup](CONTRIBUTING.md) or [CI workflow](.github/workflows/ci.yml)
-to verify the exact Blood 0.0.25 archive, its sealed `std-store` and the
+to verify the exact Blood 0.0.26 archive, its sealed `std-store` and the
 compiler selected by child processes. Start with a clean copy and fresh
 caches. The library itself needs no package fetch, update or lock.
 
@@ -130,7 +132,7 @@ the MIT notice, reproducible fuzzing and differential testing.
 | Operation validation | 136 [independent native cases](docs/conformance.md#executable-validation) |
 | Operation analysis | 41 [independent native cases](docs/conformance.md#operation-analysis) |
 | Introspection import | 74 [independent native cases](docs/conformance.md#introspection-import) |
-| Production lines and branches | Unmeasured with Blood 0.0.25 |
+| Production lines and branches | Unmeasured |
 
 The production checklist records example coverage. It cannot establish that
 every path through the implementation executed. The excluded cases cover

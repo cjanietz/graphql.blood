@@ -22,21 +22,20 @@ jobs:
       BLOOD_TEST_TIMEOUT_MS: '60000'
     steps:
       - uses: actions/checkout@v4
-      - name: Install Blood 0.0.25 for Apple silicon
+      - name: Install Blood 0.0.26 for Apple silicon
         env:
-          SHA256: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
+          SHA256: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
         run: |
           test "$(uname -m)" = arm64
           clang --version
           root=$(mktemp -d "$RUNNER_TEMP/graphql.XXXXXXXX")
           cd "$root"
-          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-macos-arm64.tar.gz" -o blood.tar.gz
+          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-macos-arm64.tar.gz" -o blood.tar.gz
           echo "$SHA256  blood.tar.gz" | shasum -a 256 -c -
           mkdir toolchain cache home tmp
           tar -xzf blood.tar.gz -C toolchain
           test -x toolchain/blood
-          test -s toolchain/std-store/sysroot.k2
-          test -s toolchain/share/migrations/to-0.0.24.blood
+          test -s toolchain/share/migrations/to-0.0.26.blood
           chmod -R a-w toolchain/std-store
           echo "$root/toolchain" >> "$GITHUB_PATH"
           {
@@ -47,14 +46,15 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Verify the selected compiler and cold-check its standard store
         run: |
-          test "$(command -v blood)" = "$(dirname "$BLOOD_STD_STORE")/blood"
+          test -s "$BLOOD_STD_STORE/sysroot.k2" || { echo 'Missing bundled Blood standard store' >&2; exit 1; }
+          test "$(command -v blood)" = "$(dirname "$BLOOD_STD_STORE")/blood" || { echo 'Select Blood from the verified archive' >&2; exit 1; }
           blood -V
           blood --json --version | python3 -c '
           import json, sys
           v = json.load(sys.stdin)
           print(v)
-          if not v["ok"] or v["version"] != "0.0.25":
-              sys.exit("Expected Blood 0.0.25")'
+          if not v["ok"] or v["version"] != "0.0.26":
+              sys.exit("Expected Blood 0.0.26")'
           blood check
       - run: blood lint
       - run: sh tests/consumer.sh

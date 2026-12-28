@@ -1,9 +1,9 @@
 # Contributing to graphql.blood
 
-Use Blood **0.0.25**, Clang 16 or newer and Python 3. Run the following in a
+Use Blood **0.0.26**, Clang 16 or newer and Python 3. Run the following in a
 clean copy of the repository. This Apple silicon example matches
 [CI](.github/workflows/ci.yml) and uses the Xcode command line tools. On
-other hosts, select the matching [release archive and SHA-256](https://github.com/anomalyco/blood/releases/tag/v0.0.25).
+other hosts, select the matching [release archive and SHA-256](https://github.com/anomalyco/blood/releases/tag/v0.0.26).
 Keep `blood`, `share/` and the sealed `std-store/` together. The archive
 download is the only network step. A previously downloaded archive with
 the same checksum also works.
@@ -16,13 +16,12 @@ clang --version
 root=$(mktemp -d "${TMPDIR:-/tmp}/graphql-checks.XXXXXXXX")
 trap 'chmod -R u+w "$root" && rm -rf "$root"' EXIT
 mkdir "$root/toolchain" "$root/home" "$root/cache" "$root/tmp"
-sha=d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
-curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-macos-arm64.tar.gz -o "$root/blood.tar.gz"
+sha=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
+curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-macos-arm64.tar.gz -o "$root/blood.tar.gz"
 echo "$sha  $root/blood.tar.gz" | shasum -a 256 -c -
 tar -xzf "$root/blood.tar.gz" -C "$root/toolchain"
 test -x "$root/toolchain/blood"
-test -s "$root/toolchain/share/migrations/to-0.0.24.blood"
-test -s "$root/toolchain/std-store/sysroot.k2"
+test -s "$root/toolchain/share/migrations/to-0.0.26.blood"
 chmod -R a-w "$root/toolchain/std-store"
 
 env -i HOME="$root/home" TMPDIR="$root/tmp" \
@@ -32,14 +31,15 @@ env -i HOME="$root/home" TMPDIR="$root/tmp" \
   BLOOD_STD_STORE="$root/toolchain/std-store" BLOOD_CACHE_DIR="$root/cache" \
   BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_TIMEOUT_MS=60000 \
   /bin/sh -eu <<'CHECKS'
-test "$(command -v blood)" = "$(dirname "$BLOOD_STD_STORE")/blood"
+test -s "$BLOOD_STD_STORE/sysroot.k2" || { echo 'Missing bundled Blood standard store' >&2; exit 1; }
+test "$(command -v blood)" = "$(dirname "$BLOOD_STD_STORE")/blood" || { echo 'Select Blood from the verified archive' >&2; exit 1; }
 blood -V
 blood --json --version | python3 -c '
 import json, sys
 v = json.load(sys.stdin)
 print(v)
-if not v["ok"] or v["version"] != "0.0.25":
-    sys.exit("Expected Blood 0.0.25")'
+if not v["ok"] or v["version"] != "0.0.26":
+    sys.exit("Expected Blood 0.0.26")'
 blood check
 blood lint
 blood test

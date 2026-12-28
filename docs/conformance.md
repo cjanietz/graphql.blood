@@ -288,7 +288,7 @@ blood test --engine vm -k 'analysis '
 node tests/upstream/analysis-differential.mjs .blood/reference
 ```
 
-The [contributor checks](../CONTRIBUTING.md) passed in a clean copy without
+The [Blood 0.0.20 contributor checks](https://github.com/cjanietz/graphql.blood/blob/v0.1.0/CONTRIBUTING.md) passed in a clean copy without
 Node or a sibling package. All 788 native tests passed in debug, release,
 guarded, ASan and UBSan builds. The ten [public examples](../README.md#examples)
 passed with empty capability grants. A second package containing just the
@@ -360,7 +360,7 @@ and two reviewed validation differences were unchanged.
 
 The host was an Apple M4 Max running macOS 27.2.1 arm64, Blood 0.0.20
 (`9858feae`, store `c0ae8ad1`), Apple Clang 21.0.0 (`clang-2100.4.1.1`)
-and Python 3.9.6. Both settings below applied to the [contributor checks](../CONTRIBUTING.md)
+and Python 3.9.6. Both settings below applied to the [Blood 0.0.20 contributor checks](https://github.com/cjanietz/graphql.blood/blob/v0.1.0/CONTRIBUTING.md)
 and the additional runtime checks.
 
 ```sh
@@ -406,7 +406,7 @@ for import and lookup costs.
 
 The 2026-12-27 checks used the v0.1.1 candidate on an Apple M4 Max,
 macOS 27.2.1 arm64, Apple Clang 21.0.0 and Python 3.9.6. The
-[verified distribution](../CONTRIBUTING.md) reported Blood 0.0.25 and
+[verified distribution](https://github.com/cjanietz/graphql.blood/blob/v0.1.1/CONTRIBUTING.md) reported Blood 0.0.25 and
 store vintage `e480e909`. Each environment had its own cache and home.
 All runs set `BLOOD_NO_VERDICT_CACHE=1` and `BLOOD_TEST_TIMEOUT_MS=60000`.
 The 56 root Blood files, including the manifest, have aggregate SHA-256
@@ -461,7 +461,7 @@ VM passed 82 document and printer cases, 242 compiler, validation and
 analysis cases, and 74 imports. Both native parser fuzz tests completed
 512 seeds each. The VM completed 500 UTF-8 fuzz cases.
 
-Run these checks in the [isolated environment](../CONTRIBUTING.md) after
+Run these checks in the [isolated Blood 0.0.25 environment](https://github.com/cjanietz/graphql.blood/blob/v0.1.1/CONTRIBUTING.md) after
 the ordinary suite.
 
 ```sh
@@ -499,3 +499,61 @@ schema, validation, analysis and introspection replays reproduced
 `profile_full`, respectively. The seeded runs used 1701. Two further
 introspection injections produced byte-identical reports. Every group
 returned to the results above when the injection was removed.
+
+## Blood 0.0.26
+
+The 2026-12-28 verification used the `graphql` v0.1.1 sources at
+`30fbbfd4ea0c5a1f53e56c1f64cb845a2b76735c` on an Apple M4 Max running
+macOS 27.2.1 arm64, Apple Clang 21.0.0 and Python 3.9.6. Both the local CI
+setup and the contributor commands verified the macOS arm64 archive and
+cold-checked Blood 0.0.26 (`26b18274`) with its sealed store (`33f2e756`).
+Disposable preflight controls rejected a wrong checksum, wrong compiler,
+and missing, disabled and incompatible stores. The native tests ran
+with verdict caching disabled and a 60-second timeout.
+
+### Compatibility and execution
+
+The 0.0.25 to 0.0.26 migration preview proposed zero source edits. Its two
+notes identify stricter JSON token boundaries and a storage change in the
+diagnostic heap. The focused run passed six tests. A disposable public
+import probe for `{"extensions":["ok"x]}` reported `INTROSPECTION_JSON` at
+byte 19, column 20. Both heap replacement tests passed. Lint passed with
+one `unmarked_copy` advisory on `SpreadUse`, which retains its declaration.
+
+The 11 audit self-tests passed. Both debug and release executed 862 fresh
+native tests. Each audit accounted for 458 reference inventory records,
+including 392 applicable passes and 66 exclusions. All 111 named grammar
+productions and 21 SDL families had witnesses. The independent suites
+passed 43 printer, 65 schema compiler, 136 validation, 41 analysis and
+74 introspection import cases. The Profile fixtures retained both exact
+wire digests and lengths of 111 and 155 bytes, `PRINT_BYTE_LIMIT` at 110
+bytes, and `MISSING_ARGUMENT` with the original SDL or snapshot origin.
+Production line and branch coverage remain unmeasured.
+
+The new CLI rejected a `0.0.25` root manifest pin and checked the same
+temporary client successfully with a `0.0.26` pin. The separate workspace
+client passed all 11 public examples. A fresh Git client installed
+`graphql` v0.1.1 at the commit above with package hash
+`blake3:c10d61b7de005b5de7fbd7e22e6ab111baf5a55817fc3f5ce0ad5524fcc7109c`,
+empty dependencies and capability grants, and FFI disabled. All 11 Git
+client examples passed in debug and in a frozen offline release run with
+an identical lockfile. [Published v0.1.1](https://github.com/cjanietz/graphql.blood/releases/tag/v0.1.1)
+
+### Runtime and reference checks
+
+Separate guarded, ASan and UBSan runs each executed and passed all 862
+tests. The VM passed all 74 focused import tests. The two native parser
+fuzz tests completed 512 seeds each, and VM fuzzing completed 500 cases.
+
+Node 22.24.0 used GraphQL.js v17.1.0 at the [pinned revision](../tests/upstream/REVISION).
+All five checksum lists verified. The 419 comparisons met their reviewed
+expectations across 256 parser, 12 printer, 20 schema, 100 validation, 21
+analysis and 10 introspection cases. The results included the seven
+documented schema differences and the two documented validation differences.
+
+The scheduled benchmark command passed all 22 preflight tests and completed
+all 22 workloads at `-O3` with seven samples on the same host. Median time
+for the 19-byte small query was 279.6 ns per iteration with locations off
+and 283.5 ns with locations on. The run overlapped other verification and
+serves as a benchmark smoke check. These results came from local macOS
+arm64 runs. The updated workflow still awaits a hosted CI run.

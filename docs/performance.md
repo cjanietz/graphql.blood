@@ -609,7 +609,7 @@ Each group started with a private cache and reused compiled objects where
 available. Every driver created temporary packages. Verdict reuse was
 disabled, the per-test timeout was 60 seconds and both `BLOOD_JOBS` and
 `BLOOD_THREADS` were 2, except for the client control described below.
-Reproduce from a clean checkout of v0.1.1 with the [verified environment](../CONTRIBUTING.md).
+Reproduce from a clean checkout of v0.1.1 with the [verified Blood 0.0.25 environment](https://github.com/cjanietz/graphql.blood/blob/v0.1.1/CONTRIBUTING.md).
 
 ```sh
 python3 -B tests/bench.py
