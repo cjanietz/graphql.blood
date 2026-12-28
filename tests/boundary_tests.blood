@@ -36,6 +36,65 @@ test "original text rejects foreign ranges" {
     }
 }
 
+test "name continuations agree with the scalar grammar for every ASCII byte" {
+    for size in [1u64, 31, 32, 33, 47, 48, 49, 63, 64, 65] {
+        let prefix = std.text.repeat("_", size)
+        for byte in 0..128 {
+            let input = "${prefix}${std.text.from_scalar(byte.to_u32())}Z"
+            let end = if valid_name(input) { input.len() } else { size }
+            let p = Cursor { text: input, options: Options {} }
+            p.advance()
+            assert p.problem.is_none() && p.kind == "Name" && p.at == end
+            assert p.value == p.text[..end]
+        }
+    }
+}
+
+test "long names preserve coordinate spans and token limits" {
+    let name = std.text.repeat("_Az0Z9_x", 8192)
+    let text = "T.f(${name}:)"
+    let end = 4 + name.len()
+    let opts = Options { max_bytes: text.len(), max_tokens: 7 }
+    let .Ok(t) = parse_schema_coordinate_with(text, opts) else { assert false
+        return }
+    assert t.token_count == 7 && t.root.kind == .ArgumentCoordinate
+    let arg = t.root.children[2]
+    assert arg.role == .ArgumentName && arg.value == name
+    assert arg.span == .Some(Span { start: 4, end })
+    let pos = Position { offset: end, column: end + 1 }
+    opts.max_tokens = 5
+    check_failure(parse_schema_coordinate_with(text, opts), pos, .Limit, opts.source, "Token limit")
+    check_failure(parse_schema_coordinate("T.f(${name} :)"), pos, .Lexical, opts.source, "Unexpected character")
+    check_failure(parse_schema_coordinate("T.0${name}"), Position { offset: 2, column: 3 },
+        .Lexical, opts.source, "Unexpected character")
+}
+
+test "long names end at EOF or before the first non-ASCII byte" {
+    let name = std.text.repeat("a_09Z", 256)
+    assert parse_type_with(name, Options { max_bytes: name.len(), max_tokens: 1 }).is_ok()
+    let pos = Position { offset: name.len(), column: name.len() + 1 }
+    let text = "${name}😀"
+    let opts = Options { max_bytes: name.len() + 1 }
+    check_failure(parse_type(text), pos, .Lexical, opts.source, "Unexpected character")
+    check_failure(parse_type_with(text, opts), pos, .Limit, opts.source, "Source byte limit")
+}
+
+test "long names stop at UTF-8 crossing a scan window" {
+    for size in [1053u64, 1054, 1055, 1056, 1057] {
+        let name = std.text.repeat("A", size)
+        let pos = Position { offset: size, column: size + 1 }
+        check_failure(parse_type("${name}😀"), pos, .Lexical, "GraphQL request", "Unexpected character")
+    }
+}
+
+test "many long names fit the VM byte budget" {
+    let name = std.text.repeat("A", 64)
+    let fields = std.text.repeat(" $name", 1024)
+    let .Ok(t) = parse("{ $fields }") else { assert false
+        return }
+    assert t.token_count == 1026
+}
+
 test "large numeric lexemes and adjacent unicode" {
     let literal = "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
     let .Ok(tree) = parse_value(literal) else { assert false
