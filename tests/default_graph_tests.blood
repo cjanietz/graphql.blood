@@ -1,0 +1,57 @@
+namespace graphql.schema
+
+test "default graph charges omitted scalar and enum defaults" {
+    let a = "type Query { id: ID } enum E { A } input X { n: Int! = 0 e: [E!] = [A] }"
+    let b = "input Y { items: [X!] = [{}, {n: 2}] }"
+    let files: Vec<graphql.SourceInput> = [file("a",a),file("b",b)]
+    // 40 syntax nodes, four field checks and three activated defaults.
+    for i in 0..2 {
+        let .Err(zero) = compile_files(files, CompileOptions { max_work: 0 }) else { assert false
+            return }
+        assert zero.issues()[0].code == "SCHEMA_LIMIT" && zero.excerpt(0) == .Some("type Query { id: ID }")
+        work_short(files, 43, "b", 1, "{}")
+        work_short(files, 44, "b", 1, "{n: 2}")
+        exact_work(files, 47, "b", 1, "{n: 2}")
+        files.swap(0,1)
+    }
+}
+
+test "default graph checks custom scalar literals once in order" {
+    let a = "type Query { id: ID } scalar S input X { v: [S] = [{x: 1}, TWO] }"
+    let b = "input Y { items: [X!] = [{}, {v: THREE}, {}] }"
+    let files: Vec<graphql.SourceInput> = [file("a","$a $b")]
+    let .Ok(sources) = graphql.load_sources(files, graphql.Options {}, 1) else { assert false
+        return }
+    let calls = ""
+    let result = compile_with(move sources, CompileOptions {}, |name, node| {
+        if node.kind == .ObjectValue { calls.push("object") } else { calls.push(node.value) }
+        name == "S"
+    })
+    assert result.is_ok() && calls == "objectTWOTHREE"
+    let .Ok(s) = compile_files(files, CompileOptions { scalar_policy: .Opaque }) else { assert false
+        return }
+    assert s.view().unchecked_count() == 3
+    assert s.view().unchecked_at(2) is .Some(u) && u.coordinate() == .Some("Y.items")
+        && u.literal().original() == .Some("THREE")
+}
+
+test "default graph keeps ordered witnesses beside malformed leaves" {
+    let a = "type Query { id: ID } enum E { OK } input A { n: Int = 0 list: [B!] = [{}, {first: OK}] }"
+    let b = "input B { first: E = BAD path: [A!] = {n: 2} second: A = {} }"
+    let c = "input C { unknown: Missing = 0 leaf: Int = 0 next: C = {} }"
+    let files: Vec<graphql.SourceInput> = [file("a",a),file("b","$b $c")]
+    for limit in [2u64,4] {
+        let .Err(r) = compile_files(files, CompileOptions { max_issues: limit }) else { assert false
+            return }
+        assert r.issues().len() == limit && r.truncated() == (limit == 2)
+        assert r.issues()[0].code == "INVALID_DEFAULT" && r.excerpt(0) == .Some("BAD")
+        let cycle = r.issues()[1]
+        assert cycle.code == "DEFAULT_CYCLE" && cycle.coordinate == .Some("A.list")
+        assert r.excerpt(1) == .Some("{n: 2}") && cycle.related.len() == 1
+        assert r.related_excerpt(1,0) == .Some("{}") && cycle.related[0] is .Source { name, .. } && name == "a"
+        if limit == 4 {
+            assert r.issues()[2].code == "UNKNOWN_TYPE" && r.excerpt(2) == .Some("Missing")
+            assert r.issues()[3].code == "DEFAULT_CYCLE" && r.related_excerpt(3,0) == .Some("next")
+        }
+    }
+}
