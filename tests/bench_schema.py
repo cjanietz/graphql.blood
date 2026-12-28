@@ -15,6 +15,29 @@ POSTS = ("extend type User { nickname: String posts(first: Int!): [Post!]! }\n"
 SAMPLE = r"""
 namespace graphql.schema
 
+test "preflight borrowed directive locations and defaults" {
+    let source = "type Query { id: ID }
+        directive @tag(\"ids\" values: [Int!] = [1, 2] n: Int) on FIELD_DEFINITION"
+    let file = graphql.SourceInput { name: "schema.graphqls", text: move source }
+    let .Ok(sources) = graphql.load_sources([file], graphql.Options {}, 1) else { assert false
+        return }
+    let .Ok(s) = compile(move sources, CompileOptions {}) else { assert false
+        return }
+    let .Some(tag) = s.view().directive("tag") else { assert false
+        return }
+    let .Some(arg) = tag.members().at(0) else { assert false
+        return }
+    let loc = arg.located()
+    let before = std.perf.heap_allocs()
+    let first = tag.location_at(0)
+    let missing = tag.location_at(1)
+    let index = child_index(loc, .DefaultValue)
+    assert std.perf.heap_allocs() == before
+    assert first is .Some(a) && a.original() == .Some("FIELD_DEFINITION")
+    assert missing.is_none()
+    assert index is .Some(i) && loc.indexed(i).original() == .Some("[1, 2]")
+}
+
 @inline(never)
 priv fn navigate(v: SchemaView) -> bool {
     let .Some(q) = v.root("query") else { return false }

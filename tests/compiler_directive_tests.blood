@@ -12,7 +12,9 @@ test "compiler merged directive applications" {
     let .Some(tag) = v.directive("tag") else { assert false
         return }
     assert tag.repeatable() && tag.allows("OBJECT")
+    assert tag.location_at(0) is .Some(first) && first.original() == .Some("OBJECT")
     assert tag.location_at(1) is .Some(loc) && loc.syntax().value == "SCHEMA"
+    assert tag.location_at(2) is .Some(last) && last.original() == .Some("DIRECTIVE_DEFINITION")
     assert tag.location_at(3).is_none()
     assert v.schema().application_at(0) is .Some(a) && a.original() == .Some("@tag(n: 0)")
     let .Some(old) = v.directive("old") else { assert false
