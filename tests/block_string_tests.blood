@@ -1,0 +1,31 @@
+namespace graphql
+
+test "block string margins and mixed line endings" {
+    assert dedent("  café \t") == "  café \t"
+    assert dedent(" \t\r\n\t\r  \n") == ""
+    assert dedent("  first \t\r\n\t\tone\r \n   \t\r\n  😀 \r\t") == "  first \t\none\n\n \t\n😀 "
+    assert dedent("\t\r  a\r\r\n   b\n\t") == "a\n\n b"
+    assert dedent("\n  a\nb\n \t\n") == "  a\nb"
+    assert dedent("\r\n  \x0b\n\r  b\r") == "\x0b\n\nb"
+    let wide = std.text.repeat("東京", 32)
+    assert dedent("$wide\r\n  x\r   $wide\n") == "$wide\nx\n $wide"
+}
+
+test "block string escapes preserve source and diagnostic positions" {
+    let text = "\"\"\"\r\n  π\\\"\"\"🚀\r   β\n\"\"\""
+    let .Ok(tree) = parse_value(text) else { assert false
+        return }
+    assert tree.root.kind == .StringValue && tree.root.block
+    assert tree.root.value == "π\"\"\"🚀\n β"
+    check_failure(parse_value("${text}?"), Position { offset: text.len(), line: 4, column: 4 },
+        .Lexical, "GraphQL request", "Unexpected character")
+    assert tree.original(tree.root) == .Some(text)
+}
+
+test "block string many short lines" {
+    assert dedent(std.text.repeat("\n", 24576)) == ""
+    let body = std.text.repeat("\r\n  ab", 4096)
+    let expected = std.text.repeat("ab\n", 4095)
+    expected.push("ab")
+    assert dedent(body) == expected
+}

@@ -6,8 +6,46 @@ fn indent(line: str) -> u64 {
     n
 }
 
+priv fn block_lines(raw: str, cr: u64, lf: u64) -> Vec<view str> {
+    if cr == 0 { return raw.split_views("\n") }
+    if lf == 0 { return raw.split_views("\r") }
+
+    // Each CRLF can overcount by one 16-byte view. Count pairs exactly
+    // when the excess allocation could be larger than the input.
+    let dense = cr + lf > raw.len() / 8
+    let capacity = cr + lf + 1
+    if dense {
+        for i in 1..raw.len() {
+            if raw.byte(i - 1) == '\r' && raw.byte(i) == '\n' { capacity -= 1 }
+        }
+    }
+
+    let lines: Vec<view str> = Vec.with_capacity(capacity)
+    let start: u64 = 0
+    while start < raw.len() {
+        let end = start
+        // A byte loop is faster than a search per line for short lines.
+        if dense {
+            while end < raw.len() && raw.byte(end) != '\r' && raw.byte(end) != '\n' { end += 1 }
+        } else { end = std.bytes.find_byte2(raw, start, raw.len(), '\n', '\r') }
+        let line: view str = raw[start..end]
+        lines.push(line)
+        if end == raw.len() { break }
+        start = end + 1
+        if raw.byte(end) == '\r' && start < raw.len() && raw.byte(start) == '\n' { start += 1 }
+    }
+    move lines
+}
+
 fn dedent(raw: str) -> str {
-    let lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    let cr_count = raw.count("\r")
+    let lf_count = raw.count("\n")
+    let break_bytes = cr_count + lf_count
+    // Only spaces and tabs are indentation in a GraphQL block string.
+    if break_bytes + raw.count(" ") + raw.count("\t") == raw.len() { return "" }
+    if break_bytes == 0 { return raw.clone() }
+
+    let lines = block_lines(raw, cr_count, lf_count)
     let common = raw.len()
     let first = lines.len()
     let last: u64 = 0
@@ -19,14 +57,14 @@ fn dedent(raw: str) -> str {
             last = i + 1
         }
     }
-    let result = ""
-    if first >= last { return result }
+    let result = std.text.Builder.with_capacity(raw.len())
     for i in first..last {
-        if i > first { result.push("\n") }
+        if i > first { result.push_byte('\n') }
+        // The original first line alone is exempt, even if it was blank.
         let n = if i == 0 { 0 } else { std.num.min(common, lines[i].len()) }
-        result.push(lines[i][n..])
+        result.push_str(lines[i][n..])
     }
-    result
+    result.finish()
 }
 
 fn hex(c: u8) -> u32 {
