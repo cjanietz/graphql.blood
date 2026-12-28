@@ -83,6 +83,38 @@ test "runtime boundary triplets" {
     boundary_triplet(["{f}#a", "{f}#ab", "{f}#aé"], Options { max_bytes: 6 })
 }
 
+test "comment endings preserve token spans" {
+    let bom = std.text.from_scalar(65279)
+    let body = std.text.repeat("\x00\t\x0b\x0c\x1f#é🚲", 1024)
+    for ending in ["\r", "\n", "\r\n"] {
+        let prefix = "${bom}# ${body}${ending}${bom}"
+        let text = "${prefix}{id}#${body}"
+        let .Ok(tree) = parse_with(text, Options { max_comments: 2, max_tokens: 3 }) else { assert false
+            return }
+        assert tree.source == text && tree.token_count == 3
+        assert tree.root.children[0].span == .Some(Span { start: prefix.len(), end: prefix.len() + 4 })
+    }
+    for size in [23u64, 24, 25] {
+        let run = std.text.repeat("x", size)
+        assert parse("#${run}\n{id}#${run}").is_ok()
+    }
+}
+
+test "comment endings preserve limit precedence and positions" {
+    let lines = std.text.repeat("#\r#x\n#é with a longer comment\r\n", 16)
+    let prefix = "${lines}# ignored\r\n "
+    let text = "${prefix}{id}#"
+    assert parse_with(text, Options { max_comments: 50, max_tokens: 3 }).is_ok()
+    let .Err(comment) = parse_with(text, Options { max_comments: 48, max_tokens: 0 }) else { assert false
+        return }
+    assert comment.kind == .Limit && comment.message == "Comment limit"
+    assert comment.position == Position { offset: lines.len(), line: 49 }
+    let .Err(token) = parse_with(text, Options { max_comments: 49, max_tokens: 0 }) else { assert false
+        return }
+    assert token.kind == .Limit && token.message == "Token limit"
+    assert token.position == Position { offset: prefix.len(), line: 50, column: 2 }
+}
+
 test "runtime repeated disposal" {
     let source = ""
     for i in 0..128 { source.push("type T${i} { f: [String!]! }\n") }

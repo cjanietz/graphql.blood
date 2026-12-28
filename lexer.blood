@@ -102,7 +102,17 @@ fn Cursor.skip(mut p: Cursor) {
                 return
             }
             p.comments += 1
-            while p.at < p.text.len() && p.peek() != 10 && p.peek() != 13 { p.at += 1 }
+            // Avoid starting a bulk search for every short comment in a run.
+            p.at += 1
+            let start = p.at
+            while p.at < p.text.len() && p.peek() != 10 && p.peek() != 13 {
+                p.at += 1
+                if p.at - start == 24 {
+                    p.at = std.bytes.find_byte2(p.text, p.at, p.text.len(), 10, 13)
+                    break
+                }
+            }
+            if p.at < p.text.len() { p.at += 1 }
         } else if c == 239 && p.has("﻿") { p.at += 3 }
         else { break }
     }
