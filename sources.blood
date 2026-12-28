@@ -40,7 +40,7 @@ priv fn check_labels(inputs: Vec<SourceInput>, order: Vec<u64>, mut log: IssueLo
     }
 }
 
-/// Parse each named buffer once, with locations and fresh per-file limits.
+/// Parse each named buffer at most once, with locations and fresh per-file limits.
 pub fn load_sources(inputs: Vec<SourceInput>, options: Options, max_issues: u64) -> Result<SourceSet, DocumentReport> {
     let order: Vec<u64> = [i for i in 0..inputs.len()]
     order.sort_by { a, b => inputs[a].name.cmp(inputs[b].name) }
@@ -50,6 +50,8 @@ pub fn load_sources(inputs: Vec<SourceInput>, options: Options, max_issues: u64)
 
     let sources = SourceSet {}
     for i in 0..order.len() {
+        // Sorted, unique names put failures in report order. One extra proves truncation.
+        if log.count > log.limit { break }
         let input = inputs[order[i]]
         let opts = Options {
             source: input.name.clone(), locations: true,

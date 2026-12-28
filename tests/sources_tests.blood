@@ -150,3 +150,26 @@ test "source set keeps the first parse failure per file with no graph errors" {
     assert silent.failed() && silent.truncated()
     assert silent.issues().is_empty() && silent.texts.is_empty()
 }
+
+test "source set truncates only after an extra failure in name order" {
+    let lexical = file_input("b", "# é\r\n?")
+    let incomplete = file_input("e", "{\r\nx")
+    let inputs: Vec<SourceInput> = [
+        incomplete.clone(), file_input("d", "{y}"), file_input("c", "{x y}"),
+        lexical.clone(), file_input("a", "{x}")
+    ]
+    for limit in 0..4 {
+        let .Err(report) = load_sources(inputs, Options { max_tokens: 3 }, limit) else { assert false
+            return }
+        assert report.failed() && report.truncated() == (limit < 3)
+        assert report.issues().len() == limit && report.texts.len() == limit
+        if limit > 0 { check_parse_failure(report, 0, lexical) }
+        if limit > 1 {
+            let issue = report.issues()[1]
+            assert issue.code == "PARSE_LIMIT" && issue.primary is .Source { name, .. } && name == "c"
+            assert report.position(1) == .Some(Position { offset: 4, column: 5 })
+            assert report.excerpt(1) == .Some("")
+        }
+        if limit > 2 { check_parse_failure(report, 2, incomplete) }
+    }
+}
