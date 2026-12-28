@@ -291,8 +291,13 @@ fn print_failure(move code: str, move message: str, limit: u64,
     }
     record_issue(mut log, DocumentIssue { code: move code, message: move message, primary: move origin })
     let report = finish_report(move log)
-    if !report.issues().is_empty() && at is .Some(loc) && loc.owner is .Some(doc) && span.is_some() {
-        report.texts.insert(doc.name().to_owned(), doc.tree().source.clone())
+    if !report.issues().is_empty() && at is .Some(loc) && loc.owner is .Some(doc) && span is .Some(range) {
+        // Only this span needs an excerpt and an absolute position. Borrow until the final copy.
+        let text: view str = doc.tree.source
+        if valid_span(text, range) {
+            let prefix: view str = text[..range.end]
+            report.texts.insert(doc.name().to_owned(), prefix.to_owned())
+        }
     }
     move report
 }
