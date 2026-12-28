@@ -56,7 +56,7 @@ priv fn standard_directives(legacy: bool) -> str {
     let list: Vec<str> = [
         conditional_record("skip",non_null(scalar("Boolean"))),
         conditional_record("include",non_null(scalar("Boolean"))),
-        deprecated_record(legacy,"No longer supported"),
+        plus(deprecated_record(legacy,"No longer supported"),"\"description\":\"Retired\""),
         directive_record("oneOf","\"INPUT_OBJECT\"",""),
         directive_record("specifiedBy","\"SCALAR\"",argument("url",non_null(scalar("String")),"null"))
     ]
@@ -193,11 +193,12 @@ test "import older server normalizations" {
             return }
         assert a.type_ref() is .Some(t) && t.text() == "Boolean!" && a.required() == .Some(false)
         assert a.default_value() is .Some(val) && val.syntax().value == "false"
-        if i == 0 { assert a.origin() == .Synthetic && a.json_path().is_none() }
+        if i == 0 { assert a.origin() == .Synthetic && a.json_path().is_none() && a.description().is_none() }
     }
     assert v.field("__Directive","isDeprecated") is .Some(dep) && dep.origin() == .Synthetic
     assert v.field("__Directive","deprecationReason").is_some()
     assert v.directive("deprecated") is .Some(dir) && dir.allows("DIRECTIVE_DEFINITION")
+        && dir.description() is .Some("Retired")
     assert v.directive_argument("deprecated","reason") is .Some(r) && r.type_ref() is .Some(t) && t.text() == "String!"
     assert v.reported_catalog_at(11) is .Some(given) && given.member(.Arguments,"reason") is .Some(reason)
         && graphql.ast.type_text(reason.syntax()) == .Some("String") && reason.original().is_some()

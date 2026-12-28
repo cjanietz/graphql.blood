@@ -87,9 +87,14 @@ pub fn Declaration.coordinate(d: Declaration) -> Option<str> {
 pub fn Declaration.origin(d: Declaration) -> graphql.Origin { d.located().origin() }
 
 pub fn Declaration.description(move d: Declaration) -> Option<view str> {
-    let .Some(desc) = d.located().child(.Description) else { return .None }
-    let node: view graphql.Node = desc.syntax()
-    .Some(node.value)
+    // SDL and the imported schema put descriptions first. Named imports put
+    // them immediately after the name, even after catalog normalization.
+    let node: view graphql.Node = d.located().syntax()
+    for i in 0..std.num.min(2u64, node.children.len()) {
+        let child = node.children[i]
+        if child.role == .Description { return .Some(child.value) }
+    }
+    .None
 }
 
 pub fn Declaration.extension_count(d: Declaration) -> u64 { d.owner.registry.entries[d.id].extensions.len() }

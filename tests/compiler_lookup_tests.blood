@@ -1,8 +1,8 @@
 namespace graphql.schema
 
 test "compiler ordered application lookups" {
-    let extra = "extend type Query { b: ID }"
-    let base = "scalar Date type Query { z: String a: Date } enum Color { RED } scalar date"
+    let extra = "extend type Query { \"Added\" b: ID }"
+    let base = "scalar Date type Query { z: String a: Date } enum Color { \"Red\" RED } scalar date"
     let .Ok(s) = compile_files([file("z", base), file("a", extra)], CompileOptions {}) else {
         assert false
         return
@@ -15,6 +15,8 @@ test "compiler ordered application lookups" {
     let .Some(q) = v.definition("Query") else { assert false
         return }
     assert q.kind() == .ObjectTypeDefinition && q.extension_count() == 1
+    assert v.schema().description().is_none() && q.description().is_none()
+    assert v.field("Query","b") is .Some(b) && b.description() is .Some("Added")
     assert q.extension_at(0) is .Some(e) && e.original() == .Some(extra.clone())
     assert q.extension_at(1).is_none()
     assert q.members().len() == 3
@@ -23,8 +25,10 @@ test "compiler ordered application lookups" {
         assert q.members().at(i) is .Some(f) && f.name() == fields[i]
     }
     assert v.enum_value("Color", "RED") is .Some(red) && red.coordinate() == .Some("Color.RED")
+        && red.description() is .Some("Red")
     assert v.definition("Color") is .Some(color) && color.is_leaf() && color.is_input() && color.is_output()
-    assert v.definition("ID") is .Some(id) && id.origin() == .Synthetic
+        && color.description().is_none()
+    assert v.definition("ID") is .Some(id) && id.origin() == .Synthetic && id.description().is_none()
     assert v.definition("query").is_none() && v.definition("__Root").is_none()
     assert v.input_field("Query","a").is_none() && v.field("Date","x").is_none()
     assert v.argument("Query","a","x").is_none() && v.enum_value("Query","a").is_none()
@@ -32,7 +36,7 @@ test "compiler ordered application lookups" {
 
 test "compiler structural input metadata" {
     let sdl = "\"Schema docs\" schema { query: Query } input Data { count: Int! = 2 }
-        directive @tag(tag: String!) on OBJECT
+        \"Marker\" directive @tag(\"Label\" tag: String!) on OBJECT
         type Query { \"\" f(a: Int b: Int = null c: Boolean! = false d: ID!): [[DataOut!]!]! }
         type DataOut { id: ID }"
     let .Ok(s) = checked(sdl) else { assert false
@@ -53,7 +57,9 @@ test "compiler structural input metadata" {
     assert !inner.nullable() && inner.text() == "[DataOut!]!"
     assert inner.element_type() is .Some(item) && !item.nullable() && item.definition().name() == "DataOut"
     assert v.input_field("Data","count") is .Some(count) && count.required() == .Some(false)
+    assert v.directive("tag") is .Some(d) && d.description() is .Some("Marker")
     assert v.directive_argument("tag","tag") is .Some(tag) && tag.coordinate() == .Some("@tag(tag:)") && tag.required() == .Some(true)
+        && tag.description() is .Some("Label")
     assert v.directive_argument("tag","unknown").is_none() && v.directive("Tag").is_none()
     let names = ["a","b","c","d"]
     for i in 0..4 {
