@@ -128,18 +128,21 @@ priv fn supplied(move at: graphql.LocatedNode, move owner: Option<graphql.schema
         c.at_declaration("INVALID_ONE_OF", "OneOf requires exactly one field", at, d)
     }
     let seen = Map.new<str, u64>()
+    let required_seen = 0u64
     for i in 0..at.syntax().children.len() {
         let arg = at.indexed(i)
         if arg.syntax().role != role { continue }
         let name = name_at(arg)
         let key: view str = name.syntax().value
-        if seen.lookup(key) is .Some(first) {
+        let previous = seen.lookup(key)
+        if previous is .Some(first) {
             let code = if object { "DUPLICATE_INPUT_FIELD" } else { "DUPLICATE_ARGUMENT" }
             c.duplicate(code, "Repeated input $key", name, name_at(at.indexed(first)))
         } else { seen.insert(key.to_owned(), i) }
         let expected: Option<Expected> = .None
         if owner is .Some(d) {
             if d.member(key) is .Some(member) {
+                if previous.is_none() && member.is_required_input() { required_seen += 1 }
                 note_use(arg, member, mut inputs)
                 expected = position(member, one_of)
             } else {
@@ -156,9 +159,16 @@ priv fn supplied(move at: graphql.LocatedNode, move owner: Option<graphql.schema
     }
     let .Some(d) = owner else { return }
     let args = d.members()
+    if args.len() == 0 { return }
+    // When every required name was seen, only the candidate charges remain.
+    // Keep the ordered walk for missing inputs and partial work budgets.
+    if d.all_required_supplied(required_seen) && c.work >= args.len() {
+        c.work -= args.len()
+        return
+    }
     for i in 0..args.len() {
         c.charge(at)?
-        if args.at(i) is .Some(member) && member.required() == .Some(true) && !seen.contains(member.name()) {
+        if args.at(i) is .Some(member) && member.is_required_input() && !seen.contains(member.name()) {
             let code = if object { "MISSING_INPUT_FIELD" } else { "MISSING_ARGUMENT" }
             c.at_declaration(code, "Missing required input ${member.name()}", at, member)
         }

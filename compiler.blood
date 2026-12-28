@@ -59,6 +59,8 @@ priv struct Entry {
     deprecation: Option<u64> = .None
     specification: Option<u64> = .None
     one_of: bool = false
+    required_input: bool = false
+    required_input_count: u32 = 0
 }
 
 struct Registry {

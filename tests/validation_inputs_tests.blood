@@ -54,6 +54,7 @@ test "validation supplied and omitted arguments" {
     }
     both(s, "{ feed(first: 0) @page(first: 1) f }", "")
     both(s, "{ f(y: true x: 1) }", "")
+    both(s, "{ feed(public:true) }", "MISSING_ARGUMENT")
     both(s, "{ feed(first: 0 public:null) }", "INVALID_VALUE")
     both(s, "{ f(x:null) }", "INVALID_VALUE")
     both(s, "{ feed(first:0) @page(first:null) }", "INVALID_VALUE")
@@ -73,6 +74,7 @@ test "validation supplied and omitted arguments" {
     assert r.related_excerpt(0, 0) == .Some("first: Int!") && r.related_excerpt(1, 0) == .Some("first: Int!")
     assert r.issues()[0].coordinate == .Some("Query.feed(first:)") && r.issues()[1].coordinate == .Some("@page(first:)")
     exact_work(s, "{ f }", 6)
+    exact_work(s, "{ feed(first:1) @page(first:2) }", 15)
 }
 
 test "validation precise directive locations" {
@@ -109,6 +111,30 @@ test "validation precise directive locations" {
     assert r.issues()[1].code == "DUPLICATE_DIRECTIVE" && r.related_excerpt(1, 0) == .Some("skip")
 }
 
+priv fn repeated_input_work() needs { std.test.Asserts } {
+    let .Ok(s) = schema_for("input Row { id: ID! n: Int! = 0 }
+        extend input Row { tag: Int! note: String }
+        type Query { save(rows: [Row!]! dryRun: Boolean! = false): ID }") else { assert false
+        return }
+    // 21 syntax nodes, four candidates per row, then two field arguments.
+    exact_work(s, "{ save(rows:[{id:1 tag:2} {id:3 tag:4}]) }", 31)
+    for fields in ["id:3 id:4", "id:3 n:4", "id:3 unknown:4"] {
+        both(s, "{ save(rows:[{id:1 tag:2} {$fields}]) }", "MISSING_INPUT_FIELD")
+    }
+
+    // The second row runs out just after the required extension field.
+    let .Ok(index) = indexed([file("op", "{ save(rows:[{id:1 tag:2} {}]) }")]) else { assert false
+        return }
+    let opts = Options { max_work: 15 + 4 + 3, max_issues: 3 }
+    let .Err(r) = document(s.view(), .Indexed(index), opts) else { assert false
+        return }
+    assert r.issues().len() == 3 && !r.truncated()
+    assert r.issues()[0].code == "MISSING_INPUT_FIELD" && r.issues()[0].coordinate == .Some("Row.id")
+    assert r.issues()[1].code == "MISSING_INPUT_FIELD" && r.issues()[1].coordinate == .Some("Row.tag")
+    assert r.related_excerpt(1, 0) == .Some("tag: Int!")
+    assert r.issues()[2].code == "VALIDATION_LIMIT" && r.excerpt(2) == .Some("{}")
+}
+
 test "validation nested inputs and singleton lists" {
     let .Ok(s) = schema_for("input Page { limit: Int! = 10 tags: [[String!]!]! }
         input Defaults { n: Int! = 0 b: Boolean } type Query { feed(page: Page!): ID pages(in: [Page]): ID f(o: Defaults): ID }") else {
@@ -127,6 +153,7 @@ test "validation nested inputs and singleton lists" {
     both(s, "{ pages(in:{tags:[] tags:[]}) }", "DUPLICATE_INPUT_FIELD")
     both(s, "query Q($$s: String!) { feed(page:{tags: [[$$s]]}) }", "")
     exact_work(s, "{ f(o:{}) }", 10)
+    repeated_input_work()
 }
 
 test "validation OneOf literal cardinality" {
