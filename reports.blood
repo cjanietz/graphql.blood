@@ -173,17 +173,39 @@ priv fn origin_offset(origin: Origin) -> u64 {
     0
 }
 
+// Keep the comparison inline during heap insertion and sorting.
+@inline(always)
+priv fn issue_order(name: str, offset: u64, code: str, other: DocumentIssue) -> Ordering {
+    let site = name.cmp(origin_name(other.primary)).then(offset.cmp(origin_offset(other.primary)))
+    if site != .Equal { return site }
+    code.cmp(other.code)
+}
+
 impl std.Ord for PendingIssue {
     fn unordered(v: PendingIssue) -> bool { false }
 
     fn cmp(a: PendingIssue, b: PendingIssue) -> Ordering {
         let left = a.issue.primary
-        let right = b.issue.primary
-        origin_name(left).cmp(origin_name(right))
-            .then(origin_offset(left).cmp(origin_offset(right)))
-            .then(a.issue.code.cmp(b.issue.code))
+        issue_order(origin_name(left), origin_offset(left), a.issue.code, b.issue)
             .then(a.order.cmp(b.order))
     }
+}
+
+// Count an issue without building it only when it cannot enter the heap.
+// Equal keys lose on discovery order. A zero limit leaves the heap empty.
+fn discard_later_issue(mut log: IssueLog, at: LocatedNode, code: str) -> bool {
+    if log.pending.len() < log.limit { return false }
+    if log.pending.peek_view() is .Some(worst) {
+        let order = if at.owner is .Some(file) && at.syntax().span is .Some(span) {
+            issue_order(file.name(), span.start, code, worst.issue)
+        } else {
+            let origin = at.origin()
+            issue_order(origin_name(origin), origin_offset(origin), code, worst.issue)
+        }
+        if order == .Less { return false }
+    }
+    log.count += 1
+    true
 }
 
 fn record_issue(mut log: IssueLog, move issue: DocumentIssue) {
