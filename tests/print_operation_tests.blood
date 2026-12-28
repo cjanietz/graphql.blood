@@ -122,6 +122,23 @@ priv fn located_error(result: Result<str, graphql.DocumentReport>, code: str, fi
     assert report.excerpt(0) is .Some(s) && s == excerpt
 }
 
+priv fn quoted_argument_limits() needs { std.test.Asserts } {
+    let source = "{ f(x: \"😀\") }"
+    let .Ok(index) = indexed([file("input", source)], 0) else { assert false
+        return }
+    let .Some(doc) = index.sources().at(0) else { assert false
+        return }
+    let end = "{ f(x: \"😀\"".len()
+    let short = Options { max_bytes: end - 1 }
+    located_error(operation(.Indexed(index), .Sole, short), "PRINT_BYTE_LIMIT", "input", "\"😀\"")
+    invalid(operation(.Detached(doc.tree().root), .Sole, short), "PRINT_BYTE_LIMIT")
+    located_error(operation(.Indexed(index), .Sole, Options { max_bytes: end }),
+                  "PRINT_BYTE_LIMIT", "input", "f(x: \"😀\")")
+    let exact = Options { max_bytes: source.len() }
+    assert operation(.Indexed(index), .Sole, exact) is .Ok(text) && text == source
+    assert operation(.Detached(doc.tree().root), .Sole, exact) is .Ok(text) && text == source
+}
+
 test "printer independent spread budgets and retry" {
     let .Ok(index) = indexed(shared_files(false), 5) else { assert false
         return }
@@ -138,6 +155,7 @@ test "printer independent spread budgets and retry" {
 }
 
 test "printer definition separators and later failures" {
+    quoted_argument_limits()
     let .Ok(index) = indexed(shared_files(true), 5) else { assert false
         return }
     let choice = Selector.Named("Profile")
