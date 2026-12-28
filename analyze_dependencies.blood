@@ -32,11 +32,17 @@ pub fn Dependencies.unchecked_at(move d: Dependencies, i: u64) -> Option<view gr
 pub struct Fragments { priv plan: view OperationPlan }
 
 pub fn Dependencies.fragments(move d: Dependencies) -> Fragments { Fragments { plan: d.plan } }
-pub fn Fragments.len(f: Fragments) -> u64 { f.plan.doc.reader().reached[f.plan.deps.operation].len() }
+pub fn Fragments.len(f: Fragments) -> u64 {
+    let r = f.plan.doc.reader()
+    let reached = r.reached[f.plan.deps.operation]
+    reached.len()
+}
 
 pub fn Fragments.at(move f: Fragments, i: u64) -> Option<graphql.LocatedNode> {
-    let .Some(id) = f.plan.doc.reader().reached[f.plan.deps.operation].get_cloned(i) else { return .None }
-    .Some(f.plan.doc.reader().definitions[id].at)
+    let r = f.plan.doc.reader()
+    let reached = r.reached[f.plan.deps.operation]
+    let .Some(id) = reached.get_cloned(i) else { return .None }
+    .Some(r.definitions[id].at)
 }
 
 @derive(Copy)

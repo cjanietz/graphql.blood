@@ -19,6 +19,31 @@ FIXTURES = {
 HARNESS = r"""
 namespace graphql.analyze
 
+// Check borrowed reads on a finished plan, outside the planning samples.
+priv fn inspect_views(doc: graphql.validate.ValidatedDocument, p: OperationPlan) needs { std.test.Asserts } {
+    let allocs = std.perf.heap_allocs()
+    let bytes = std.perf.heap_bytes()
+    assert operation_at(doc, 0) is .Some(h) && h.name() == p.header().name()
+    assert operation_at(doc, doc.operation_count()).is_none()
+    let fragments = p.dependencies().fragments()
+    for i in 0..fragments.len() {
+        assert fragments.at(i) is .Some(f) && f.syntax().kind == .FragmentDefinition
+    }
+    assert fragments.at(fragments.len()).is_none()
+    let vars = p.variables()
+    for i in 0..vars.len() {
+        assert vars.at(i) is .Some(v) && v.definition().syntax().kind == .VariableDefinition
+    }
+    assert vars.at(vars.len()).is_none()
+    let .Some(root) = p.result().at(0) else { assert false
+        return }
+    for i in 0..root.occurrence_count() {
+        assert root.occurrence_at(i) is .Some(o) && o.site().syntax().kind == .Field
+            && o.parent().is_some() && o.declaration().is_some()
+    }
+    assert std.perf.heap_allocs() == allocs && std.perf.heap_bytes() == bytes
+}
+
 priv fn inspect(p: OperationPlan, key: str, edges: u64) needs { std.test.Asserts } {
     assert p.dependencies().spreads().len() == edges
     let .Some(q) = p.result().branch("Query") else { assert false
@@ -51,6 +76,7 @@ priv fn sample(v: view graphql.validate.ValidatedDocument, key: str, edges: u64,
         let .Ok(p) = move result else { assert false
             return }
         inspect(p, key, edges)
+        if !timed { inspect_views(v, p) }
         if i >= 10 { rows.push("$form $elapsed $used $volume\n") }
     }
 }

@@ -172,14 +172,25 @@ priv fn observations(s: view graphql.schema.Schema, move input: graphql.validate
     let opts = graphql.validate.Options { scalar_policy: .Opaque }
     let .Ok(doc) = graphql.validate.document(s.view(), input, opts) else { assert false
         return }
+    // Keep a header across construction and disposal of its siblings' plans.
+    let first = operation_at(doc, 0)
     for name in ["B","A","C"] {
         let .Ok(p) = operation(doc, .Named(name), Options {}) else { assert false
             return }
         let d = p.dependencies()
+        let fragments = d.fragments()
         if name == "C" {
+            assert fragments.len() == 0 && fragments.at(0).is_none() && p.variables().at(0).is_none()
             assert d.deprecated_count() == 0 && d.unchecked_count() == 0
             continue
         }
+        assert fragments.len() == 1 && fragments.at(1).is_none()
+        assert fragments.at(0) is .Some(f) && graphql.ast.name(f.syntax()) == .Some("Shared")
+        let .Some(root) = p.result().at(0) else { assert false
+            return }
+        assert root.occurrence_at(0) is .Some(o) && graphql.ast.response_key(o.site().syntax()) == .Some("label")
+            && o.parent() is .Some(parent) && parent.name() == "Query"
+            && o.declaration() is .Some(field) && field.name() == "nickname"
         assert d.deprecated_count() == 1 && d.deprecated_at(1).is_none()
         let .Some(old) = d.deprecated_at(0) else { assert false
             return }
@@ -203,10 +214,13 @@ priv fn observations(s: view graphql.schema.Schema, move input: graphql.validate
         assert literal.scalar.name() == "Slug" && literal.at.syntax().value == "fragment"
         assert literal.declaration is .Some(arg) && arg.coordinate() == .Some("Query.find(key:)")
         if name == "A" {
+            assert p.variables().at(0) is .Some(key) && key.name() == "key"
+                && key.definition().child(.DefaultValue) is .Some(value) && value.syntax().value == "default"
             assert d.unchecked_count() == 2 && d.unchecked_at(2).is_none()
             assert d.unchecked_at(1) is .Some(u) && u.at.syntax().value == "default" && u.declaration.is_none() && u.variable.is_some()
         } else { assert d.unchecked_count() == 1 }
     }
+    assert first is .Some(h) && h.name() == .Some("A") && h.definition().position().is_some() == real
     assert doc.unchecked_literals().len() == 2 && doc.deprecated_uses().len() == 1
 }
 
