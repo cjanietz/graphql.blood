@@ -41,4 +41,23 @@ test "consumer printing" {
                                       graphql.Options { locations: false }) else { assert false
         return }
     assert graphql.print.operation(.Detached(doc.root), .Sole, opts) is .Ok(other) && other == text
+
+    // Generate two operations without a source file and check their graph once.
+    let root = graphql.Node { kind: .Document }
+    for key in ["id", "handle"] {
+        let field = graphql.Node { kind: .Field, role: .Selections, children: [
+            graphql.Node { kind: .Name, role: .Name, value: key.clone() }
+        ] }
+        root.children.push(graphql.Node { kind: .OperationDefinition, role: .Definitions, value: "query", children: [
+            graphql.Node { kind: .Name, role: .Name, value: "Read_$key" },
+            graphql.Node { kind: .SelectionSet, role: .SelectionSet, children: [move field] }
+        ] })
+    }
+    let .Ok(printer) = graphql.print.prepare_detached(root, opts) else { assert false
+        return }
+    let .Ok(saved) = printer.operation(.Named("Read_id")) else { assert false
+        return }
+    assert printer.operation(.Named("Read_handle")) is .Ok("query Read_handle { handle }")
+    root.children.clear() // The last print released the borrow.
+    assert saved == "query Read_id { id }"
 }
