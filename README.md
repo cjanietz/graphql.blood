@@ -1,5 +1,7 @@
 # graphql.blood
 
+[![BloodPkg](https://bloodpkg.org/badge/cjanietz/graphql.blood.svg)](https://bloodpkg.org/pkg/cjanietz/graphql.blood/)
+
 A dependency-free GraphQL library for Blood. Parse and print operations,
 build a schema from SDL or saved introspection JSON, then validate operations
 and inspect their response shapes. See the [v0.1.1 release notes](docs/release-notes-0.1.1.md).
